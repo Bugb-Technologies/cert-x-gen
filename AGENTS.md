@@ -392,11 +392,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - **The browser is host-contained by a PROXY, not by `check_url` and not by `route()`.**
   `check_url` sees only the URL a template names. Playwright's `route()` handler sees only
   the first URL of a redirect chain, so a "simpler" route-based containment lets every
-  redirect hop escape (measured). `WebSubstrate.open` points each context at
+  redirect hop through. `WebSubstrate.open` points each context at
   `browser_containment.ContainmentProxy`; any new browser context, or any Python client
   that dials a host itself (as `cxg.race` does), needs the same containment or a
-  `check_url`. ARCHITECTURE.md § "Browser containment" carries the bounds (Electron, DNS
-  rebinding); `pentest/tests/test_browser_containment.py` goes red if it is removed.
+  `check_url`. WebRTC UDP is closed by a launch switch, not the proxy. ARCHITECTURE.md
+  § "Browser containment" carries the bounds (Electron, DNS rebinding); `pentest/tests/test_browser_containment.py` goes red if it is removed.
 
 ## The finding -> exposure join (`guardlink hypothesis confirm --from-scan`)
 
