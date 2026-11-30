@@ -185,6 +185,17 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      # @comment -- "Names the dead secret and the fix when TAP_GITHUB_TOKEN no longer authenticates, instead of a bare HTTP 401"
+      # v1.8.0 through v1.9.2 all failed here with "HTTP 401: Bad credentials"
+      # and nothing said which secret or what to do. The weekly
+      # tap-token-check.yml is what should catch an expiring token first.
+      - name: Check TAP_GITHUB_TOKEN
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: bash .github/scripts/check-tap-token.sh
+
       - name: Extract version
         id: version
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT

@@ -350,6 +350,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The release workflow triggers on `push: tags: ['v*']` and publishes everything with no human
   gate after the tag — binaries, `SHA256SUMS`, a ghcr image, the Homebrew tap and `cargo publish`.
   crates.io is irreversible: a consumed version number can be yanked but never reused.
+- **The Homebrew tap moves only if `TAP_GITHUB_TOKEN` works, and it is the LAST thing to run.**
+  An expired token left the tap on 1.7.0 through 1.9.2 while everything else shipped.
+  `tap-token-check.yml` checks it weekly (fails under 21 days left) and on demand; after
+  replacing the secret, re-run the failed `Update Homebrew Tap` job, not the release.
+  `.github/scripts/check-tap-token.sh` states the permissions the token needs.
 
 ## Templates
 
