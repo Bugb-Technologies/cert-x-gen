@@ -21,7 +21,8 @@ categories = ["command-line-utilities", "network-programming"]
 #
 # If one is ever added back, do NOT list pentest/ or templates/: both are
 # build-time mandatory. src/pentest_install.rs embeds pentest/ via include_dir!, and
-# src/ai/prompt.rs embeds templates/skeleton/* via include_str!, so excluding
+# src/template/skeletons.rs embeds templates/skeleton/* via include_str!, so excluding
+# either makes the published crate fail to compile.
 
 [[bin]]
 name = "cxg"
@@ -71,6 +72,7 @@ trust-dns-resolver = "0.23"
 h2 = "0.4"
 
 # TLS is provided by reqwest's `rustls` feature; no direct rustls
+# dependency is needed (nothing in src/ references rustls or tokio-rustls).
 
 # Parsing
 regex = "1.10"

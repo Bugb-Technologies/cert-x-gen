@@ -6,6 +6,7 @@
 mod engine;
 mod manager;
 mod paths;
+pub mod skeletons;
 mod stats;
 pub mod validator;
 

@@ -457,9 +457,6 @@ modes, and the `report.json` schema.
 # List available templates
 cxg template list
 
-# Search templates
-cxg template search redis
-
 # Get template info (by template ID)
 cxg template info redis-unauthenticated
 ```

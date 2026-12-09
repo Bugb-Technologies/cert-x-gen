@@ -1,7 +1,6 @@
 //! CXG MCP Server implementation
 //!
-//! Provides 12 tools for AI agents:
-//! - cxg_search: Search templates by query/filters
+//! Provides 9 tools for AI agents:
 //! - cxg_template_list: List templates with optional filters
 //! - cxg_template_info: Get detailed info on a specific template
 //! - cxg_scan: Run security scans against targets
@@ -9,10 +8,8 @@
 //! - cxg_template_create: Scaffold a new template with boilerplate
 //! - cxg_template_write: Validate + save a completed template atomically
 //! - cxg_template_get_notes: Get the AI generation guide for a language
-//! - cxg_ai_generate: Generate a template from natural language (dual-mode)
 //! - cxg_template_test: Test a specific template against a target
 //! - cxg_template_stats: Get template collection statistics
-//! - cxg_template_update: Pull latest templates from remote repository
 
 use crate::config::Config;
 use crate::core::CertXGen;
@@ -24,24 +21,8 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::*;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 // ─── Request types ───────────────────────────────────────────────────────────
-
-/// Parameters for the `cxg_search` MCP tool — searches the template library.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SearchRequest {
-    /// Search query text (searches name, description, tags)
-    pub query: Option<String>,
-    /// Filter by language: yaml, python, rust, shell, javascript, c, cpp, java, go, ruby, perl, php
-    pub language: Option<String>,
-    /// Filter by severity: critical, high, medium, low, info
-    pub severity: Option<String>,
-    /// Filter by tags (comma-separated)
-    pub tags: Option<String>,
-    /// Maximum results to return (default: 20)
-    pub limit: Option<usize>,
-}
 
 /// Parameters for the `cxg_template_list` MCP tool — lists templates with optional filters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -125,22 +106,6 @@ pub struct TemplateNotesRequest {
     pub language: String,
 }
 
-/// Parameters for the `cxg_ai_generate` MCP tool — generates a template from a natural-language prompt.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AiGenerateRequest {
-    /// Natural language description of what to detect.
-    /// Examples: "detect Redis without authentication", "find JWT none algorithm", "check for exposed Memcached"
-    pub prompt: String,
-    /// Programming language for the template (default: yaml)
-    pub language: Option<String>,
-    /// LLM provider override: anthropic, openai, deepseek, ollama.
-    /// If omitted, uses the configured default provider.
-    pub provider: Option<String>,
-    /// Model name override (e.g. claude-sonnet-4-20250514, gpt-4o).
-    /// If omitted, uses the provider default.
-    pub model: Option<String>,
-}
-
 /// Parameters for the `cxg_template_test` MCP tool — runs a single template against a target.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TemplateTestRequest {
@@ -160,13 +125,6 @@ pub struct TemplateStatsRequest {
 }
 
 // No params needed for update, but rmcp needs a struct
-/// Parameters for the `cxg_template_update` MCP tool — refreshes the official template repository.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct TemplateUpdateRequest {
-    /// Force update even if already up-to-date
-    pub force: Option<bool>,
-}
-
 // ─── Response types ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -504,7 +462,7 @@ impl CxgMcpServer {
                 let json = serde_json::json!({
                     "error": format!("Template '{}' not found", req.template_id),
                     "suggestions": suggestions,
-                    "hint": "Use cxg_search or cxg_template_list to find available templates"
+                    "hint": "Use cxg_template_list to find available templates"
                 });
                 Ok(CallToolResult::success(vec![Content::text(
                     json.to_string(),
@@ -542,7 +500,7 @@ impl CxgMcpServer {
                 .map_err(|e| format!("Template load failed: {}", e))?;
 
             if templates.is_empty() {
-                return Err("No templates available. Run cxg_template_update first.".to_string());
+                return Err("No templates available. Write one with cxg_template_write, or pass templates to the cxg scan CLI.".to_string());
             }
 
             let targets: Vec<Target> = scope.split(',').map(|s| Self::parse_target(s.trim())).collect();
@@ -709,18 +667,7 @@ impl CxgMcpServer {
             ext
         );
 
-        // Search skeleton in known locations
-        let skeleton_paths = [
-            PathBuf::from("templates/skeleton").join(&skeleton_name),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&skeleton_name),
-        ];
-
-        let skeleton_content = skeleton_paths
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok());
+        let skeleton_content = crate::template::skeletons::skeleton(&skeleton_name);
 
         let template_name = req.name.unwrap_or_else(|| {
             req.id
@@ -913,20 +860,9 @@ impl CxgMcpServer {
         };
 
         let notes_filename = format!("{}-template-ai-notes.md", lang_name);
-        let notes_paths = [
-            PathBuf::from("templates/skeleton").join(&notes_filename),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&notes_filename),
-        ];
-
-        let notes = notes_paths.iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .ok_or_else(|| ErrorData::internal_error(
-                format!("AI notes for '{}' not found. Run cxg_template_update to fetch the latest templates.", lang_name),
-                None,
-            ))?;
+        let notes = crate::template::skeletons::notes(&notes_filename).ok_or_else(|| {
+            ErrorData::internal_error(format!("AI notes for '{}' not found.", lang_name), None)
+        })?;
 
         let json = serde_json::json!({
             "language": lang_name,
@@ -1185,14 +1121,13 @@ impl ServerHandler for CxgMcpServer {
                  For everyday changes: keep GuardLink \
                  annotations current, scope guardlink translate to the change (authoring only; \
                  no browser session or Bravos ledger), then review generated code. \
-                 For authoring here, read cxg_template_get_notes before cxg_template_create, \
-                 or use cxg_ai_generate; these produce code, not findings. \
+                 For authoring here, read cxg_template_get_notes before cxg_template_create; \
+                 these produce code, not findings. \
                  cxg_template_validate is static validation, not execution or proof. \
                  cxg_template_write validates and saves reviewed code to the home \
                  agent-created collection. Inspect actual installed inventory with \
-                 cxg_template_list, cxg_search, cxg_template_info, or cxg_template_stats; \
-                 detection templates are distributed separately, with cxg_template_update \
-                 fetching the library. cxg_scan and cxg_template_test execute installed \
+                 cxg_template_list, cxg_template_info, or cxg_template_stats; \
+                 this engine never downloads templates. cxg_scan and cxg_template_test execute installed \
                  templates as the invoking user against an explicitly authorized target. \
                  They do not accept a repository template-directory parameter: for reviewed \
                  translated scanner templates select an existing reviewed file by path: \

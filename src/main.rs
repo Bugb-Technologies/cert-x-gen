@@ -1299,8 +1299,6 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
     // Print summary
     print_scan_summary(&results);
 
-    // A quiet, infrequent nudge — only after a completed scan on an interactive terminal.
-
     if let Some(error) = selection_error {
         return Err(error);
     }
@@ -2744,26 +2742,11 @@ async fn run_template_command(cmd: cli::TemplateCommand) -> Result<()> {
                 LanguageArg::Yaml => ("yaml", "yaml-template-skeleton.yaml"),
             };
 
-            // Try to find skeleton in multiple locations
-            let skeleton_paths = vec![
-                // Local dev path
-                std::path::PathBuf::from("templates/skeleton").join(skeleton_name),
-                // Installed user path
-                dirs::home_dir()
-                    .unwrap_or_default()
-                    .join(".cert-x-gen/templates/official/templates/skeleton")
-                    .join(skeleton_name),
-            ];
-
-            let skeleton_content = skeleton_paths
-                .iter()
-                .find_map(|p| std::fs::read_to_string(p).ok())
+            let skeleton_content = cert_x_gen::template::skeletons::skeleton(skeleton_name)
                 .ok_or_else(|| {
-                    Error::config(format!(
-                        "Skeleton template '{}' not found. Run 'cxg --ut' to download templates.",
-                        skeleton_name
-                    ))
-                })?;
+                    Error::config(format!("Skeleton template '{}' not found.", skeleton_name))
+                })?
+                .to_string();
 
             // Replace placeholders
             let template_name = if name.is_empty() {
@@ -2869,34 +2852,15 @@ async fn run_template_command(cmd: cli::TemplateCommand) -> Result<()> {
                 LanguageArg::Yaml => "yaml-template-skeleton.yaml",
             };
 
-            let skeleton_paths = vec![
-                std::path::PathBuf::from("templates/skeleton").join(skeleton_name),
-                dirs::home_dir()
-                    .unwrap_or_default()
-                    .join(".cert-x-gen/templates/official/templates/skeleton")
-                    .join(skeleton_name),
-            ];
-
-            match skeleton_paths.iter().find_map(|p| {
-                std::fs::read_to_string(p)
-                    .ok()
-                    .map(|content| (p.clone(), content))
-            }) {
-                Some((path, content)) => {
-                    println!(
-                        "📄 Skeleton template for {:?} ({})\n",
-                        language,
-                        path.display()
-                    );
-                    println!("{}", content);
-                }
-                None => {
-                    eprintln!("❌ Skeleton template '{}' not found.", skeleton_name);
-                    eprintln!(
-                        "   Skeletons ship in this repository's templates/skeleton directory."
-                    );
-                }
-            }
+            let content =
+                cert_x_gen::template::skeletons::skeleton(skeleton_name).ok_or_else(|| {
+                    Error::config(format!("Skeleton template '{}' not found.", skeleton_name))
+                })?;
+            println!(
+                "📄 Skeleton template for {:?} ({})\n",
+                language, skeleton_name
+            );
+            println!("{}", content);
 
             Ok(())
         }

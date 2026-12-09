@@ -170,4 +170,10 @@ fn legacy_update_flags_still_parse() {
             .expect("run cxg");
         assert!(output.status.success(), "{flag}: {output:?}");
     }
+    // The form Bravos actually runs: the flag before a subcommand.
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .args(["--disable-update-check", "scan", "--help"])
+        .output()
+        .expect("run cxg");
+    assert!(output.status.success(), "{output:?}");
 }
