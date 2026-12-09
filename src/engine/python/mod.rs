@@ -1,6 +1,9 @@
 //! Python template engine implementation
 
-use crate::engine::common::{build_env_vars, create_metadata, execute_command, parse_findings};
+use crate::engine::common::{
+    build_env_vars, create_metadata, execute_command, parse_findings, parse_template_report,
+    TemplateReport,
+};
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
 use crate::types::{Context, Finding, Protocol, Target, TemplateLanguage};
@@ -31,6 +34,18 @@ impl PythonEngine {
         target: &Target,
         context: &Context,
     ) -> Result<Vec<Finding>> {
+        self.execute_python_template_full(template_path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    /// Execute a Python template and retain its declared execution status.
+    async fn execute_python_template_full(
+        &self,
+        template_path: &Path,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         tracing::debug!("Python engine executing template: {:?}", template_path);
 
         // Build environment variables
@@ -47,14 +62,15 @@ impl PythonEngine {
         )
         .await?;
 
-        // Parse findings from JSON output
         let template_id = template_path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(&stdout, target, &template_id)
+        let report = parse_template_report(&stdout);
+        let findings = parse_findings(&stdout, target, &template_id)?;
+        Ok((findings, report))
     }
 }
 
@@ -85,6 +101,16 @@ impl Template for PythonTemplate {
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
         self.engine
             .execute_python_template(&self.path, target, context)
+            .await
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
+        self.engine
+            .execute_python_template_full(&self.path, target, context)
             .await
     }
 

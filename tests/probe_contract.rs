@@ -269,6 +269,59 @@ fn records_a_template_declared_skip_with_its_own_reason() {
     );
 }
 
+/// Python templates use the same metadata status contract as shell templates.
+/// In particular, a template that could not run must not be inferred as a
+/// refutation merely because it emitted no findings.
+#[test]
+fn python_templates_keep_declared_skipped_and_errored_statuses() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let skipped = scan(
+        dir.path(),
+        "python-skipped.py",
+        &[],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+    let row = skipped.single();
+    assert_eq!(row.status, "skipped");
+    assert!(row.declared_by_template);
+    assert_eq!(row.detail, "python declared skipped");
+
+    let errored = scan(
+        dir.path(),
+        "python-errored.py",
+        &[],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+    let row = errored.single();
+    assert_eq!(row.status, "errored");
+    assert!(row.declared_by_template);
+    assert_eq!(row.detail, "python declared errored");
+}
+
+/// `--context` preserves JSON values while keeping JSON strings as strings,
+/// which is the backwards-compatible representation for existing templates.
+#[test]
+fn context_reaches_python_templates_with_json_types() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let out = scan(
+        dir.path(),
+        "python-context-echo.py",
+        &[
+            "--context",
+            r#"{"list":["a","b"],"n":3,"obj":{"k":1},"s":"x"}"#,
+        ],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+
+    assert_eq!(out.single().status, "refuted");
+    assert_eq!(
+        out.single().detail,
+        r#"{"list":["a","b"],"n":3,"obj":{"k":1},"s":"x"}"#
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Feature B -- structured probe input delivery
 // ---------------------------------------------------------------------------

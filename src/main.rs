@@ -1477,11 +1477,7 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(context_json) {
             Ok(map) => {
                 for (key, value) in map {
-                    let str_value = match value {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
-                    };
-                    job.context.variables.insert(key, str_value);
+                    job.context.variables.insert(key, value);
                 }
                 tracing::info!(
                     "Injected {} context variables from --context flag",
