@@ -264,8 +264,10 @@ pub struct Context {
     pub max_retries: u32,
     /// Timeout duration
     pub timeout: Duration,
-    /// Custom variables
-    pub variables: HashMap<String, String>,
+    /// Custom variables. String values remain strings for backwards
+    /// compatibility; other JSON values retain their types in
+    /// `CERT_X_GEN_CONTEXT`.
+    pub variables: HashMap<String, serde_json::Value>,
     /// Rate limit (requests per second)
     pub rate_limit: Option<u32>,
     /// Additional ports to scan (added to template defaults)
