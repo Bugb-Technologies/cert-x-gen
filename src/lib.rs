@@ -17,6 +17,7 @@
 // Core modules
 pub mod banner;
 pub mod build;
+pub mod capabilities;
 pub mod config;
 pub mod core;
 pub mod csrf;

@@ -179,6 +179,7 @@ mod tests {
                 allow_nonzero_exit: false,
                 oracles: Vec::new(),
                 target_kinds: Vec::new(),
+                runtimes: Vec::new(),
             },
         }
     }

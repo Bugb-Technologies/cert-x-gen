@@ -799,6 +799,14 @@ pub struct TemplateMetadata {
     /// written before this annotation existed.
     #[serde(default)]
     pub target_kinds: Vec<String>,
+
+    /// Programs the template needs on `PATH` beyond its own language's
+    /// interpreter or compiler, from `@runtime` (e.g. `adb`, `chromium`,
+    /// `docker`). When one is missing, cxg records the template as skipped
+    /// with `runtime-unavailable(...)` instead of running it, so a missing
+    /// tool reads as "could not test", never as "refuted".
+    #[serde(default)]
+    pub runtimes: Vec<String>,
 }
 
 /// Author information
