@@ -125,7 +125,7 @@ impl CertXGen {
 
         // If no templates found, show helpful message
         if report.templates.is_empty() {
-            tracing::warn!("No templates found. Run 'cxg template update' to download templates.");
+            tracing::warn!("No templates found. Pass --templates or --template-dir.");
         }
 
         // Deduplicate templates by ID, keeping first occurrence (priority: Local > User > System)

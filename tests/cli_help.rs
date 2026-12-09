@@ -34,7 +34,7 @@ fn root_help_introduces_cli_and_tauri_workflows() {
         &[
             "cli://<binary>",
             "CLI Security Baseline",
-            "cxg template update",
+            "git clone https://github.com/Bugb-Technologies/cert-x-gen-templates",
             "cxg pentest run --target-type tauri --codebase ./app-repo",
             "--tauri-prove",
             "no live webview",
@@ -51,8 +51,8 @@ fn scan_help_explains_cli_setup_inputs_and_verdict_limits() {
             "absolute executable path",
             "CLI Security Baseline",
             "https://github.com/Bugb-Technologies/cert-x-gen-templates/tree/main/templates/cli-baseline",
-            "cxg template update",
-            "--template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline",
+            "never downloads templates",
+            "--template-dir ./cert-x-gen-templates/templates/cli-baseline",
             "--arg --format --arg json",
             "--stdin-file ./case.bin --input ./corpus",
             "--target-env ASAN_OPTIONS=abort_on_error=1",
@@ -134,20 +134,40 @@ fn related_help_explains_auth_capabilities_and_template_discovery() {
     for args in [
         vec!["template", "--help"],
         vec!["template", "list", "--help"],
-        vec!["template", "search", "--help"],
-        vec!["search", "--help"],
     ] {
-        contains_all(
-            &args,
-            &["CLI Security Baseline", "cxg template update", "--tags cli"],
-        );
+        contains_all(&args, &["CLI Security Baseline", "cert-x-gen-templates"]);
     }
-    contains_all(
-        &["template", "update", "--help"],
-        &[
-            "https://github.com/Bugb-Technologies/cert-x-gen-templates",
-            "CLI Security Baseline",
-            "~/.cert-x-gen/templates/official/templates/cli-baseline",
-        ],
-    );
+}
+
+/// The scan-only engine has no network template library and no self-update.
+#[test]
+fn removed_commands_are_gone() {
+    for args in [
+        vec!["search", "--help"],
+        vec!["update", "--help"],
+        vec!["ai", "--help"],
+        vec!["sandbox", "--help"],
+        vec!["server", "--help"],
+        vec!["template", "search", "--help"],
+        vec!["template", "update", "--help"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+            .args(&args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run cxg");
+        assert!(!output.status.success(), "{args:?} still runs: {output:?}");
+    }
+}
+
+/// Bravos and GuardLink pass `--disable-update-check`; it must keep parsing.
+#[test]
+fn legacy_update_flags_still_parse() {
+    for flag in ["--disable-update-check", "--ut", "--auto-update-templates"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+            .args([flag, "--version"])
+            .output()
+            .expect("run cxg");
+        assert!(output.status.success(), "{flag}: {output:?}");
+    }
 }

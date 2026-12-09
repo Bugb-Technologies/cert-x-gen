@@ -4,7 +4,6 @@ This directory contains **skeleton templates** that are embedded into the `cxg` 
 
 These skeletons are used by:
 - `cxg template create` - Scaffold new templates in any of the 12 supported languages
-- `cxg ai generate` - Provide format guidance to LLMs when generating templates
 
 ## Detection Templates
 
@@ -15,11 +14,9 @@ Detection templates (the actual security checks) are maintained in a separate re
 ### Getting Templates
 
 ```bash
-# Auto-download on first scan
-cxg scan --scope example.com
-
-# Manual download/update
-cxg template update
+# cxg never downloads templates: clone them yourself
+git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
+cxg scan --scope example.com --template-dir ./cert-x-gen-templates/templates
 
 # Check template status
 cxg template list

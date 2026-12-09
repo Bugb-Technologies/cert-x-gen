@@ -368,7 +368,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   the `template validate` walk (`src/main.rs`). Helpers without `@id:` or `@name:` headers
   (top-level `id` or `name` for YAML) are reported as skipped-non-template. Explicit
   `--templates <file>` selection still loads the named file directly.
-- `cxg template validate` gates `cxg ai generate`'s save path and `cxg template add`, but
+- `cxg template validate` gates `cxg template add`, but
   **not** `cxg scan` — a template can run fine and still fail validation.
 
 ## Measuring the pentest orchestrator end to end

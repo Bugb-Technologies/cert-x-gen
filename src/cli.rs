@@ -57,15 +57,14 @@ const SCAN_SCOPE_ALIASES: &[&str] = &[
     after_long_help = "KEY FEATURES:
   🎯 12 Programming Languages: Python, JavaScript, Rust, C, C++, Java, Go, Ruby, Perl, PHP, Shell, YAML
   🔧 Flexible Port Configuration: Add or override ports per scan
-  🔍 Powerful Template Search: Full-text search, regex, content search, multiple filters
   ⚡ High Performance: Parallel execution, compilation caching for compiled languages
   📊 Multiple Output Formats: JSON, CSV, SARIF, HTML, Markdown
   🔌 Extensible: Custom templates in any supported language
 
 EXAMPLES:
   # Local CLI binary (CLI Security Baseline from the detection-template repository)
-  cxg template update
-  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline --require-instrumentation
+  git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
+  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
 
   # Tauri source map, then optional in-process command proof (no live webview)
   cxg pentest install
@@ -86,21 +85,10 @@ EXAMPLES:
   cxg scan --scope example.com --severity critical,high
   cxg scan --scope example.com --tags database,unauthenticated
 
-  # Template search
-  cxg search --query \"redis\"
-  cxg search --language python --severity high
-  cxg search --query \"injection\" --content --regex
-  cxg search --tags \"database,unauthenticated\" --format json
-
   # Template management
   cxg template list
   cxg template list --language c --severity critical
   cxg template info redis-unauthenticated
-
-  # Template search
-  cxg search --query \"redis\"
-  cxg search --language python --severity high
-  cxg search --tags \"injection,sql\" --format json
 
   # Configuration
   cxg config generate --output config.yaml
@@ -141,38 +129,23 @@ pub struct Cli {
     #[arg(short, long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
-    /// Update templates (shorthand for 'cxg template update')
+    /// Accepted and ignored. The engine never downloads or updates templates,
+    /// but Bravos and GuardLink pass these, and an unknown flag would fail them.
     #[arg(
         long = "ut",
         visible_alias = "update-templates",
         global = true,
-        help = "Update templates from repository (shorthand for 'cxg template update')"
+        hide = true
     )]
     pub update_templates: bool,
-
-    /// Auto-update templates before running (like Nuclei's behavior)
-    #[arg(
-        long,
-        global = true,
-        help = "Automatically update templates before running scan"
-    )]
+    /// Accepted and ignored (see `update_templates`).
+    #[arg(long, global = true, hide = true)]
     pub auto_update_templates: bool,
-
-    /// Disable automatic template update check (like Nuclei's -duc flag)
-    #[arg(
-        long,
-        global = true,
-        help = "Disable automatic template update check on startup"
-    )]
+    /// Accepted and ignored (see `update_templates`).
+    #[arg(long, global = true, hide = true)]
     pub disable_update_check: bool,
-
-    /// Update templates on every startup (aggressive mode)
-    #[arg(
-        long,
-        global = true,
-        conflicts_with = "disable_update_check",
-        help = "Force template update on every startup (aggressive)"
-    )]
+    /// Accepted and ignored (see `update_templates`).
+    #[arg(long, global = true, hide = true)]
     pub update_templates_on_startup: bool,
 }
 
@@ -439,23 +412,8 @@ pub enum Commands {
     /// Manage templates
     Template(TemplateCommand),
 
-    /// AI-powered template generation
-    Ai(AiCommand),
-
-    /// Search templates
-    ///
-    /// After `cxg template update`, use `cxg template search baseline --tags cli`
-    /// to discover CLI Security Baseline templates from cert-x-gen-templates.
-    Search(SearchArgs),
-
-    /// Run as API server [NOT IMPLEMENTED — returns an error]
-    Server(ServerArgs),
-
     /// Generate configuration file
     Config(ConfigCommand),
-
-    /// Manage per-language dependency environments (does not confine execution)
-    Sandbox(SandboxCommand),
 
     /// MCP (Model Context Protocol) server for AI agent integration
     Mcp(McpCommand),
@@ -487,9 +445,6 @@ pub enum Commands {
     ///   • Per-profile custom headers (WAF bypass, internal-test headers)
     ///   • Split report: confirmed_findings vs mitigation_verifications vs ambiguous
     Pentest(PentestCommand),
-
-    /// Update cxg to the latest released build
-    Update(UpdateCommand),
 
     /// Display version information
     Version,
@@ -591,34 +546,6 @@ pub struct BuildCommand {
                      The exit status still distinguishes the two: 0 instrumented, 3 skipped."
     )]
     pub quiet: bool,
-}
-
-/// `cxg update` — self-update the binary from the latest GitHub release.
-// @comment -- "CLI options for the self-update command; downloads a release binary and replaces the running executable"
-#[derive(Parser, Debug, Clone)]
-pub struct UpdateCommand {
-    /// Only check whether a newer version exists; don't download or install
-    #[arg(long)]
-    pub check: bool,
-
-    /// Install a specific release tag (e.g. v1.2.0) instead of the latest
-    #[arg(long)]
-    pub version: Option<String>,
-
-    /// Skip the confirmation prompt before replacing the binary
-    #[arg(long, short = 'y')]
-    pub yes: bool,
-
-    #[arg(
-        long,
-        help = "Replace the binary even when a package manager owns it",
-        long_help = "Replace the binary even when a package manager owns it. Without this, a cxg \
-                     installed by Homebrew, by `cargo install` or inside a container is left \
-                     alone: `cxg update` prints the command that upgrades it through its manager \
-                     and exits with status 3, because replacing the file behind the manager's \
-                     back leaves the manager believing the old version is installed."
-    )]
-    pub force: bool,
 }
 
 #[derive(Parser, Debug, Clone)]
@@ -2037,9 +1964,9 @@ pub enum AuthSubcommand {
   Use cli://<binary> with an absolute executable path (cli:///absolute/path/to/my-tool).
   Fetch the CLI Security Baseline pack from the detection-template repository:
   https://github.com/Bugb-Technologies/cert-x-gen-templates/tree/main/templates/cli-baseline
-  With the default repository configuration:
-    cxg template update
-    cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline --require-instrumentation
+  The engine never downloads templates; clone the pack yourself:
+    git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
+    cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
   This repository's templates/ contains skeletons, not the detection pack.
   A skipped check provides no refutation; no findings alone does not establish safety.
 
@@ -2895,7 +2822,7 @@ pub struct ScanArgs {
 #[derive(Parser, Debug)]
 #[command(
     about = "Manage security scanning templates",
-    long_about = "List, validate, update, create, and manage security scanning templates. \
+    long_about = "List, validate, create, and manage security scanning templates. \
                   Templates define vulnerability detection logic in 12 supported languages.",
     after_help = "TEMPLATE LANGUAGES:
   Interpreted: Python, JavaScript, Ruby, Perl, PHP, Shell
@@ -2904,9 +2831,8 @@ pub struct ScanArgs {
 
 EXAMPLES:
   # CLI Security Baseline from the detection-template repository (not skeletons)
-  cxg template update
-  cxg template list --tags cli
-  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline --require-instrumentation
+  git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
+  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
 
   # List all templates
   cxg template list
@@ -2915,11 +2841,6 @@ EXAMPLES:
   cxg template list --language python
   cxg template list --language c --severity critical
   cxg template list --tags database,unauthenticated
-
-  # Search templates
-  cxg template search redis
-  cxg template search \"sql injection\" --language python
-  cxg template search unauthenticated --detailed
 
   # Get template information
   cxg template info redis-unauthenticated
@@ -2941,10 +2862,6 @@ EXAMPLES:
   cxg template validate ./my-templates/ --recursive
   cxg template validate ./redis-check.c
 
-  # Update templates from repository
-  cxg template update
-  cxg template update --force
-
   # Create new template from skeleton
   cxg template create --id my-check --language python --name \"My Check\"
   cxg template create --id redis-test --language c --output ./my-templates/
@@ -2962,8 +2879,8 @@ pub struct TemplateCommand {
 pub enum TemplateAction {
     /// List available templates
     ///
-    /// CLI Security Baseline: run `cxg template update`, then `cxg template list --tags cli`.
-    /// The pack comes from cert-x-gen-templates/templates/cli-baseline, not this
+    /// CLI Security Baseline: clone cert-x-gen-templates yourself, then list
+    /// templates/cli-baseline with `--tags cli`. The pack is not in this
     /// repository's skeletons. Inspect a result with `cxg template info <template-id>`.
     List {
         /// Filter by programming language
@@ -2995,18 +2912,6 @@ pub enum TemplateAction {
         /// Output validation results as JSON
         #[arg(long)]
         json: bool,
-    },
-
-    /// Update templates from remote repository
-    ///
-    /// The default repository is https://github.com/Bugb-Technologies/cert-x-gen-templates.
-    /// It supplies the CLI Security Baseline under templates/cli-baseline, installed at
-    /// ~/.cert-x-gen/templates/official/templates/cli-baseline with default configuration.
-    /// Example: cxg template update
-    Update {
-        /// Force update (overwrite local changes)
-        #[arg(short, long)]
-        force: bool,
     },
 
     /// Show detailed information about a template
@@ -3048,39 +2953,6 @@ pub enum TemplateAction {
         debug: bool,
     },
 
-    /// Search templates (shortcut for `cxg search`)
-    ///
-    /// Discover CLI Security Baseline templates after `cxg template update`:
-    ///     cxg template search baseline --tags cli
-    Search {
-        /// Search query
-        query: String,
-
-        /// Filter by programming language
-        #[arg(long, value_enum, value_name = "LANG")]
-        language: Option<LanguageArg>,
-
-        /// Filter by severity level
-        #[arg(long, value_enum, value_name = "LEVEL")]
-        severity: Option<SeverityArg>,
-
-        /// Filter by tags (comma-separated); use cli for local CLI templates
-        #[arg(long, value_name = "TAG,TAG,...")]
-        tags: Option<String>,
-
-        /// Search in template content/code
-        #[arg(long)]
-        content: bool,
-
-        /// Show detailed results
-        #[arg(long)]
-        detailed: bool,
-
-        /// Maximum number of results
-        #[arg(long, default_value_t = 50, value_name = "N")]
-        limit: usize,
-    },
-
     /// Show the template directories used by cxg
     Pwd,
 
@@ -3104,193 +2976,6 @@ pub enum TemplateAction {
         #[arg(value_name = "DEST")]
         dest: Option<String>,
     },
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    about = "Search and discover security scanning templates",
-    long_about = "Search through available templates using text queries, filters, and advanced options. \
-                  Supports full-text search, regex patterns, content search, and multiple output formats.",
-    after_help = "SEARCH CAPABILITIES:
-  • Full-text search in names, descriptions, and tags
-  • Regex pattern matching
-  • Content search (searches inside template code)
-  • Multiple filters (language, severity, tags, author, CWE)
-  • Multiple output formats (table, json, yaml, csv, list, detailed)
-  • Sorting and pagination
-
-EXAMPLES:
-  # Discover installed CLI Security Baseline templates
-  cxg template update
-  cxg search --tags cli
-
-  # Basic text search
-  cxg search --query \"redis\"
-  cxg search --query \"sql injection\"
-  cxg search --query \"unauthenticated access\"
-
-  # Language-specific search
-  cxg search --language python
-  cxg search --language c --query \"buffer overflow\"
-  cxg search --language rust --severity critical
-
-  # Severity filtering
-  cxg search --severity critical
-  cxg search --severity high --language python
-  cxg search --severity critical,high
-
-  # Tag-based search
-  cxg search --tags database
-  cxg search --tags \"database,unauthenticated\"
-  cxg search --tags injection --language c
-
-  # Author and CWE filtering
-  cxg search --author \"CERT-X-GEN\"
-  cxg search --cwe \"CWE-89\"
-  cxg search --cwe \"CWE-306\" --severity critical
-
-  # Advanced search with regex
-  cxg search --query \"redis|mysql|postgres\" --regex
-  cxg search --query \"SQL.*injection\" --regex --case-sensitive
-
-  # Content search (slower but comprehensive)
-  cxg search --query \"curl\" --content
-  cxg search --query \"SELECT.*FROM\" --content --regex
-
-  # Output formats
-  cxg search --query \"redis\" --format table        # Default
-  cxg search --query \"redis\" --format json
-  cxg search --query \"redis\" --format csv
-  cxg search --query \"redis\" --format yaml
-  cxg search --query \"redis\" --format detailed
-
-  # Sorting and limiting
-  cxg search --query \"injection\" --sort name
-  cxg search --query \"injection\" --sort severity --reverse
-  cxg search --query \"injection\" --limit 10
-
-  # Get only template IDs (useful for piping to scan)
-  cxg search --query \"redis\" --ids-only
-  TEMPLATES=$(cxg search --query \"redis\" --ids-only | tr '\\n' ',')
-  cxg scan --target example.com --templates \"$TEMPLATES\"
-
-  # Show statistics
-  cxg search --query \"redis\" --stats
-  cxg search --language python --stats
-
-  # Save results to file
-  cxg search --query \"redis\" --output results.json --format json
-  cxg search --language c --output c-templates.csv --format csv
-
-  # Complex queries
-  cxg search --language python --severity high --tags database --format json
-  cxg search --query \"authentication\" --content --case-sensitive --regex
-  cxg search --author \"CERT-X-GEN\" --severity critical --sort date --reverse"
-)]
-pub struct SearchArgs {
-    /// Search query (searches in name, description, tags, and optionally content)
-    #[arg(short, long, value_name = "TEXT")]
-    pub query: Option<String>,
-
-    /// Filter by programming language
-    #[arg(long, value_enum, value_name = "LANG")]
-    pub language: Option<LanguageArg>,
-
-    /// Filter by severity level
-    #[arg(long, value_enum, value_name = "LEVEL")]
-    pub severity: Option<SeverityArg>,
-
-    /// Filter by tags (comma-separated); use cli for local CLI templates
-    #[arg(long, value_name = "TAG,TAG,...")]
-    pub tags: Option<String>,
-
-    /// Filter by template author
-    #[arg(long, value_name = "NAME")]
-    pub author: Option<String>,
-
-    /// Filter by CWE ID (e.g., CWE-89)
-    #[arg(long, value_name = "CWE-ID")]
-    pub cwe: Option<String>,
-
-    /// Search in template content/code (slower but more comprehensive)
-    #[arg(long)]
-    pub content: bool,
-
-    /// Use case-sensitive search
-    #[arg(long)]
-    pub case_sensitive: bool,
-
-    /// Treat query as regex pattern
-    #[arg(long)]
-    pub regex: bool,
-
-    /// Maximum number of results to return
-    #[arg(long, default_value_t = 50, value_name = "N")]
-    pub limit: usize,
-
-    /// Output format for search results
-    #[arg(long, default_value = "table", value_enum, value_name = "FORMAT")]
-    pub format: SearchFormat,
-
-    /// Output file for results (default: print to stdout)
-    #[arg(short, long, value_name = "FILE")]
-    pub output: Option<PathBuf>,
-
-    /// Show detailed information for each result
-    #[arg(long)]
-    pub detailed: bool,
-
-    /// Sort results by field
-    #[arg(long, default_value = "relevance", value_enum, value_name = "FIELD")]
-    pub sort: SearchSort,
-
-    /// Reverse sort order
-    #[arg(long)]
-    pub reverse: bool,
-
-    /// Show only template IDs (useful for piping to other commands)
-    #[arg(long)]
-    pub ids_only: bool,
-
-    /// Show search statistics and summary
-    #[arg(long)]
-    pub stats: bool,
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    about = "Run as API server [NOT IMPLEMENTED — returns an error]",
-    long_about = "Intended to start CERT-X-GEN as a REST API server for remote scanning.\n\n\
-                  NOT IMPLEMENTED: this command currently exits with \
-                  `Error: Not implemented: API server not yet implemented`. The flags below \
-                  (including --tls*) are accepted but the server does not start.",
-    after_help = "NOTE: `cxg server` is not implemented and exits with an error. The options \
-                  below are placeholders and have no effect."
-)]
-pub struct ServerArgs {
-    /// Server port
-    #[arg(short, long, default_value_t = 8080, value_name = "PORT")]
-    pub port: u16,
-
-    /// Bind address (use 0.0.0.0 to listen on all interfaces)
-    #[arg(short, long, default_value = "127.0.0.1", value_name = "ADDRESS")]
-    pub bind: String,
-
-    /// Authentication token for API requests
-    #[arg(long, value_name = "TOKEN")]
-    pub auth_token: Option<String>,
-
-    /// Enable TLS/HTTPS
-    #[arg(long)]
-    pub tls: bool,
-
-    /// TLS certificate file path
-    #[arg(long, value_name = "FILE", requires = "tls")]
-    pub tls_cert: Option<PathBuf>,
-
-    /// TLS private key file path
-    #[arg(long, value_name = "FILE", requires = "tls")]
-    pub tls_key: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -3337,228 +3022,6 @@ pub enum ConfigAction {
 
     /// Show current/default configuration
     Show,
-}
-
-/// Sandbox management commands
-#[derive(Parser, Debug)]
-#[command(
-    about = "Manage per-language dependency environments",
-    long_about = "Initialize, manage, and configure per-language dependency environments for all \
-                  supported programming languages: Python, JavaScript, Ruby, Perl, PHP, Rust, Go, \
-                  and Java. This gives each runtime its own package directory, keeping template \
-                  dependencies off the system package managers.\n\n\
-                  This does NOT confine template execution. Templates execute as ordinary child \
-                  processes with the invoking user's privileges and full network and filesystem \
-                  access. Review templates before running them. For isolation, run cxg itself \
-                  inside a container or VM, as a non-privileged user.",
-    after_help = "EXAMPLES:
-  # Initialize sandbox with all languages
-  cxg sandbox init
-
-  # Initialize specific languages only
-  cxg sandbox init --languages python,javascript,ruby
-
-  # Check sandbox status
-  cxg sandbox status
-
-  # Install additional packages
-  cxg sandbox install python requests beautifulsoup4
-  cxg sandbox install javascript axios cheerio
-
-  # Clean sandbox environment
-  cxg sandbox clean
-
-  # Access sandbox shell
-  cxg sandbox shell
-
-  # Show sandbox location
-  cxg sandbox path"
-)]
-pub struct SandboxCommand {
-    #[command(subcommand)]
-    pub action: SandboxAction,
-}
-
-/// Dependency environment management
-///
-/// Neither kind of environment below confines template execution. Templates execute as
-/// ordinary child processes with the invoking user's privileges and full network and
-/// filesystem access. Review templates before running them.
-///
-/// CERT-X-GEN supports two kinds of dependency environment:
-///
-/// 1. Docker environment:
-///    - A container holding fresh Python, Ruby, Node, Go, Java, etc.
-///    - Named environments (dev, test, prod)
-///    - An interactive shell inside the container via 'enter' — work done in that
-///      shell is contained by Docker in the ordinary way
-///    - Scans launched from your host still run on your host, not in the container
-///    - Commands: create, enter, delete, set-default, info
-///
-/// 2. Package environment:
-///    - Python venv, npm node_modules, gem directories
-///    - Uses host system's language runtimes
-///    - Commands: init, status, install, clean
-///
-/// Use 'cxg sandbox info' to check Docker availability.
-/// Use 'cxg sandbox create <name>' to create a Docker environment.
-#[derive(Debug, Clone, Subcommand)]
-pub enum SandboxAction {
-    /// Initialize package-level dependency environment
-    ///
-    /// Creates separate package directories for Python (venv), JavaScript (node_modules),
-    /// Ruby (gems), etc. This mode uses your host system's language runtimes.
-    ///
-    /// Note: this separates packages, not privileges. Templates still execute as ordinary
-    /// child processes with your privileges and full network and filesystem access.
-    ///
-    /// The init command is smart:
-    /// - First run: Sets up all language environments and installs packages
-    /// - Subsequent runs: Only adds new languages or packages (skips existing)
-    /// - Use --force to rebuild everything from scratch
-    Init {
-        /// Force re-initialization (rebuild everything from scratch)
-        #[arg(short, long)]
-        force: bool,
-
-        /// Specific languages to initialize (comma-separated: python,node,ruby,go,etc.)
-        #[arg(short, long)]
-        languages: Option<String>,
-
-        /// Custom sandbox directory (default: OS-specific data directory)
-        #[arg(short, long)]
-        directory: Option<PathBuf>,
-    },
-
-    /// Check sandbox status
-    Status,
-
-    /// Install packages in sandbox
-    Install {
-        /// Language runtime
-        language: String,
-
-        /// Packages to install
-        packages: Vec<String>,
-    },
-
-    /// Clean sandbox environment
-    Clean {
-        /// Clean specific language only
-        #[arg(short, long)]
-        language: Option<String>,
-
-        /// Force clean without confirmation
-        #[arg(short, long)]
-        force: bool,
-    },
-
-    /// Open sandbox shell
-    Shell {
-        /// Language environment to use
-        #[arg(short, long, default_value = "bash")]
-        language: String,
-    },
-
-    /// Show sandbox path
-    Path,
-
-    /// Update sandbox packages
-    Update {
-        /// Update specific language only
-        #[arg(short, long)]
-        language: Option<String>,
-    },
-
-    /// Export sandbox configuration
-    Export {
-        /// Output file
-        #[arg(short, long, default_value = "sandbox-export.yaml")]
-        output: PathBuf,
-
-        /// Description
-        #[arg(short, long)]
-        description: Option<String>,
-
-        /// Author
-        #[arg(short, long)]
-        author: Option<String>,
-    },
-
-    /// Import sandbox configuration
-    Import {
-        /// Import file
-        file: PathBuf,
-
-        /// Force overwrite existing sandbox
-        #[arg(short, long)]
-        force: bool,
-    },
-
-    /// List available sandbox templates
-    Templates,
-
-    /// Use a pre-configured sandbox template
-    UseTemplate {
-        /// Template name (web-security, network-security, api-testing)
-        template: String,
-    },
-
-    /// List installed packages
-    List {
-        /// Language to list packages for
-        language: String,
-    },
-
-    /// Create a new Docker-based sandbox
-    Create {
-        /// Sandbox name
-        name: String,
-
-        /// Languages to install
-        #[arg(short, long, value_delimiter = ',')]
-        languages: Option<Vec<String>>,
-
-        /// Persist container between runs
-        #[arg(short, long, default_value = "true")]
-        persist: bool,
-
-        /// Auto-start on CLI launch
-        #[arg(short, long, default_value = "true")]
-        auto_start: bool,
-    },
-
-    /// Delete a sandbox
-    Delete {
-        /// Sandbox name
-        name: String,
-
-        /// Force deletion without confirmation
-        #[arg(short, long)]
-        force: bool,
-    },
-
-    /// Enter sandbox shell
-    Enter {
-        /// Sandbox name (uses default if not specified)
-        name: Option<String>,
-    },
-
-    /// Set default sandbox
-    SetDefault {
-        /// Sandbox name (clear default if not specified)
-        name: Option<String>,
-    },
-
-    /// Show Docker sandbox information
-    Info,
-
-    /// Build Docker image
-    Build {
-        /// Dockerfile path
-        #[arg(short, long)]
-        dockerfile: Option<PathBuf>,
-    },
 }
 
 // ─── MCP Command ─────────────────────────────────────────────────────
@@ -3671,268 +3134,9 @@ pub enum ConfigFormat {
     Json,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum SearchFormat {
-    /// Table format (human-readable, default)
-    Table,
-    /// JSON format (machine-readable)
-    Json,
-    /// YAML format
-    Yaml,
-    /// CSV format (spreadsheet-compatible)
-    Csv,
-    /// Simple list format (template IDs only)
-    List,
-    /// Detailed format (all information)
-    Detailed,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum SearchSort {
-    /// Sort by relevance score (default)
-    Relevance,
-    /// Sort by template name
-    Name,
-    /// Sort by programming language
-    Language,
-    /// Sort by severity level
-    Severity,
-    /// Sort by author name
-    Author,
-    /// Sort by creation/update date
-    Date,
-    /// Sort by popularity/usage
-    Popularity,
-}
-
 // ============================================================================
 // AI COMMAND
 // ============================================================================
-
-#[derive(Parser, Debug)]
-#[command(
-    about = "AI-powered security template generation",
-    long_about = "Generate security scanning templates using AI/LLM providers. Supports local models \
-                  (Ollama) and cloud providers (OpenAI, Anthropic, DeepSeek). No API key required \
-                  for local generation with Ollama.",
-    after_help = "FEATURES:
-  • Generate templates from natural language descriptions
-  • Support for all 12 programming languages (YAML, Python, JavaScript, Rust, C, C++, Java, Go, Ruby, Perl, PHP, Shell)
-  • Multiple LLM providers (Ollama, OpenAI, Anthropic, DeepSeek)
-  • Local-first with Ollama (no API key needed, works offline)
-  • Automatic validation before saving
-  • Unlimited generations (you control your own LLM)
-
-EXAMPLES:
-  # Generate with default provider (Ollama, local)
-  cxg ai generate \"detect Redis without authentication\"
-  cxg ai generate \"find SQL injection in login forms\"
-  cxg ai generate \"check for exposed Memcached\"
-
-  # Specify programming language
-  cxg ai generate \"detect Redis unauth\" --language python
-  cxg ai generate \"find XSS vulnerabilities\" --language javascript
-  cxg ai generate \"check SSL certificates\" --language rust
-
-  # Use specific provider
-  cxg ai generate \"detect RCE\" --provider openai --model gpt-4
-  cxg ai generate \"find SSRF\" --provider anthropic --model claude-3-5-sonnet-20241022
-  cxg ai generate \"check headers\" --provider ollama --model codellama:13b
-
-  # Save to specific location
-  cxg ai generate \"Redis check\" --language yaml --output templates/redis-test.yaml
-  cxg ai generate \"MySQL scan\" --output mysql-check.py
-
-  # List available providers
-  cxg ai providers list
-  cxg ai providers list --detailed
-
-  # Test provider connection
-  cxg ai providers test ollama
-  cxg ai providers test openai
-
-  # Show provider status
-  cxg ai providers status
-
-GETTING STARTED WITH OLLAMA (FREE, LOCAL):
-  1. Install Ollama: curl -fsSL https://ollama.com/install.sh | sh
-  2. Download model: ollama pull codellama:13b
-  3. Start Ollama: ollama serve
-  4. Generate: cxg ai generate \"your security check description\"
-
-PROVIDER CONFIGURATION:
-  Configure providers in ~/.cert-x-gen/ai-config.yaml or use environment variables:
-  - OPENAI_API_KEY for OpenAI
-  - ANTHROPIC_API_KEY for Anthropic
-  - DEEPSEEK_API_KEY for DeepSeek
-
-For more information: https://github.com/Bugb-Technologies/cert-x-gen/docs/ai-features"
-)]
-pub struct AiCommand {
-    #[command(subcommand)]
-    pub action: AiAction,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum AiAction {
-    /// Generate a new template from natural language
-    Generate {
-        /// Natural language description of what to detect
-        ///
-        /// Examples:
-        ///   "detect Redis without authentication"
-        ///   "find SQL injection vulnerabilities"
-        ///   "check for exposed Memcached instances"
-        ///   "scan for XSS in forms"
-        prompt: String,
-
-        /// Programming language for the template
-        #[arg(
-            short = 'l',
-            long,
-            value_enum,
-            default_value = "yaml",
-            value_name = "LANG",
-            help = "Template language (yaml, python, javascript, rust, etc.)"
-        )]
-        language: LanguageArg,
-
-        /// LLM provider to use
-        #[arg(
-            short = 'p',
-            long,
-            value_name = "PROVIDER",
-            help = "LLM provider (ollama, openai, anthropic, deepseek)"
-        )]
-        provider: Option<String>,
-
-        /// Model name to use
-        #[arg(
-            short = 'm',
-            long,
-            value_name = "MODEL",
-            help = "Model name (e.g., codellama:13b, gpt-4, claude-3-5-sonnet-20241022)"
-        )]
-        model: Option<String>,
-
-        /// Output file path (auto-generated if not specified)
-        #[arg(
-            short = 'o',
-            long,
-            value_name = "FILE",
-            help = "Output file path (default: ~/.cert-x-gen/templates/ai-generated/<name>.<ext>)"
-        )]
-        output: Option<PathBuf>,
-
-        /// Test the generated template immediately
-        #[arg(long, help = "Test the generated template after creation")]
-        test: bool,
-
-        /// Target to test against (requires --test)
-        #[arg(
-            long,
-            requires = "test",
-            value_name = "HOST",
-            help = "Target host for testing (e.g., localhost, 192.168.1.1)"
-        )]
-        test_target: Option<String>,
-
-        /// Force overwrite if file exists
-        #[arg(short = 'f', long, help = "Overwrite output file if it already exists")]
-        force: bool,
-
-        /// Show generation cost estimate (for cloud providers)
-        #[arg(
-            long,
-            help = "Estimate and show cost before generating (cloud providers only)"
-        )]
-        estimate_cost: bool,
-
-        /// API key for the LLM provider (session-only, not persisted to config).
-        /// Overrides environment variables and stored config for this invocation.
-        /// Use with --provider to specify which provider the key belongs to.
-        #[arg(
-            long,
-            value_name = "KEY",
-            help = "API key for the LLM provider (not saved). E.g. --provider anthropic --api-key sk-ant-..."
-        )]
-        api_key: Option<String>,
-    },
-
-    /// Manage LLM providers
-    #[command(after_help = "EXAMPLES:
-  # List all configured providers
-  cxg ai providers list
-  cxg ai providers list --detailed
-  
-  # Test specific provider (comprehensive health check)
-  cxg ai providers test ollama
-  cxg ai providers test openai
-  cxg ai providers test anthropic
-  cxg ai providers test deepseek
-  
-  # Check status of all enabled providers
-  cxg ai providers status
-
-HEALTH CHECK DETAILS:
-  The 'test' command performs comprehensive diagnostics:
-  • Connection testing (can we reach the endpoint?)
-  • Authentication verification (is the API key valid?)
-  • Response time measurement (how fast is the provider?)
-  • Model availability check (what models can we use?)
-  • Helpful hints for common issues
-
-  The 'status' command tests all enabled providers at once,
-  giving you a quick overview of your AI setup.
-
-TROUBLESHOOTING:
-  If a provider test fails, the output will include:
-  • Clear error messages explaining what went wrong
-  • Helpful hints for fixing the issue
-  • Setup instructions for unconfigured providers
-  
-  Common issues:
-  • Ollama: Make sure it's running (ollama serve)
-  • Cloud providers: Check your API key environment variable
-  • Network: Verify your internet connection for cloud providers")]
-    Providers {
-        #[command(subcommand)]
-        action: ProviderAction,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ProviderAction {
-    /// List all available providers
-    ///
-    /// Shows which providers are configured and available.
-    /// Use --detailed to see more information about each provider.
-    List {
-        /// Show detailed information about each provider
-        #[arg(short = 'd', long, help = "Show detailed provider information")]
-        detailed: bool,
-    },
-
-    /// Test connection to a specific provider
-    ///
-    /// Performs comprehensive health checks including:
-    /// - Connection testing
-    /// - Authentication verification  
-    /// - Response time measurement
-    /// - Model availability check
-    ///
-    /// Provides helpful diagnostic information if issues are found.
-    Test {
-        /// Provider name to test (ollama, openai, anthropic, deepseek)
-        provider: String,
-    },
-
-    /// Show status of all configured providers
-    ///
-    /// Tests all enabled providers and displays their health status.
-    /// Quick way to see which providers are ready to use.
-    Status,
-}
 
 // @comment -- "unit tests for the desktop-target CLI flags (--target-type/--app-cmd/--app-binary), verifying clap's default, validation, and conflicts_with/required_if_eq resolution before wiring them into the orchestrator forwarding"
 #[cfg(test)]

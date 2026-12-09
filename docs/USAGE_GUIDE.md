@@ -21,14 +21,13 @@ itself rather than using it.
 ## Testing a local CLI binary
 
 Use `cli://<binary>` as the scope, with an absolute executable path, to select a
-local process target instead of a network host. With the default repository
-configuration, fetch templates first and select
-the CLI Security Baseline pack:
+local process target instead of a network host. cxg never downloads templates,
+so clone the library and select the CLI Security Baseline pack:
 
 ```bash
-cxg template update
+git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
 cxg scan --scope cli:///absolute/path/to/my-tool \
-  --template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline \
+  --template-dir ./cert-x-gen-templates/templates/cli-baseline \
   --require-instrumentation
 ```
 

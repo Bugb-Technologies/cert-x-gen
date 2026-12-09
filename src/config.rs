@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 /// `sandbox` held `enabled`, `memory_limit_mb`, `cpu_limit_percent`,
 /// `network_access` and `filesystem_access`. Nothing ever enforced any of
 /// them — the values were deserialized and, outside one unit test, never read.
-/// Unrelated to the `cxg sandbox` command, which manages per-language
-/// dependency environments and is unaffected.
+/// Unrelated to the old `cxg sandbox` command (removed), which managed per-language
+/// dependency environments.
 const OBSOLETE_SECTIONS: &[&str] = &["sandbox"];
 
 /// Report an obsolete section on stderr.
@@ -39,10 +39,7 @@ fn warn_obsolete_section(section: &str, path: &Path) {
              before running them.\n\
              \n\
              Remove the `sandbox:` section from {}. For real isolation, run cxg\n\
-             itself inside a container or VM, as a non-privileged user.\n\
-             \n\
-             (The `cxg sandbox` command is unrelated and still works — it manages\n\
-             per-language dependency environments, not execution confinement.)\n",
+             itself inside a container or VM, as a non-privileged user.\n",
             path.display(),
             path.display()
         );
