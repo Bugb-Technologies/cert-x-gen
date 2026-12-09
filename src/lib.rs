@@ -15,7 +15,6 @@
 #![forbid(unsafe_code)]
 
 // Core modules
-pub mod ai;
 pub mod banner;
 pub mod build;
 pub mod config;
@@ -31,22 +30,14 @@ pub mod network;
 pub mod output;
 mod pentest_bundle;
 pub mod pentest_install;
-pub mod plugin;
 pub mod progress;
-pub mod release_update;
-pub mod sandbox;
 pub mod scheduler;
-pub mod search;
 pub mod session;
 pub mod template;
 pub mod types;
 pub mod utils;
 
 // Re-exports for convenience
-pub use crate::ai::{
-    AIConfig, AIManager, GenerationOptions, LLMProvider, ModelInfo, OllamaProvider, ResponseParser,
-    TemplateValidator,
-};
 pub use crate::config::Config;
 pub use crate::core::{CertXGen, ScanJob};
 pub use crate::error::{Error, Result};

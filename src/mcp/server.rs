@@ -1,7 +1,6 @@
 //! CXG MCP Server implementation
 //!
-//! Provides 12 tools for AI agents:
-//! - cxg_search: Search templates by query/filters
+//! Provides 9 tools for AI agents:
 //! - cxg_template_list: List templates with optional filters
 //! - cxg_template_info: Get detailed info on a specific template
 //! - cxg_scan: Run security scans against targets
@@ -9,14 +8,11 @@
 //! - cxg_template_create: Scaffold a new template with boilerplate
 //! - cxg_template_write: Validate + save a completed template atomically
 //! - cxg_template_get_notes: Get the AI generation guide for a language
-//! - cxg_ai_generate: Generate a template from natural language (dual-mode)
 //! - cxg_template_test: Test a specific template against a target
 //! - cxg_template_stats: Get template collection statistics
-//! - cxg_template_update: Pull latest templates from remote repository
 
 use crate::config::Config;
 use crate::core::CertXGen;
-use crate::search::{SearchArgs, SearchFormat, SearchSort, TemplateSearchEngine};
 use crate::template::TemplateFilter;
 use crate::types::{Protocol, Severity, Target, TemplateLanguage};
 
@@ -25,24 +21,8 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::*;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 // ─── Request types ───────────────────────────────────────────────────────────
-
-/// Parameters for the `cxg_search` MCP tool — searches the template library.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SearchRequest {
-    /// Search query text (searches name, description, tags)
-    pub query: Option<String>,
-    /// Filter by language: yaml, python, rust, shell, javascript, c, cpp, java, go, ruby, perl, php
-    pub language: Option<String>,
-    /// Filter by severity: critical, high, medium, low, info
-    pub severity: Option<String>,
-    /// Filter by tags (comma-separated)
-    pub tags: Option<String>,
-    /// Maximum results to return (default: 20)
-    pub limit: Option<usize>,
-}
 
 /// Parameters for the `cxg_template_list` MCP tool — lists templates with optional filters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -126,22 +106,6 @@ pub struct TemplateNotesRequest {
     pub language: String,
 }
 
-/// Parameters for the `cxg_ai_generate` MCP tool — generates a template from a natural-language prompt.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AiGenerateRequest {
-    /// Natural language description of what to detect.
-    /// Examples: "detect Redis without authentication", "find JWT none algorithm", "check for exposed Memcached"
-    pub prompt: String,
-    /// Programming language for the template (default: yaml)
-    pub language: Option<String>,
-    /// LLM provider override: anthropic, openai, deepseek, ollama.
-    /// If omitted, uses the configured default provider.
-    pub provider: Option<String>,
-    /// Model name override (e.g. claude-sonnet-4-20250514, gpt-4o).
-    /// If omitted, uses the provider default.
-    pub model: Option<String>,
-}
-
 /// Parameters for the `cxg_template_test` MCP tool — runs a single template against a target.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TemplateTestRequest {
@@ -161,13 +125,6 @@ pub struct TemplateStatsRequest {
 }
 
 // No params needed for update, but rmcp needs a struct
-/// Parameters for the `cxg_template_update` MCP tool — refreshes the official template repository.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct TemplateUpdateRequest {
-    /// Force update even if already up-to-date
-    pub force: Option<bool>,
-}
-
 // ─── Response types ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -377,61 +334,6 @@ impl CxgMcpServer {
 #[tool_router]
 impl CxgMcpServer {
     #[tool(
-        description = "Search security scanning templates by query, language, severity, or tags. Returns matching templates with relevance scores."
-    )]
-    async fn cxg_search(
-        &self,
-        Parameters(req): Parameters<SearchRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let templates = Self::load_templates()
-            .await
-            .map_err(|e| ErrorData::internal_error(e, None))?;
-
-        let search_engine = TemplateSearchEngine::new(templates);
-        let search_args = SearchArgs {
-            query: req.query,
-            language: req.language.as_deref().and_then(Self::parse_language),
-            severity: req.severity.as_deref().and_then(Self::parse_severity),
-            tags: req.tags,
-            author: None,
-            cwe: None,
-            content: false,
-            case_sensitive: false,
-            regex: false,
-            limit: req.limit.unwrap_or(20),
-            format: SearchFormat::Json,
-            detailed: false,
-            sort: SearchSort::Relevance,
-            reverse: false,
-            ids_only: false,
-            stats: false,
-        };
-
-        let (results, stats) = search_engine.search(&search_args);
-        let output: Vec<serde_json::Value> = results
-            .iter()
-            .map(|r| {
-                serde_json::json!({
-                    "id": r.id, "name": r.name,
-                    "language": format!("{}", r.language),
-                    "severity": format!("{}", r.severity),
-                    "description": r.description, "tags": r.tags,
-                    "cwe": r.cwe, "relevance": r.relevance_score,
-                })
-            })
-            .collect();
-
-        let json = serde_json::json!({
-            "total_available": stats.total_templates,
-            "matching": stats.matching_templates,
-            "results": output,
-        });
-        Ok(CallToolResult::success(vec![Content::text(
-            json.to_string(),
-        )]))
-    }
-
-    #[tool(
         description = "List available security scanning templates with optional filters by language, severity, or tags."
     )]
     async fn cxg_template_list(
@@ -560,7 +462,7 @@ impl CxgMcpServer {
                 let json = serde_json::json!({
                     "error": format!("Template '{}' not found", req.template_id),
                     "suggestions": suggestions,
-                    "hint": "Use cxg_search or cxg_template_list to find available templates"
+                    "hint": "Use cxg_template_list to find available templates"
                 });
                 Ok(CallToolResult::success(vec![Content::text(
                     json.to_string(),
@@ -598,7 +500,7 @@ impl CxgMcpServer {
                 .map_err(|e| format!("Template load failed: {}", e))?;
 
             if templates.is_empty() {
-                return Err("No templates available. Run cxg_template_update first.".to_string());
+                return Err("No templates available. Write one with cxg_template_write, or pass templates to the cxg scan CLI.".to_string());
             }
 
             let targets: Vec<Target> = scope.split(',').map(|s| Self::parse_target(s.trim())).collect();
@@ -681,7 +583,7 @@ impl CxgMcpServer {
         &self,
         Parameters(req): Parameters<TemplateValidateRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        use crate::ai::validator::{DiagnosticSeverity, TemplateValidator};
+        use crate::template::validator::{DiagnosticSeverity, TemplateValidator};
 
         let language = Self::parse_language(&req.language).ok_or_else(|| {
             ErrorData::invalid_params(
@@ -765,18 +667,7 @@ impl CxgMcpServer {
             ext
         );
 
-        // Search skeleton in known locations
-        let skeleton_paths = [
-            PathBuf::from("templates/skeleton").join(&skeleton_name),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&skeleton_name),
-        ];
-
-        let skeleton_content = skeleton_paths
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok());
+        let skeleton_content = crate::template::skeletons::skeleton(&skeleton_name);
 
         let template_name = req.name.unwrap_or_else(|| {
             req.id
@@ -822,7 +713,7 @@ impl CxgMcpServer {
         &self,
         Parameters(req): Parameters<TemplateWriteRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        use crate::ai::validator::{DiagnosticSeverity, TemplateValidator};
+        use crate::template::validator::{DiagnosticSeverity, TemplateValidator};
 
         let language = Self::parse_language(&req.language).ok_or_else(|| {
             ErrorData::invalid_params(
@@ -969,186 +860,15 @@ impl CxgMcpServer {
         };
 
         let notes_filename = format!("{}-template-ai-notes.md", lang_name);
-        let notes_paths = [
-            PathBuf::from("templates/skeleton").join(&notes_filename),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&notes_filename),
-        ];
-
-        let notes = notes_paths.iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .ok_or_else(|| ErrorData::internal_error(
-                format!("AI notes for '{}' not found. Run cxg_template_update to fetch the latest templates.", lang_name),
-                None,
-            ))?;
+        let notes = crate::template::skeletons::notes(&notes_filename).ok_or_else(|| {
+            ErrorData::internal_error(format!("AI notes for '{}' not found.", lang_name), None)
+        })?;
 
         let json = serde_json::json!({
             "language": lang_name,
             "notes_file": notes_filename,
             "content": notes,
             "hint": "Read these notes carefully before writing template code. Then call cxg_template_create to get the skeleton, fill in the detection logic, and use cxg_template_write to validate and save.",
-        });
-        Ok(CallToolResult::success(vec![Content::text(
-            json.to_string(),
-        )]))
-    }
-
-    #[tool(
-        description = "Generate a security template from a natural language prompt. Dual-mode: if an LLM provider is configured with an API key, generates the template internally and returns the code ready to save with cxg_template_write. If no provider is configured, returns the generation prompt + skeleton + ai-notes for the calling agent to generate directly — the agent should then call cxg_template_write with the result."
-    )]
-    async fn cxg_ai_generate(
-        &self,
-        Parameters(req): Parameters<AiGenerateRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        use crate::ai::manager::AIManager;
-        use crate::ai::prompt::PromptBuilder;
-        use crate::types::TemplateLanguage;
-
-        let language = req
-            .language
-            .as_deref()
-            .and_then(Self::parse_language)
-            .unwrap_or(TemplateLanguage::Yaml);
-
-        let lang_name = match language {
-            TemplateLanguage::Python => "python",
-            TemplateLanguage::Rust => "rust",
-            TemplateLanguage::Shell => "shell",
-            TemplateLanguage::JavaScript => "javascript",
-            TemplateLanguage::C => "c",
-            TemplateLanguage::Cpp => "cpp",
-            TemplateLanguage::Java => "java",
-            TemplateLanguage::Go => "go",
-            TemplateLanguage::Ruby => "ruby",
-            TemplateLanguage::Perl => "perl",
-            TemplateLanguage::Php => "php",
-            TemplateLanguage::Yaml => "yaml",
-        };
-
-        let _prompt = req.prompt.clone();
-        let provider = req.provider.clone();
-
-        // --- Check whether a provider is usable ---
-        let manager_result: Result<_, String> =
-            Self::run_non_send(move || async move { AIManager::new().map_err(|e| e.to_string()) })
-                .await;
-
-        let api_available = match &manager_result {
-            Ok(manager) => {
-                let p = provider
-                    .as_deref()
-                    .unwrap_or_else(|| manager.config().default_provider_name());
-                manager.config().is_provider_enabled(p)
-                    && manager
-                        .config()
-                        .get_provider(p)
-                        .and_then(|pc| pc.api_key.as_ref())
-                        .map(|k| !k.is_empty() && !k.starts_with("${"))
-                        .unwrap_or(false)
-            }
-            Err(_) => false,
-        };
-
-        if api_available {
-            // ── API mode: generate internally ──────────────────────────────
-            let prompt2 = req.prompt.clone();
-            let provider2 = req.provider.clone();
-
-            let result = Self::run_non_send(move || async move {
-                let manager =
-                    AIManager::new().map_err(|e| format!("AIManager init failed: {}", e))?;
-                let code = manager
-                    .generate_template(&prompt2, language, provider2.as_deref())
-                    .await
-                    .map_err(|e| format!("Generation failed: {}", e))?;
-                Ok::<String, String>(code)
-            })
-            .await
-            .map_err(|e| ErrorData::internal_error(e, None))?;
-
-            // Suggest a save ID from the prompt
-            let save_id = req
-                .prompt
-                .to_lowercase()
-                .split_whitespace()
-                .take(5)
-                .collect::<Vec<_>>()
-                .join("-")
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '-')
-                .collect::<String>();
-
-            let json = serde_json::json!({
-                "mode": "api",
-                "language": lang_name,
-                "code": result,
-                "suggested_id": save_id,
-                "hint": "Template generated. Call cxg_template_write with this code to validate and save it, then cxg_template_test to verify it detects correctly.",
-            });
-            return Ok(CallToolResult::success(vec![Content::text(
-                json.to_string(),
-            )]));
-        }
-
-        // ── Agent mode: no API key — return prompt + skeleton + notes ──────
-        // Build the same generation prompt the CLI uses
-        let builder = PromptBuilder::new();
-        let generation_prompt = builder.build_generation_prompt(&req.prompt, language);
-
-        // Load skeleton
-        let skeleton_name = format!(
-            "{}-template-skeleton.{}",
-            lang_name,
-            Self::lang_to_ext(&language)
-        );
-        let skeleton_paths = [
-            PathBuf::from("templates/skeleton").join(&skeleton_name),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&skeleton_name),
-        ];
-        let skeleton = skeleton_paths
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-
-        // Load notes
-        let notes_name = format!("{}-template-ai-notes.md", lang_name);
-        let notes_paths = [
-            PathBuf::from("templates/skeleton").join(&notes_name),
-            dirs::home_dir()
-                .unwrap_or_default()
-                .join(".cert-x-gen/templates/official/templates/skeleton")
-                .join(&notes_name),
-        ];
-        let notes = notes_paths
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-
-        let save_id = req
-            .prompt
-            .to_lowercase()
-            .split_whitespace()
-            .take(5)
-            .collect::<Vec<_>>()
-            .join("-")
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '-')
-            .collect::<String>();
-
-        let json = serde_json::json!({
-            "mode": "agent",
-            "message": "No LLM API key configured. Use the prompt, skeleton, and notes below to generate the template directly, then call cxg_template_write to validate and save it.",
-            "language": lang_name,
-            "suggested_id": save_id,
-            "generation_prompt": generation_prompt,
-            "skeleton": skeleton,
-            "notes": notes,
-            "save_hint": format!("After generating, call cxg_template_write with id='{}', language='{}', code=<generated code>", save_id, lang_name),
         });
         Ok(CallToolResult::success(vec![Content::text(
             json.to_string(),
@@ -1307,53 +1027,6 @@ impl CxgMcpServer {
             json.to_string(),
         )]))
     }
-
-    #[tool(
-        description = "Update templates from remote repository. Downloads latest security checks. Run this if cxg_scan reports no templates available."
-    )]
-    async fn cxg_template_update(
-        &self,
-        Parameters(_req): Parameters<TemplateUpdateRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
-        use crate::template::AutoUpdater;
-
-        let mut updater = AutoUpdater::new()
-            .map_err(|e| ErrorData::internal_error(format!("Updater init failed: {}", e), None))?;
-
-        if updater.needs_initial_install() {
-            updater
-                .auto_install()
-                .map_err(|e| ErrorData::internal_error(format!("Install failed: {}", e), None))?;
-
-            let stats = updater.get_stats();
-            let json = serde_json::json!({
-                "action": "initial_install",
-                "success": true,
-                "summary": stats.summary(),
-                "total_templates": stats.total,
-                "by_language": stats.by_language,
-            });
-            Ok(CallToolResult::success(vec![Content::text(
-                json.to_string(),
-            )]))
-        } else {
-            updater
-                .perform_update()
-                .map_err(|e| ErrorData::internal_error(format!("Update failed: {}", e), None))?;
-
-            let stats = updater.get_stats();
-            let json = serde_json::json!({
-                "action": "update",
-                "success": true,
-                "summary": stats.summary(),
-                "total_templates": stats.total,
-                "by_language": stats.by_language,
-            });
-            Ok(CallToolResult::success(vec![Content::text(
-                json.to_string(),
-            )]))
-        }
-    }
 }
 
 // ─── Scaffold helper ─────────────────────────────────────────────────────────
@@ -1448,14 +1121,13 @@ impl ServerHandler for CxgMcpServer {
                  For everyday changes: keep GuardLink \
                  annotations current, scope guardlink translate to the change (authoring only; \
                  no browser session or Bravos ledger), then review generated code. \
-                 For authoring here, read cxg_template_get_notes before cxg_template_create, \
-                 or use cxg_ai_generate; these produce code, not findings. \
+                 For authoring here, read cxg_template_get_notes before cxg_template_create; \
+                 these produce code, not findings. \
                  cxg_template_validate is static validation, not execution or proof. \
                  cxg_template_write validates and saves reviewed code to the home \
                  agent-created collection. Inspect actual installed inventory with \
-                 cxg_template_list, cxg_search, cxg_template_info, or cxg_template_stats; \
-                 detection templates are distributed separately, with cxg_template_update \
-                 fetching the library. cxg_scan and cxg_template_test execute installed \
+                 cxg_template_list, cxg_template_info, or cxg_template_stats; \
+                 this engine never downloads templates. cxg_scan and cxg_template_test execute installed \
                  templates as the invoking user against an explicitly authorized target. \
                  They do not accept a repository template-directory parameter: for reviewed \
                  translated scanner templates select an existing reviewed file by path: \

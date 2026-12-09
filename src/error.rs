@@ -220,10 +220,6 @@ pub enum Error {
     #[error("Internal error: {0}")]
     Internal(String),
 
-    /// Self-update error
-    #[error("Update failed: {0}")]
-    Update(#[from] self_update::errors::Error),
-
     /// Not implemented
     #[error("Not implemented: {0}")]
     NotImplemented(String),
@@ -240,13 +236,6 @@ pub enum Error {
     /// Multiple errors
     #[error("Multiple errors occurred: {}", .0.len())]
     Multiple(Vec<Error>),
-}
-
-// Implement From for prometheus::Error
-impl From<prometheus::Error> for Error {
-    fn from(err: prometheus::Error) -> Self {
-        Error::Metrics(err.to_string())
-    }
 }
 
 impl Error {

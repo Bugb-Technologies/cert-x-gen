@@ -55,9 +55,7 @@ cxg scan --scope targets.txt --templates redis*.py,docker*.go,system*.sh
 > running them. cxg provides no OS sandbox, CPU quota, or memory containment. Template
 > execution timeouts and the built-in network client's request timeouts are available, but
 > they do not isolate template code or constrain its own network clients. Run cxg inside a
-> container or VM, and as a non-privileged user, if you need isolation. See the
-> [dependency environments guide](https://docs.bugb.io/cxg/guides/manage-dependency-environments/), whose `cxg sandbox`
-> command manages per-language *dependency* environments (not isolation).
+> container or VM, and as a non-privileged user, if you need isolation.
 
 
 ---
@@ -103,14 +101,9 @@ The full command set:
 | `cxg scan` | Run a polyglot template security scan |
 | `cxg build` | Build a compiled target with sanitizer instrumentation, so a scan can earn its verdict |
 | `cxg pentest` | Whitebox pentest pipeline (web, Electron, or Tauri) |
-| `cxg template` | Manage templates (list, search, info, validate, update) |
-| `cxg search` | Search templates (full-text, regex, filters) |
-| `cxg ai` | AI-powered template generation |
+| `cxg template` | Manage local templates (list, info, validate, create, add) |
 | `cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
-| `cxg sandbox` | Manage per-language dependency environments |
 | `cxg config` | Generate / validate / show configuration |
-| `cxg update` | Update a directly installed cxg to the latest release (see [Updating](#updating)) |
-| `cxg server` | REST API server — **not implemented** (returns an error) |
 | `cxg version` | Display version information |
 
 For everyday code changes, use the [GuardLink developer loop](#guardlink-developer-loop):
@@ -231,29 +224,13 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Bugb-Techn
 
 ### Updating
 
-`cxg update` replaces a directly installed binary (the install script, a downloaded
-release binary, or a previous `cxg update`) with the latest release, after checking it
-against the release's `SHA256SUMS`. `cxg update --check` only reports whether a newer
-release exists; `--version vX.Y.Z` installs a specific release; `--yes` skips the prompt.
-
-A cxg that a package manager owns is left alone: `cxg update` prints the manager's own
-command and exits with status 3, because replacing the file behind the manager's back
-leaves it believing the old version is installed. Pass `--force` to replace it anyway.
-
-| Installed by | Upgrade with |
-|--------------|--------------|
-| `cargo install` | `cargo install cert-x-gen --force` |
-| Docker image | `docker pull ghcr.io/bugb-technologies/cert-x-gen:latest` |
-
-`cxg update` in 1.5.0 and 1.6.0 fails on a macOS Homebrew install with "No such file or
-directory (os error 2)". Those releases run their own updater, so upgrade them once
-through Homebrew (or a fresh download); later releases answer as above.
+This build has no self-updater. Upgrade it the way you installed it: `cargo install cert-x-gen --force`,
+`docker pull ghcr.io/bugb-technologies/cert-x-gen:latest`, or a fresh download.
 
 ### Verify Installation
 
 ```bash
 cxg --version
-cxg template update  # Clones the official template library into ~/.cert-x-gen/templates/
 ```
 
 ---
@@ -480,9 +457,6 @@ modes, and the `report.json` schema.
 # List available templates
 cxg template list
 
-# Search templates
-cxg template search redis
-
 # Get template info (by template ID)
 cxg template info redis-unauthenticated
 ```
@@ -576,22 +550,21 @@ template library repo:
 
 **[github.com/Bugb-Technologies/cert-x-gen-templates](https://github.com/Bugb-Technologies/cert-x-gen-templates)**
 
-Fetch them with `cxg template update`, which clones the library into `~/.cert-x-gen/templates/`.
-From there the scanner discovers them automatically. (Templates are not auto-downloaded by a bare
-`cxg scan` — run `cxg template update`, or pass `--ut` / `--auto-update-templates` on a scan.)
+cxg never downloads templates. Clone the library yourself and point a scan at it with
+`--template-dir`, or pass the files with `--templates`.
 
 Templates cover multiple languages — Python, Go, C, Rust, Shell, YAML and more — with the exact
 inventory maintained in the template repository.
 
 ### Testing CLI binaries and Tauri apps
 
-For a **local CLI binary**, fetch the detection library and select the CLI Security
-Baseline pack explicitly (default repository configuration):
+For a **local CLI binary**, clone the detection library and select the CLI Security
+Baseline pack explicitly:
 
 ```bash
-cxg template update
+git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
 cxg scan --scope cli:///absolute/path/to/my-tool \
-  --template-dir ~/.cert-x-gen/templates/official/templates/cli-baseline \
+  --template-dir ./cert-x-gen-templates/templates/cli-baseline \
   --require-instrumentation
 ```
 
@@ -734,7 +707,6 @@ cxg scan --scope 127.0.0.1:6379 --templates ./redis-unauth.py
 - Built-in template management
 
 **Integration**
-- Git-based template repositories, updatable with `cxg template update`
 - CI/CD friendly (exit codes, SARIF output)
 - Configurable via CLI flags and a config file (`--config`)
 - MCP server (`cxg mcp`) for AI-agent integration

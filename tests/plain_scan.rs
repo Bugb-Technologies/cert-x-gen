@@ -415,21 +415,17 @@ fn yaml_validation_rejects_requests_the_engine_cannot_execute() {
     }
 }
 
+/// The engine runs only the templates it is handed. It never clones, installs or
+/// checks for a template library, so a scan writes no template configuration and
+/// touches no template folder in either home.
 #[test]
-fn scan_update_configuration_honors_the_relocated_home() {
+fn scan_never_installs_or_updates_templates() {
     let dir = tempfile::tempdir().unwrap();
     pack(dir.path());
     python(dir.path(), "check.py", "print('[]')");
     let shared = dir.path().join("shared");
     let isolated = dir.path().join("isolated");
-    std::fs::create_dir_all(shared.join(".cert-x-gen")).unwrap();
-    let version = cert_x_gen::template::TemplateVersion {
-        current_version: "keep-this-version".into(),
-        ..Default::default()
-    };
-    let original = serde_json::to_vec_pretty(&version).unwrap();
-    let shared_config = shared.join(".cert-x-gen/.templates-config.json");
-    std::fs::write(&shared_config, &original).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
     let out = cli(dir.path())
         .env("HOME", &shared)
         .env("CERT_X_GEN_HOME", &isolated)
@@ -449,12 +445,10 @@ fn scan_update_configuration_honors_the_relocated_home() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(std::fs::read(&shared_config).unwrap(), original);
-    let relocated: Value = serde_json::from_slice(
-        &std::fs::read(isolated.join(".cert-x-gen/.templates-config.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(relocated["auto_check_enabled"], false);
+    for home in [&shared, &isolated] {
+        assert!(!home.join(".cert-x-gen/.templates-config.json").exists());
+        assert!(!home.join(".cert-x-gen/templates/official").exists());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

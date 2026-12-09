@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed (bravos-scan branch: the scan-only engine for Bravos)
+
+- `cxg ai`, `cxg search`, `cxg template search`, `cxg sandbox`, `cxg server`, `cxg update`,
+  `cxg template update`, the plugin loader and the metrics exporter. The engine never downloads
+  templates or updates itself; pass templates with `--templates` or `--template-dir`.
+- The MCP tools `cxg_search`, `cxg_ai_generate` and `cxg_template_update`.
+- `--ut`, `--auto-update-templates`, `--disable-update-check` and `--update-templates-on-startup`
+  still parse, hidden, and do nothing, because Bravos and GuardLink pass them.
+- The weekly post-scan GitHub star request, and `CXG_NO_NAG` with it.
+- 25 dependencies, including git2, wasmtime, self_update, prometheus and vendored OpenSSL.
+
 ## [1.9.2] - 2026-11-17
 
 ### Upgrading

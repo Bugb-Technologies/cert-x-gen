@@ -1,6 +1,6 @@
 //! Banner and branding for CERT-X-GEN CLI
 
-use crate::template::{PathResolver, TemplateStats};
+use crate::template::TemplateStats;
 use console::{style, Term};
 
 /// Display the CERT-X-GEN banner with template stats
@@ -26,7 +26,7 @@ pub fn display_banner() {
     let template_info = if stats.total > 0 {
         format_template_stats(&stats)
     } else {
-        "No templates installed. Run: cxg template update".to_string()
+        "No templates found. Pass --templates or --template-dir".to_string()
     };
 
     let info_line = format!(
@@ -79,24 +79,4 @@ pub fn display_minimal_banner() {
             .cyan()
             .bold()
     );
-}
-
-/// Get template version info (for display)
-pub fn get_template_version() -> Option<String> {
-    let user_dir = PathResolver::user_template_dir().join("official");
-
-    if !user_dir.exists() {
-        return None;
-    }
-
-    // Try to get git commit hash
-    if let Ok(repo) = git2::Repository::open(&user_dir) {
-        if let Ok(head) = repo.head() {
-            if let Some(commit) = head.target() {
-                return Some(commit.to_string()[..8].to_string());
-            }
-        }
-    }
-
-    None
 }

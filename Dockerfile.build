@@ -48,8 +48,7 @@ RUN mkdir -p /home/cxg/.cert-x-gen/templates && \
 USER cxg
 WORKDIR /home/cxg
 
-# Download templates on first run
-RUN cxg template update || true
+# The engine never downloads templates: mount them and pass --template-dir.
 
 ENTRYPOINT ["cxg"]
 CMD ["--help"]
