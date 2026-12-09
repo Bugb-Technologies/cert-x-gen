@@ -118,6 +118,92 @@ fn python_imports_do_not_write_bytecode_and_unknown_requests_are_null() {
 }
 
 #[test]
+fn cli_scope_skips_web_and_undeclared_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    pack(dir.path());
+    let finding = r#"print('{"findings":[{"title":"Fixture finding","severity":"info","description":"Fixture"}]}')"#;
+    python(dir.path(), "legacy.py", finding);
+    python(
+        dir.path(),
+        "web.py",
+        &format!("# @target_kinds: web\n{finding}"),
+    );
+    python(
+        dir.path(),
+        "local.py",
+        "# @target_kinds: cli
+import os
+import subprocess
+target = os.environ['CERT_X_GEN_TARGET_HOST']
+assert subprocess.check_output([target, 'fixture']).strip() == b'fixture'
+print('[]')",
+    );
+    std::fs::write(dir.path().join("pack/check.yaml"), yaml("{name: Test}")).unwrap();
+    std::fs::write(
+        dir.path().join("pack/tcp.yaml"),
+        "id: tcp-check
+name: TCP Check
+author: {name: Test}
+severity: info
+description: Scan fixture
+language: yaml
+target_kinds: [cli]
+network:
+  - port: 1
+    payloads: [fixture]
+",
+    )
+    .unwrap();
+
+    let (out, doc) = scan_at(dir.path(), "cli:///bin/echo", &["--fail-on", "confirmed"]);
+    assert!(out.status.success(), "{doc:#}");
+    assert!(doc["findings"].as_array().unwrap().is_empty(), "{doc:#}");
+    assert!(doc["errors"].as_array().unwrap().is_empty(), "{doc:#}");
+    assert_eq!(doc["statistics"]["network_requests_measured"], 0, "{doc:#}");
+    let rows = doc["executions"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{doc:#}");
+    for (id, reason) in [
+        ("legacy.py", "cli-target-kind-not-declared"),
+        ("web.py", "target-kind-mismatch(kind=cli, accepts=web)"),
+        ("check", "template-protocol-mismatch(kind=cli)"),
+        ("tcp-check", "template-protocol-mismatch(kind=cli)"),
+    ] {
+        let row = rows.iter().find(|row| row["template_id"] == id).unwrap();
+        assert_eq!(row["status"], "skipped", "{row}");
+        assert_eq!(row["findings"], 0, "{row}");
+        assert_eq!(row["declared_by_template"], false, "{row}");
+        assert!(row["exit_code"].is_null(), "{row}");
+        assert_eq!(row["detail"], reason, "{row}");
+    }
+    let local = rows
+        .iter()
+        .find(|row| row["template_id"] == "local.py")
+        .unwrap();
+    assert_eq!(local["status"], "refuted", "{local}");
+}
+
+#[test]
+fn web_scope_skips_cli_only_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    pack(dir.path());
+    python(
+        dir.path(),
+        "local.py",
+        "# @target_kinds: cli\nraise RuntimeError('template ran')",
+    );
+
+    let (out, doc) = scan(dir.path(), &[]);
+    assert!(out.status.success(), "{doc:#}");
+    assert_eq!(doc["statistics"]["network_requests"], 0, "{doc:#}");
+    assert_eq!(doc["executions"].as_array().unwrap().len(), 1, "{doc:#}");
+    assert_eq!(doc["executions"][0]["status"], "skipped", "{doc:#}");
+    assert_eq!(
+        doc["executions"][0]["detail"],
+        "target-kind-mismatch(kind=http, accepts=cli)"
+    );
+}
+
+#[test]
 fn fail_on_is_opt_in_and_reports_declared_and_inferred_verdicts() {
     let dir = tempfile::tempdir().unwrap();
     pack(dir.path());
