@@ -1,10 +1,12 @@
 name: CI
 
 on:
+  # bravos-scan is the scan-only engine for Bravos. Its PRs get the same checks as
+  # main's; the macOS and release-build jobs below stay merge-only on main.
   push:
-    branches: [main]
+    branches: [main, bravos-scan]
   pull_request:
-    branches: [main]
+    branches: [main, bravos-scan]
 
 # Supersede an in-flight run only when a newer run is for the SAME pull request.
 # The group key is the PR number on a pull_request event; on a push it falls
