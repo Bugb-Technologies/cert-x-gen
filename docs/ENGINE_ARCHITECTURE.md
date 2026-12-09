@@ -239,10 +239,9 @@ CERT_X_GEN_USER_AGENT="CERT-X-GEN/1.0"
 ## The probe contract
 
 The probe contract is what lets a template drive a **local binary** with input
-cxg supplies, and report a verdict cxg can record. Everything in it is
-optional: a template that ignores all of it behaves exactly as before, and a
-scan that passes none of the flags produces exactly the environment it always
-did.
+cxg supplies, and report a verdict cxg can record. Templates opt in to local
+targets by declaring `@target_kinds: cli`. Probe input flags and oracle
+declarations are optional.
 
 ### `cli://` targets
 
@@ -308,7 +307,14 @@ instead:
 | `no-instrumentation-detected` | the build carries no marker cxg can read, so it could not have shown the defect. Applied **per template**: one that declares only build-independent oracles still runs |
 | `target-not-found` | there is no binary at that path at all |
 | `oracle-unavailable(asan)` | the template's only oracles are sanitizers this build does not carry (see `@oracles`) |
-| `target-kind-mismatch(kind=…, accepts=…)` | the template declared `@target_kinds` and this is not one of them (applies with or without the flag) |
+
+Scope matching applies with or without the flag.
+
+| Reason | Meaning |
+| --- | --- |
+| `cli-target-kind-not-declared` | the template has no target-kind declaration for the CLI scope |
+| `template-protocol-mismatch(kind=cli)` | the template engine only supports network targets, as with native YAML |
+| `target-kind-mismatch(kind=…, accepts=…)` | the scope's kind is outside the template's declared kinds |
 
 `no-instrumentation-detected` is decided per template, not per target. A
 template that declares only oracles needing nothing from the build — `exit`,
@@ -393,13 +399,13 @@ existed.**
 
 ### Template annotations
 
-Parsed exactly like the existing `@`-annotations, all optional:
+These fields use the existing `@`-annotation syntax.
 
 | Annotation | Example | Effect |
 | --- | --- | --- |
 | `@allow_nonzero_exit` | `true` | The template exits non-zero on purpose. A probe that successfully provokes a crash naturally does; without this cxg discards its stdout and the finding is lost |
 | `@oracles` | `asan, signal, exit` | How the template decides something is wrong. Vocabulary: `asan` `ubsan` `msan` `tsan` `overflow` `signal` `exit` `exception` `assert` `timeout` `diff` `property` `detector` |
-| `@target_kinds` | `cli` | Which kinds the template accepts. **Absent means every kind** — do not add it for completeness, only when the template genuinely cannot handle other kinds |
+| `@target_kinds` | `cli` | Which kinds the template accepts. An absent declaration or a wildcard accepts network targets. Local targets require the explicit `cli` entry |
 
 #### The `exception` oracle
 

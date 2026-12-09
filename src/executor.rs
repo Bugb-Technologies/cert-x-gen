@@ -7,7 +7,7 @@ use crate::flows::FlowExecutor;
 use crate::network::NetworkClient;
 use crate::progress::get_progress;
 use crate::session::SessionManager;
-use crate::types::{ExecutionRecord, ExecutionStatus, Finding};
+use crate::types::{ExecutionRecord, ExecutionStatus, Finding, Protocol};
 use futures::stream::{self, StreamExt};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -187,8 +187,7 @@ impl Executor {
 
         // What this build can reveal, read once per target and reused by every
         // template's oracle check below.
-        let instrumentation: Vec<String> = if matches!(target.protocol, crate::types::Protocol::Cli)
-        {
+        let instrumentation: Vec<String> = if target.protocol == Protocol::Cli {
             crate::engine::common::instrumentation_for(
                 std::path::Path::new(&target.address),
                 &job.context,
@@ -240,15 +239,23 @@ impl Executor {
                     }
                 }
 
-                // A template that has declared it cannot handle this target, or
-                // cannot reach a verdict on this build, is recorded as skipped
-                // with the reason rather than run and reported as no-findings.
-                if let Some(reason) = Self::declaration_skip_reason(
-                    target,
-                    template.metadata(),
-                    &job.context,
-                    &instrumentation,
-                ) {
+                // A CLI path can only be passed to engines that support local
+                // targets and templates that explicitly accept them. Network
+                // scopes can still supply a host to templates that choose their
+                // own transport, such as YAML templates with an explicit TCP port.
+                let skip_reason = if target.protocol == Protocol::Cli
+                    && !template.supported_protocols().contains(&Protocol::Cli)
+                {
+                    Some("template-protocol-mismatch(kind=cli)".to_string())
+                } else {
+                    Self::declaration_skip_reason(
+                        target,
+                        template.metadata(),
+                        &job.context,
+                        &instrumentation,
+                    )
+                };
+                if let Some(reason) = skip_reason {
                     if let Some(progress) = get_progress() {
                         progress.template_done(&target.address, template.id(), 0);
                     }
@@ -395,9 +402,7 @@ impl Executor {
         target: &crate::types::Target,
         context: &crate::types::Context,
     ) -> Option<String> {
-        if !context.require_instrumentation
-            || !matches!(target.protocol, crate::types::Protocol::Cli)
-        {
+        if !context.require_instrumentation || target.protocol != Protocol::Cli {
             return None;
         }
 
@@ -423,14 +428,13 @@ impl Executor {
 
     /// Decide whether a template's own declarations rule this target out.
     ///
-    /// Two independent checks, both driven by annotations that did not exist
-    /// before this contract, so no template written against the old contract
-    /// changes behaviour:
+    /// Target-kind eligibility and instrumentation-dependent oracles are
+    /// checked independently.
     ///
     /// * `@target_kinds` -- a template that declares which kinds it handles
     ///   cannot work against any other kind, whatever the operator asked for.
-    ///   An *absent* declaration accepts every kind, which is what keeps the
-    ///   existing registry running.
+    ///   A local target requires an explicit `cli` entry. An absent declaration
+    ///   accepts network targets.
     /// * `@oracles` -- a template whose only ways of deciding depend on
     ///   instrumentation the build does not carry cannot reach a verdict worth
     ///   having. This is gated on `--require-instrumentation`, the same flag
@@ -443,6 +447,9 @@ impl Executor {
     ) -> Option<String> {
         let kind = target.protocol.to_string();
         if !crate::engine::common::target_kind_accepted(&metadata.target_kinds, &kind) {
+            if metadata.target_kinds.is_empty() {
+                return Some("cli-target-kind-not-declared".to_string());
+            }
             return Some(format!(
                 "target-kind-mismatch(kind={}, accepts={})",
                 kind,
@@ -450,8 +457,7 @@ impl Executor {
             ));
         }
 
-        if context.require_instrumentation && matches!(target.protocol, crate::types::Protocol::Cli)
-        {
+        if context.require_instrumentation && target.protocol == Protocol::Cli {
             if let Some(missing) =
                 crate::engine::common::unsupported_oracles(&metadata.oracles, instrumentation)
             {
@@ -853,14 +859,21 @@ mod tests {
         }
     }
 
-    /// The behaviour that protects the existing registry: a template with no
-    /// declarations is never gated, on any target.
     #[test]
-    fn a_template_that_declares_nothing_is_never_gated() {
+    fn an_undeclared_template_accepts_network_targets_only() {
         let context = crate::types::Context {
             require_instrumentation: true,
             ..crate::types::Context::default()
         };
+        assert_eq!(
+            Executor::declaration_skip_reason(
+                &Target::new("example.test", Protocol::Https),
+                &metadata_with(&[], &[]),
+                &context,
+                &[]
+            ),
+            None
+        );
         assert_eq!(
             Executor::declaration_skip_reason(
                 &cli_target(),
@@ -868,7 +881,7 @@ mod tests {
                 &context,
                 &[]
             ),
-            None
+            Some("cli-target-kind-not-declared".to_string())
         );
     }
 

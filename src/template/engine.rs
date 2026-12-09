@@ -96,9 +96,10 @@ pub trait Template: Send + Sync {
         Ok(())
     }
 
-    /// Get supported protocols
+    /// Protocols the template implementation can handle before applying its
+    /// target-kind declaration. Native templates may narrow this list.
     fn supported_protocols(&self) -> Vec<Protocol> {
-        vec![Protocol::Http, Protocol::Https]
+        vec![Protocol::Http, Protocol::Https, Protocol::Cli]
     }
 
     /// Get template name
