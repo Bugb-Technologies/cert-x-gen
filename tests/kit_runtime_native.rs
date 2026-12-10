@@ -13,6 +13,55 @@ use tempfile::TempDir;
 /// `/api/order/7781` is alice's order and is served to any bearer (an IDOR);
 /// `/api/stats` serves its data to anyone (missing authentication) and `/api/private`
 /// serves the same data to a bearer only.
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A tiny injectable app: `/calc?e=A*B` prints the product (an error channel that leaks a
+/// database-computed value), `/items?f=N=M` lists 3 rows when the condition holds and none
+/// otherwise, and `/echo?f=...` only echoes its input.
+fn sql_body(path: &str) -> Option<String> {
+    let (route, query) = path.split_once('?')?;
+    let value = unescape(query.split_once('=')?.1);
+    match route {
+        "/calc" => {
+            let product = value.split_once('*').and_then(|(a, b)| {
+                Some(a.trim().parse::<u128>().ok()? * b.trim().parse::<u128>().ok()?)
+            });
+            Some(match product {
+                Some(p) => format!("{{\"error\":\"conversion failed for value {p}\"}}"),
+                None => "{\"result\":[]}".to_string(),
+            })
+        }
+        "/items" => {
+            let holds = value
+                .split_once('=')
+                .is_some_and(|(a, b)| a.trim() == b.trim());
+            Some(if holds {
+                "rows: 3".into()
+            } else {
+                "rows: 0".into()
+            })
+        }
+        "/echo" => Some(format!("you searched for {value}")),
+        _ => None,
+    }
+}
+
 fn serve() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -53,7 +102,11 @@ fn serve() -> u16 {
                 "/api/private" => 200,
                 _ => code,
             };
-            let body = if code == 200 && path == "/api/file/9" {
+            let sql = sql_body(&path);
+            let code = if sql.is_some() { 200 } else { code };
+            let body = if let Some(sql) = sql {
+                sql
+            } else if code == 200 && path == "/api/file/9" {
                 "%PDF-1.7 alice's invoice".to_string()
             } else if code == 200 && (path == "/api/stats" || path == "/api/private") {
                 r#"{"data":{"items":[{"id":"s1","count":3}]}}"#.to_string()
@@ -172,7 +225,76 @@ async function cxgProbe(cxg) {
       followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
 }
 "#).unwrap();
-    fs::write(kits.join("sqli.js"), "// @id: needs-sqli\n// @vuln_class: sql_injection\n// @requires_capability: http_raw\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.sqli.timing({}); return []; }\n").unwrap();
+    fs::write(kits.join("oracle.js"), "// @id: needs-oracle\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.oracle.excludedRecords({}); return []; }\n").unwrap();
+    let sql_kit = |id: &str, class: &str, op: &str, args: &str, endpoint: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: {class}
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {{
+  const r = await cxg.sqli.{op}({args});
+  return [{{id: '{id}', confirmed: true, endpoint: '{endpoint}', description: 'injection',
+    evidence: {{outcome: 'confirmed', saw: r.observed}}}}];
+}}
+"#
+        )
+    };
+    let extract = "{inject: {path: '/calc?e=__CXG_A__*__CXG_B__'}, control: {path: '/calc?e=1'}}";
+    fs::write(
+        kits.join("sql-extract.js"),
+        sql_kit(
+            "sql-extract",
+            "sql_injection",
+            "extract",
+            extract,
+            "GET /calc",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("sql-boolean.js"),
+        sql_kit(
+            "sql-boolean",
+            "sqli",
+            "boolean",
+            "{inject: {path: '/items?f=__CXG_COND__'}}",
+            "GET /items",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("sql-echo.js"),
+        sql_kit(
+            "sql-echo",
+            "sql_injection",
+            "boolean",
+            "{inject: {path: '/echo?f=__CXG_COND__'}}",
+            "GET /echo",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("sql-routed.js"),
+        sql_kit(
+            "sql-routed",
+            "open_redirect",
+            "extract",
+            extract,
+            "GET /calc",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("sql-unbound.js"),
+        sql_kit(
+            "sql-unbound",
+            "sql_injection",
+            "extract",
+            extract,
+            "GET /elsewhere",
+        ),
+    )
+    .unwrap();
     fs::write(kits.join("dom.js"), "// @id: needs-dom\n// @vuln_class: xss\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.page.goto('/'); return []; }\n").unwrap();
     fs::write(kits.join("direct.js"), "// @id: direct-fetch\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await fetch('http://example.com/'); return []; }\n").unwrap();
     fs::write(kits.join("node.js"), "// @id: node-net\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await import('node:http'); return []; }\n").unwrap();
@@ -299,14 +421,54 @@ async function cxgProbe(cxg) {
     assert_eq!(redirect["evidence"]["location"], "/me");
     assert_eq!(redirect["evidence"]["followed"], 200);
     assert_eq!(redirect["evidence"]["b64"], "string");
+    // cxg.sqli: the engine chose the operands, sent and judged every request.
+    let find = |list: &str, id: &str| {
+        report[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in {list}: {report:#}"))
+    };
+    let extracted = find("confirmed_findings", "sql-extract");
+    assert_eq!(extracted["proof_status"], "proven");
+    assert_eq!(
+        extracted["evidence"]["_cxg_sqli_extract"][0]["present_under_injection"],
+        true
+    );
+    let boolean = find("confirmed_findings", "sql-boolean");
+    assert_eq!(
+        boolean["evidence"]["_cxg_sqli_boolean"][0]["arms_differ"],
+        true
+    );
+    // Echoed input differs by exactly what was sent: reflection, never proof.
+    let echo = find("ambiguous", "sql-echo");
+    assert_eq!(echo["proof_status"], "unverified");
+    assert_eq!(echo["evidence"]["_cxg_sqli_boolean"][0]["reflected"], true);
+    // The kit called it an open redirect; the oracle that fired is the authority.
+    let routed = find("confirmed_findings", "sql-routed");
+    assert_eq!(routed["vuln_class"], "sql_injection");
+    assert_eq!(routed["oracle_routed_from"], "open_redirect");
+    assert_eq!(routed["original_claim"]["vuln_class"], "open_redirect");
+    // A measurement of /calc cannot prove a claim about another endpoint.
+    let unbound = find("ambiguous", "sql-unbound");
+    assert!(unbound["evidence"].get("_cxg_sqli_extract").is_none());
+    assert!(
+        unbound["triage_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("oracle endpoint binding failed"),
+        "{unbound:#}"
+    );
     // A namespace the native runtime does not implement is skipped by name, never run.
-    assert!(status("needs-sqli").is_none());
+    assert!(status("needs-oracle").is_none());
     assert!(report["not_run"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["template"] == "needs-sqli"
-            && r["reason"].as_str().unwrap_or("").contains("cxg.sqli")));
+        .any(|r| r["template"] == "needs-oracle"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.oracle")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]

@@ -5,7 +5,7 @@
 //! captured from it. A template's own claim never promotes a finding by itself: `confirmed`
 //! needs an engine proof for the class, and `refuted` needs an engine-observed control.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// How sure the engine is of a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,9 @@ pub struct Verdict {
     pub reason_kind: &'static str,
     /// Proof status.
     pub proof_status: ProofStatus,
+    /// The class a fired engine oracle proved when the declared one did not
+    /// (`oracle_routed_from` holds the declared label).
+    pub routed_to: Option<String>,
 }
 
 impl Verdict {
@@ -49,6 +52,7 @@ impl Verdict {
             reason: reason.into(),
             reason_kind,
             proof_status: ProofStatus::Unverified,
+            routed_to: None,
         }
     }
 
@@ -69,6 +73,9 @@ pub struct Context {
     pub session_liveness: Vec<String>,
     /// Edge or rate-limit responses on the probed endpoint.
     pub http_interference: Vec<Value>,
+    /// Engine oracle observations that bound to no claimed endpoint, in words
+    /// (`JsEngine._oracle_binding_failure`).
+    pub oracle_binding_failure: Option<String>,
 }
 
 const ENV_BOUND_SIGNALS: &[&str] = &[
@@ -454,7 +461,7 @@ fn observed_cross_identity_overlap(ev: &Map<String, Value>) -> (ProofStatus, Str
 }
 
 /// Python's `repr()` of a string, for the reasons that quote one.
-fn py_repr(s: &str) -> String {
+pub(crate) fn py_repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'
     } else {
@@ -590,8 +597,241 @@ fn ported(class: &str) -> bool {
     CROSS_IDENTITY_CLASSES.contains(&class)
         || matches!(
             class,
-            "auth_api" | "missing-authn" | "missing_authentication" | "metrics_info_disclosure"
+            "auth_api"
+                | "missing-authn"
+                | "missing_authentication"
+                | "metrics_info_disclosure"
+                | "sql_injection"
         )
+}
+
+// @comment -- "SQL injection is proven only by a measurement the engine took and stamped itself (timing separation, a database-computed marker absent from the control, or a stable non-reflected boolean differential), re-derived from the stamp's numbers rather than its observed flag; a template's slow response or reflected payload is never proof."
+fn sqli_records(ev: &Map<String, Value>, key: &str) -> Vec<Value> {
+    match ev.get(key) {
+        Some(Value::Object(o)) => vec![Value::Object(o.clone())],
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn py_float(v: Option<&Value>) -> Option<f64> {
+    match v? {
+        Value::Number(n) => n.as_f64(),
+        Value::Bool(b) => Some(f64::from(u8::from(*b))),
+        Value::String(s) => {
+            let t = s.trim().to_lowercase();
+            match t.as_str() {
+                "inf" | "+inf" | "infinity" | "+infinity" => Some(f64::INFINITY),
+                "-inf" | "-infinity" => Some(f64::NEG_INFINITY),
+                _ => t
+                    .replace('_', "")
+                    .parse()
+                    .ok()
+                    .filter(|_| !t.contains("__")),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn sqli_timing_observed(obs: &Value) -> bool {
+    let Some(o) = obs.as_object() else {
+        return false;
+    };
+    let nums: Option<Vec<f64>> = [
+        "baseline_median_ms",
+        "control_median_ms",
+        "inject_median_ms",
+        "required_margin_ms",
+    ]
+    .iter()
+    .map(|k| py_float(o.get(*k)))
+    .collect();
+    let Some(n) = nums else {
+        return false;
+    };
+    if o.get("distributions_separated") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let (baseline, control, inject, margin) = (n[0], n[1], n[2], n[3]);
+    (inject - baseline) >= margin && (inject - control) >= margin
+}
+
+fn sqli_extraction_observed(obs: &Value) -> bool {
+    let Some(o) = obs.as_object() else {
+        return false;
+    };
+    o.get("marker").is_some_and(truthy)
+        && o.get("present_under_injection") == Some(&Value::Bool(true))
+        && o.get("present_in_control") == Some(&Value::Bool(false))
+        && o.get("reflected") != Some(&Value::Bool(true))
+}
+
+fn sqli_boolean_observed(obs: &Value) -> bool {
+    let Some(o) = obs.as_object() else {
+        return false;
+    };
+    let samples = match o.get("samples") {
+        None => 0,
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(i) => i,
+            None => n.as_f64().map(|f| f.trunc() as i64).unwrap_or(0),
+        },
+        Some(Value::Bool(b)) => i64::from(*b),
+        Some(Value::String(s)) => match s.trim().parse::<i64>() {
+            Ok(i) => i,
+            Err(_) => return false,
+        },
+        Some(_) => return false,
+    };
+    o.get("within_arm_stable") == Some(&Value::Bool(true))
+        && o.get("arms_differ") == Some(&Value::Bool(true))
+        && o.get("reflected") != Some(&Value::Bool(true))
+        && samples >= 2
+}
+
+/// `_oast_callback_observed`. The native runtime runs no OAST oracle, and the engine discards
+/// a kit's copy of the stamp, so this is false for every native finding; it is ported so the
+/// predicate reads exactly as `mutator.py` does.
+fn oast_callback_observed(ev: &Map<String, Value>) -> bool {
+    let Some(oast) = ev.get("oast").and_then(Value::as_object) else {
+        return false;
+    };
+    if oast.get("source").and_then(Value::as_str) != Some("cxg-oast-poll") {
+        return false;
+    }
+    if oast.get("interactions").is_some_and(truthy) {
+        return true;
+    }
+    match oast.get("interaction_count") {
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f.trunc() > 0.0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().is_ok_and(|i| i > 0),
+        Some(Value::Bool(b)) => *b,
+        _ => false,
+    }
+}
+
+fn sqli_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    if sqli_records(ev, "_cxg_sqli_timing")
+        .iter()
+        .any(sqli_timing_observed)
+    {
+        return (
+            ProofStatus::Proven,
+            "engine timing oracle observed the injected-delay latency distribution standing clear of baseline and the zero-delay control".into(),
+            "payload",
+        );
+    }
+    if sqli_records(ev, "_cxg_sqli_extract")
+        .iter()
+        .any(sqli_extraction_observed)
+    {
+        return (
+            ProofStatus::Proven,
+            "engine extraction oracle read back a database-computed marker under injection that is absent from the control".into(),
+            "payload",
+        );
+    }
+    if sqli_records(ev, "_cxg_sqli_boolean")
+        .iter()
+        .any(sqli_boolean_observed)
+    {
+        return (
+            ProofStatus::Proven,
+            "engine boolean oracle observed a stable page-content differential between the injected tautology and contradiction arms that is not reflection of input".into(),
+            "payload",
+        );
+    }
+    if oast_callback_observed(ev) {
+        return (
+            ProofStatus::Proven,
+            "cxg observed and read back an attributed OAST callback".into(),
+            "payload",
+        );
+    }
+    let attempts: Vec<Map<String, Value>> =
+        ["_cxg_sqli_timing", "_cxg_sqli_extract", "_cxg_sqli_boolean"]
+            .iter()
+            .flat_map(|k| sqli_records(ev, k))
+            .filter_map(|o| o.as_object().cloned())
+            .collect();
+    if !attempts.is_empty()
+        && attempts
+            .iter()
+            .all(|o| o.get("unsupported") == Some(&Value::Bool(true)))
+    {
+        let reasons: Vec<String> = attempts
+            .iter()
+            .map(|o| {
+                o.get("reason")
+                    .filter(|v| truthy(v))
+                    .map(py_str)
+                    .unwrap_or_else(|| "the route could not run".into())
+            })
+            .collect();
+        return (
+            ProofStatus::Unsupported,
+            format!(
+                "the SQL-injection oracle could not run: {}",
+                reasons.join("; ")
+            ),
+            "environment",
+        );
+    }
+    (
+        ProofStatus::Unverified,
+        "no engine-observed SQL-injection signal: the timing oracle did not separate the injected delay from baseline and control, the extraction oracle read back no database-computed marker absent from the control, the boolean oracle saw no stable page-content differential, and no OAST callback arrived; a slow response, a reflected payload, a boolean differential you observed yourself or a template's self-attestation is not proof".into(),
+        "payload",
+    )
+}
+
+/// The engine stamps that name a class whatever the kit declared (`_ORACLE_STAMP_CLASS`),
+/// limited to the stamps the native runtime can write.
+const ORACLE_STAMP_CLASS: &[(&str, &str)] = &[
+    ("_cxg_sqli_extract", "sql_injection"),
+    ("_cxg_sqli_timing", "sql_injection"),
+    ("_cxg_sqli_boolean", "sql_injection"),
+];
+
+/// `_proof_by_fired_oracle`: when the declared class did not prove, exactly one other class
+/// whose engine oracle fired and proved is the authority on what was tested.
+fn proof_by_fired_oracle(finding: &Map<String, Value>) -> Option<(String, String)> {
+    let ev = evidence_of(finding);
+    let declared = canonical(
+        &finding
+            .get("vuln_class")
+            .filter(|v| truthy(v))
+            .map(py_str)
+            .unwrap_or_default(),
+    );
+    let mut fired: Vec<&str> = Vec::new();
+    for (key, class) in ORACLE_STAMP_CLASS {
+        let present = match evidence_value(&ev, key) {
+            Some(Value::Object(_)) => true,
+            Some(Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        if present && !fired.contains(class) {
+            fired.push(class);
+        }
+    }
+    let mut proven = Vec::new();
+    for class in fired {
+        if class == declared {
+            continue;
+        }
+        let mut relabelled = finding.clone();
+        relabelled.insert("vuln_class".into(), json!(class));
+        let (status, reason, _) = proof_of(&relabelled);
+        if status == ProofStatus::Proven {
+            proven.push((class.to_string(), reason));
+        }
+    }
+    if proven.len() == 1 {
+        proven.pop()
+    } else {
+        None
+    }
 }
 
 /// The engine's proof for one finding (`mutator.proof_of`). Ported predicates run; a class
@@ -616,6 +856,7 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
         "missing-authn" | "missing_authentication" | "metrics_info_disclosure" => {
             missing_authn_proof(&ev)
         }
+        "sql_injection" => sqli_proof(&ev),
         _ => (
             ProofStatus::Unsupported,
             format!(
@@ -635,6 +876,24 @@ fn promote_or_hold(
     if status == ProofStatus::Proven {
         return Verdict::new("confirmed", confirmed_reason, confirmed_kind).proven();
     }
+    if let Some((class, routed_reason)) = proof_by_fired_oracle(finding) {
+        let declared = finding
+            .get("vuln_class")
+            .filter(|v| truthy(v))
+            .map(py_str)
+            .unwrap_or_default();
+        let mut v = Verdict::new(
+            "confirmed",
+            format!(
+                "{confirmed_reason} [promoted by the fired {class} engine oracle; declared vuln_class {} did not match what was tested: {routed_reason}]",
+                py_repr(&declared)
+            ),
+            confirmed_kind,
+        )
+        .proven();
+        v.routed_to = Some(class);
+        return v;
+    }
     Verdict {
         kind: "ambiguous",
         reason: format!(
@@ -643,6 +902,7 @@ fn promote_or_hold(
         ),
         reason_kind,
         proof_status: status,
+        routed_to: None,
     }
 }
 
@@ -907,7 +1167,7 @@ fn apply_route_access(
 }
 
 /// Classify one finding (`mutator.classify`, without the oracles not yet ported:
-/// missing-authentication, excluded records, oracle binding and crash restarts).
+/// excluded records and crash restarts).
 pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
     if !ctx.http_interference.is_empty() {
         let mut reasons: Vec<String> = ctx
@@ -931,7 +1191,23 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
             "environment",
         );
     }
-    let mut verdict = classify_core(finding);
+    let verdict = classify_core(finding);
+    let routed = verdict.routed_to.clone();
+    let mut relabelled = finding.clone();
+    if let Some(class) = &routed {
+        relabelled.insert(
+            "oracle_routed_from".into(),
+            finding.get("vuln_class").cloned().unwrap_or(Value::Null),
+        );
+        relabelled.insert("vuln_class".into(), json!(class));
+    }
+    let mut verdict = finish(&relabelled, ctx, verdict);
+    verdict.routed_to = routed;
+    verdict
+}
+
+fn finish(finding: &Map<String, Value>, ctx: &Context, verdict: Verdict) -> Verdict {
+    let mut verdict = verdict;
     let ev = match finding.get("evidence") {
         Some(Value::Object(o)) => o.clone(),
         _ => Map::new(),
@@ -978,6 +1254,11 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
             )
             .proven(),
         };
+    }
+    if let Some(failure) = &ctx.oracle_binding_failure {
+        if verdict.kind == "ambiguous" && verdict.proof_status == ProofStatus::Unverified {
+            verdict = Verdict::new("ambiguous", failure.clone(), "payload");
+        }
     }
     apply_route_access(verdict, finding, ctx.route_access.as_ref())
 }

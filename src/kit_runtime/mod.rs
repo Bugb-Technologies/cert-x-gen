@@ -11,7 +11,9 @@
 
 pub mod kit;
 pub mod missing_authn;
+pub mod oracle_bind;
 pub mod policy;
+pub mod sqli_oracle;
 pub mod triage;
 
 use crate::auth::AuthStore;
@@ -430,6 +432,8 @@ struct Engine<'a> {
     failures: Vec<Value>,
     liveness: HashMap<String, Value>,
     total_requests: u64,
+    /// `JsEngine._sqli_observations`: every SQL-injection oracle record, with its request.
+    sqli_observations: Vec<Value>,
 }
 
 impl Engine<'_> {
@@ -1269,6 +1273,243 @@ impl Engine<'_> {
         }
     }
 
+    /// `JsEngine._sqli_concrete_request`: substitute the engine-owned tokens into a spec's
+    /// path, header values and body, giving (method, url, body, headers).
+    fn sqli_concrete(
+        &self,
+        spec: &Value,
+        replacements: &[(&str, String)],
+    ) -> (String, String, Option<String>, Map<String, Value>) {
+        let sub = |s: &str| {
+            replacements
+                .iter()
+                .fold(s.to_string(), |out, (token, value)| {
+                    out.replace(token, value)
+                })
+        };
+        let method = spec
+            .get("method")
+            .filter(|m| triage::truthy(m))
+            .map(py_str)
+            .unwrap_or_else(|| "GET".into())
+            .to_uppercase();
+        let path = sub(&spec
+            .get("path")
+            .filter(|p| triage::truthy(p))
+            .map(py_str)
+            .unwrap_or_else(|| "/".into()));
+        let full = resolve_http_url(&self.run.target, &path);
+        let headers: Map<String, Value> = spec
+            .get("headers")
+            .and_then(Value::as_object)
+            .map(|h| {
+                h.iter()
+                    .map(|(k, v)| (k.clone(), json!(sub(&py_str(v)))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let body = match spec.get("body") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(b)) => Some(sub(b)),
+            Some(other) => Some(sub(&py_json(other))),
+        };
+        (method, full, body, headers)
+    }
+
+    /// `JsEngine._oracle_request`: the request as measured, and its shape before substitution.
+    fn sqli_request(&self, spec: &Value, method: &str, url: &str) -> Value {
+        let (_, spec_url, _, _) = self.sqli_concrete(spec, &[]);
+        json!({"method": method, "url": url, "spec_url": spec_url})
+    }
+
+    /// One oracle request over the identity's raw transport, timed here.
+    async fn sqli_issue(
+        &mut self,
+        template: &str,
+        idx: usize,
+        concrete: (String, String, Option<String>, Map<String, Value>),
+    ) -> std::result::Result<(f64, String, String), String> {
+        let (method, full, body, headers) = concrete;
+        let fingerprint = format!(
+            "{method} {full} {} {}",
+            py_json(&Value::Object(headers.clone())),
+            body.clone().unwrap_or_default()
+        );
+        let started = Instant::now();
+        let result = self
+            .raw(RawRequest {
+                template,
+                idx,
+                method: &method,
+                path: &full,
+                body: body.map(Value::String).unwrap_or(Value::Null),
+                headers,
+                max_redirects: -1,
+                multipart: Value::Null,
+            })
+            .await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(e) = result.get("error").filter(|e| triage::truthy(e)) {
+            return Err(py_str(e));
+        }
+        let text = result["body_text"].as_str().unwrap_or_default().to_string();
+        Ok((ms, text, fingerprint))
+    }
+
+    /// `random.randint(lo, hi)` from the system's random source.
+    fn operand(lo: u64, hi: u64) -> u64 {
+        let bytes = uuid::Uuid::new_v4().into_bytes();
+        let n = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+        lo + n % (hi - lo + 1)
+    }
+
+    /// `JsEngine._build_sqli_router`: the three SQL-injection oracles. Every request is
+    /// issued and timed here; the decision is `sqli_oracle`'s, and every record is kept.
+    async fn sqli(&mut self, template: &str, idx: usize, op: &str, args: &Value) -> Value {
+        use sqli_oracle as so;
+        let name = self.roster[idx].name.clone();
+        self.actors.push(name);
+        let spec = |k: &str| {
+            args.get(k)
+                .filter(|v| triage::truthy(v))
+                .cloned()
+                .unwrap_or(json!({}))
+        };
+        let mut proof_request = json!({});
+        let record = match op {
+            "timing" => {
+                let (baseline, inject) = (spec("baseline"), spec("inject"));
+                let mut arms: Map<String, Value> = so::TIMING_ARMS
+                    .iter()
+                    .map(|a| (a.to_string(), json!([])))
+                    .collect();
+                let mut failed = None;
+                'samples: for _ in 0..so::TIMING_SAMPLES {
+                    for arm in so::TIMING_ARMS {
+                        let concrete = match arm {
+                            so::ARM_BASELINE => self.sqli_concrete(&baseline, &[]),
+                            so::ARM_CONTROL => {
+                                self.sqli_concrete(&inject, &[(so::DELAY_TOKEN, "0".into())])
+                            }
+                            _ => self.sqli_concrete(
+                                &inject,
+                                &[(so::DELAY_TOKEN, format!("{:?}", so::TIMING_DELAY_SECONDS))],
+                            ),
+                        };
+                        if arm == so::ARM_INJECT {
+                            proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
+                        }
+                        match self.sqli_issue(template, idx, concrete).await {
+                            Ok((ms, _, _)) => {
+                                if let Some(Value::Array(a)) = arms.get_mut(arm) {
+                                    a.push(json!(ms));
+                                }
+                            }
+                            Err(why) => {
+                                failed = Some(
+                                    json!({"oracle": "time_blind", "observed": false, "unsupported": true,
+                                    "reason": format!("the timing oracle could not sample the {arm} arm: {why}")}),
+                                );
+                                break 'samples;
+                            }
+                        }
+                    }
+                }
+                failed.unwrap_or_else(|| so::evaluate_timing(&arms))
+            }
+            "extract" => {
+                let (inject, control) = (spec("inject"), spec("control"));
+                let a = Self::operand(so::EXTRACTION_OPERAND_MIN, so::EXTRACTION_OPERAND_MAX);
+                let b = Self::operand(so::EXTRACTION_OPERAND_MIN, so::EXTRACTION_OPERAND_MAX);
+                let marker = so::extraction_marker(a, b);
+                let concrete = self.sqli_concrete(
+                    &inject,
+                    &[
+                        (so::OPERAND_A_TOKEN, a.to_string()),
+                        (so::OPERAND_B_TOKEN, b.to_string()),
+                    ],
+                );
+                proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
+                match self.sqli_issue(template, idx, concrete).await {
+                    Err(why) => {
+                        json!({"oracle": "error_based_extraction", "observed": false, "unsupported": true,
+                        "reason": format!("the extraction oracle could not send the injection request: {why}")})
+                    }
+                    Ok((_, inject_body, fingerprint)) => {
+                        let concrete = self.sqli_concrete(&control, &[]);
+                        match self.sqli_issue(template, idx, concrete).await {
+                            Err(why) => {
+                                json!({"oracle": "error_based_extraction", "observed": false, "unsupported": true,
+                                "reason": format!("the extraction oracle could not send the control request: {why}")})
+                            }
+                            Ok((_, control_body, _)) => so::evaluate_extraction(
+                                &inject_body,
+                                &control_body,
+                                &marker,
+                                &fingerprint,
+                            ),
+                        }
+                    }
+                }
+            }
+            "boolean" => {
+                let inject = spec("inject");
+                let n = Self::operand(so::BOOLEAN_OPERAND_MIN, so::BOOLEAN_OPERAND_MAX);
+                let mut m = Self::operand(so::BOOLEAN_OPERAND_MIN, so::BOOLEAN_OPERAND_MAX);
+                while m == n {
+                    m = Self::operand(so::BOOLEAN_OPERAND_MIN, so::BOOLEAN_OPERAND_MAX);
+                }
+                let (true_cond, false_cond) = so::boolean_conditions(n, m);
+                let mut bodies: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+                let mut failed = None;
+                'samples: for _ in 0..so::BOOLEAN_SAMPLES {
+                    for (arm, cond) in [
+                        (so::BOOLEAN_ARM_TRUE, &true_cond),
+                        (so::BOOLEAN_ARM_FALSE, &false_cond),
+                    ] {
+                        let concrete =
+                            self.sqli_concrete(&inject, &[(so::BOOLEAN_COND_TOKEN, cond.clone())]);
+                        if arm == so::BOOLEAN_ARM_TRUE {
+                            proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
+                        }
+                        match self.sqli_issue(template, idx, concrete).await {
+                            Ok((_, body, _)) => {
+                                if arm == so::BOOLEAN_ARM_TRUE {
+                                    bodies.0.push(body);
+                                } else {
+                                    bodies.1.push(body);
+                                }
+                            }
+                            Err(why) => {
+                                failed = Some(
+                                    json!({"oracle": "boolean_blind", "observed": false, "unsupported": true,
+                                    "reason": format!("the boolean oracle could not sample the {arm} arm: {why}")}),
+                                );
+                                break 'samples;
+                            }
+                        }
+                    }
+                }
+                failed.unwrap_or_else(|| {
+                    so::evaluate_boolean(
+                        &bodies.0,
+                        &bodies.1,
+                        &true_cond,
+                        &false_cond,
+                        &[n.to_string(), m.to_string()],
+                    )
+                })
+            }
+            other => {
+                return json!({"error": format!("unknown sqli operation {} (expected timing, extract or boolean)", triage::py_repr(other))})
+            }
+        };
+        let mut kept = record.clone();
+        kept["request"] = proof_request;
+        self.sqli_observations.push(kept);
+        record
+    }
+
     async fn check_liveness(&mut self) {
         for i in 0..self.roster.len() {
             let member = &self.roster[i];
@@ -1532,6 +1773,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         failures: Vec::new(),
         liveness: HashMap::new(),
         total_requests: 0,
+        sqli_observations: Vec::new(),
     };
     engine.check_liveness().await;
     let mut seen_ids = HashSet::new();
@@ -1638,6 +1880,68 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
 /// which of the identifiers it claims each identity's received bodies held. Decided on the
 /// class triage judges the finding by, so the set that stamps and the set that reads cannot
 /// drift apart. Any template copy of the key is discarded either way.
+// @comment -- "The native runtime runs no OAST oracle, so an evidence.oast record claiming cxg's own poll as its source can only be a kit's forgery; it is discarded before triage reads it, as JsEngine._attach_oast_evidence does."
+fn discard_forged_oast(f: &mut Map<String, Value>) {
+    if let Some(Value::Object(ev)) = f.get_mut("evidence") {
+        let forged = ev
+            .get("oast")
+            .and_then(|o| o.get("source"))
+            .and_then(Value::as_str)
+            == Some("cxg-oast-poll");
+        if forged {
+            ev.remove("oast");
+        }
+    }
+}
+
+// @comment -- "Stamps _cxg_sqli_timing / _cxg_sqli_extract / _cxg_sqli_boolean only from the engine's own oracle records bound to this finding's endpoint; any kit copy was already discarded, so the SQL-injection proof can read nothing a kit wrote."
+/// `JsEngine._attach_sqli_evidence`: split the bound records by their oracle tag.
+fn attach_sqli_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
+    let mut grouped: Vec<(&str, Vec<Value>)> = Vec::new();
+    for key in [
+        sqli_oracle::TIMING_KEY,
+        sqli_oracle::EXTRACT_KEY,
+        sqli_oracle::BOOLEAN_KEY,
+    ] {
+        let records: Vec<Value> = observations
+            .iter()
+            .filter(|o| {
+                o.get("oracle")
+                    .and_then(Value::as_str)
+                    .and_then(sqli_oracle::key_for)
+                    == Some(key)
+            })
+            .cloned()
+            .collect();
+        if !records.is_empty() {
+            grouped.push((key, records));
+        }
+    }
+    if grouped.is_empty() {
+        return;
+    }
+    let ev = f.get("evidence").cloned().unwrap_or(Value::Null);
+    let mut ev = if !triage::truthy(&ev) {
+        if f.get("confirmed") == Some(&Value::Bool(true)) {
+            return;
+        }
+        Map::new()
+    } else {
+        match ev {
+            Value::Object(o) => o,
+            other => {
+                let mut m = Map::new();
+                m.insert("_raw_evidence".into(), json!(py_str(&other)));
+                m
+            }
+        }
+    };
+    for (key, records) in grouped {
+        ev.insert(key.into(), Value::Array(records));
+    }
+    f.insert("evidence".into(), Value::Object(ev));
+}
+
 fn attach_overlap_observation(
     f: &mut Map<String, Value>,
     vuln_class: &str,
@@ -1908,6 +2212,7 @@ async fn dispatch(
     let http_mark = engine.observations.len();
     let actor_mark = engine.actors.len();
     let body_mark = engine.bodies.len();
+    let sqli_mark = engine.sqli_observations.len();
     engine.audit.request(
         "engine",
         &id,
@@ -1942,6 +2247,11 @@ async fn dispatch(
             let actor_seen: Vec<String> = engine.actors[actor_mark..].to_vec();
             let body_seen: Vec<(String, String, Option<String>)> =
                 engine.bodies[body_mark..].to_vec();
+            let sqli_seen: Vec<Value> = engine.sqli_observations[sqli_mark..].to_vec();
+            let siblings: Vec<Map<String, Value>> = findings
+                .iter()
+                .filter_map(|f| f.as_object().cloned())
+                .collect();
             let runner_name = engine.roster[runner].name.clone();
             for raw in findings {
                 let Value::Object(mut f) = raw else {
@@ -1965,6 +2275,21 @@ async fn dispatch(
                     unreachable!()
                 };
                 f = stripped;
+                discard_forged_oast(&mut f);
+                let sqli_bound = oracle_bind::observations_for_finding(
+                    &engine.run.target,
+                    &f,
+                    &sqli_seen,
+                    &siblings,
+                );
+                attach_sqli_evidence(&mut f, &sqli_bound);
+                let binding_failure = oracle_bind::binding_failure(
+                    &engine.run.target,
+                    &f,
+                    &vuln_class,
+                    &sqli_seen,
+                    &siblings,
+                );
                 let identity_roles: Map<String, Value> = if roles.is_some() {
                     bindings
                         .iter()
@@ -2007,6 +2332,7 @@ async fn dispatch(
                     refusal_control: Some(control).filter(|c| !c.is_null()),
                     session_liveness: liveness,
                     http_interference: interference,
+                    oracle_binding_failure: binding_failure,
                 };
                 let verdict = triage::classify(&f, &ctx);
                 let description = f.get("description").map(py_str).unwrap_or_default();
@@ -2037,6 +2363,42 @@ async fn dispatch(
                     "proof_status": verdict.proof_status.as_str(),
                     "title": description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_MAX).collect::<String>(),
                 });
+                let mut row = row;
+                if let Some(class) = &verdict.routed_to {
+                    // `oracle_routed_from`: the engine oracle that fired is the authority on
+                    // what was tested; the kit's own claim is kept beside it.
+                    let identity_keys = [
+                        "hypothesis_id",
+                        "threat_id",
+                        "annotation",
+                        "asset",
+                        "threat",
+                        "claim_key",
+                        "boundary_claim_key",
+                    ];
+                    let mut original = Map::new();
+                    original.insert("vuln_class".into(), row["vuln_class"].clone());
+                    original.insert("description".into(), row["description"].clone());
+                    for key in identity_keys {
+                        original.insert(key.into(), row[key].clone());
+                        row[key] = Value::Null;
+                    }
+                    row["original_claim"] = Value::Object(original);
+                    row["oracle_routed_from"] = row["vuln_class"].clone();
+                    row["vuln_class"] = json!(class);
+                    let description = format!(
+                        "Engine oracle proved {class} at {}.",
+                        py_str(&row["endpoint"])
+                    );
+                    row["title"] = json!(description
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(TITLE_MAX)
+                        .collect::<String>());
+                    row["description"] = json!(description);
+                }
                 let mut audit_row = row.clone();
                 audit_row["_event"] = json!("finding");
                 audit_row["ts"] = json!(now());
@@ -2223,6 +2585,16 @@ async fn execute(
                     json!({"rpc": rpc, "result": result})
                 }
             }
+        } else if msg["op"] == "sqli" {
+            let result = engine
+                .sqli(
+                    id,
+                    runner,
+                    msg["sqli_op"].as_str().unwrap_or_default(),
+                    &msg["args"],
+                )
+                .await;
+            json!({"rpc": rpc, "result": result})
         } else {
             json!({"rpc": rpc, "error": format!("unknown operation {}", msg["op"])})
         };

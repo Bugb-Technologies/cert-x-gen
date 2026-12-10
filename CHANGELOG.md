@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uploads are framed by cxg, and responses carry `body_b64`, `body_sha256` and
   `content_length`. A `sha256:` overlap claim matches the engine's own byte digest. A kit that
   calls a namespace the native runtime does not implement yet is skipped by name.
+- Native kit runtime: `cxg.sqli.timing`, `cxg.sqli.extract` and `cxg.sqli.boolean`. cxg
+  substitutes its own delay, operands and conditions, sends and times every request, and
+  decides with a port of `pentest/sqli_oracle.py`. A record proves only the endpoint and
+  method it measured, and only when one finding claims it; otherwise the verdict names the
+  binding that failed. When a kit declared another class, the SQL-injection oracle that fired
+  relabels the finding (`oracle_routed_from`, `original_claim`).
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them

@@ -77,6 +77,22 @@ async function sendRaw(primitive, idx, path, opts, argc) {
   });
 }
 
+// cxg.sqli: the engine issues, times and judges every request; a kit supplies only the
+// request shapes ({method, path, headers, body}) with the engine's placeholder tokens.
+async function sendSqli(op, args, argc) {
+  if (argc > 1) {
+    const error = new TypeError(`cxg.sqli.${op}(args): too many arguments`);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  }
+  if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+    const error = new TypeError(`cxg.sqli.${op}(args): args must be an object`);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  }
+  return await call('sqli', { sqli_op: op, args: args || {} });
+}
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -101,6 +117,11 @@ const cxg = {
   fetchAs: function (idx, path, opts) { return send('cxg.fetchAs', idx, path, opts, arguments.length); },
   raw: function (path, opts) { return sendRaw('cxg.raw', null, path, opts, arguments.length); },
   rawAs: function (idx, path, opts) { return sendRaw('cxg.rawAs', idx, path, opts, arguments.length); },
+  sqli: {
+    timing: function (args) { return sendSqli('timing', args, arguments.length); },
+    extract: function (args) { return sendSqli('extract', args, arguments.length); },
+    boolean: function (args) { return sendSqli('boolean', args, arguments.length); },
+  },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

@@ -54,8 +54,32 @@ evidences += [
      "_cxg_credential_ids": {"bob": ["bob@example.com"]}},
     {"outcome": "confirmed", "cross_identity_overlap": ["order-7781"], "_cxg_actors": []},
 ]
+# The SQL-injection oracles' own records, as the engine stamps them.
+import sqli_oracle as so  # noqa: E402
+FAST = [10, 12, 11, 9, 10, 13, 11]
+SLOW = [3010, 3012, 3008, 3011, 3009, 3015, 3010]
+TIMING_OK = so.evaluate_timing({"baseline": FAST, "control": FAST, "inject": SLOW})
+TIMING_NO = so.evaluate_timing({"baseline": FAST, "control": FAST, "inject": FAST})
+EXTRACT_OK = so.evaluate_extraction("x 42 y", "x y", marker="42", request_fingerprint="GET /a?q=6*7")
+EXTRACT_REFLECTED = so.evaluate_extraction("42", "", marker="42", request_fingerprint="GET /a?q=42")
+BOOL_OK = so.evaluate_boolean(["rows: 3"] * 3, ["rows: 0"] * 3, true_condition="5=5",
+                              false_condition="5=6", operands=(5, 6))
+UNSUPPORTED = {"oracle": "time_blind", "observed": False, "unsupported": True,
+               "reason": "the timing oracle could not sample the inject arm: scope"}
+evidences += [
+    {"outcome": "confirmed", "_cxg_sqli_timing": [TIMING_OK]},
+    {"outcome": "confirmed", "_cxg_sqli_timing": TIMING_NO},
+    {"outcome": "confirmed", "_cxg_sqli_extract": [EXTRACT_OK]},
+    {"outcome": "confirmed", "_cxg_sqli_extract": [EXTRACT_REFLECTED]},
+    {"outcome": "confirmed", "_cxg_sqli_boolean": [BOOL_OK]},
+    {"outcome": "confirmed", "_cxg_sqli_timing": [UNSUPPORTED],
+     "_cxg_sqli_boolean": [{"oracle": "boolean_blind", "unsupported": True}]},
+    {"outcome": "confirmed", "_cxg_sqli_timing": [UNSUPPORTED, TIMING_NO]},
+    {"outcome": "confirmed", "oast": {"source": "cxg-oast-poll", "interaction_count": 2}},
+    {"_cxg_sqli_boolean": [dict(BOOL_OK, samples=1)], "status": 200},
+]
 classes = ["idor", "records_api", "auth_api", "sqli", "unknown", "missing_authentication",
-           "metrics_endpoint"]
+           "metrics_endpoint", "sql_injection"]
 controls = [None, {"control": "alice", "attacker": "bob", "control_status": 200, "attacker_status": 403,
                    "method": "GET", "url": "http://t/x", "request_key": "k"}]
 liveness = [[], ["bob"]]
@@ -84,7 +108,8 @@ for (ei, ev), vc, confirmed, (ci, ctl), (li, live), (ii, intf), (ri, route) in i
     # [evidence, vuln_class, confirmed, control, liveness, interference, route] indices, then
     # [kind, reason index, reason_kind, proof_status]
     vectors.append([ei, vc, confirmed, ci, li, ii, ri,
-                    v.kind, reason_index(v.reason), v.reason_kind, str(v.proof_status)])
+                    v.kind, reason_index(v.reason), v.reason_kind, str(v.proof_status),
+                    finding.get("vuln_class"), finding.get("oracle_routed_from")])
 
 # The missing-authentication oracle, compared directly.
 import missing_authn_oracle as mao  # noqa: E402
@@ -147,6 +172,68 @@ identifier_inputs = [None, "order-7781", ["a", " a ", "", 7, 7.0, 2.5, True, Non
                      {" k2": 2, "k1": 1}, [], 3]
 identifier_outputs = [mutator.overlap_identifiers(x) for x in identifier_inputs]
 
+# The SQL-injection oracles' decisions, compared directly.
+timing_cases = [
+    {"baseline": FAST, "control": FAST, "inject": SLOW},
+    {"baseline": FAST, "control": FAST, "inject": FAST},
+    {"baseline": FAST, "control": SLOW, "inject": SLOW},
+    {"baseline": FAST, "control": FAST, "inject": [10, 3000, 3000, 3000, 3000, 3000, 3000]},
+    {"baseline": [1, 2], "control": [1.5, 2.5], "inject": [1600, 1601.5, 1602]},
+    {"baseline": [], "control": FAST, "inject": SLOW},
+    {"baseline": [5], "control": [5], "inject": [1505]},
+    {"baseline": [0.5, 1.5, 2.5, 3.5], "control": [0, 0], "inject": [1502.5, 1503.5]},
+]
+timing_vectors = [[a, so.evaluate_timing(a)] for a in timing_cases]
+extract_cases = [("x 42 y", "x y", "42", "GET /a?q=6*7"), ("42", "", "42", "GET /a?q=42"),
+                 ("42", "42", "42", ""), ("nothing", "", "42", ""), ("a", "b", "", ""),
+                 ("it's 7", "", "it's", "")]
+extract_vectors = [[c, so.evaluate_extraction(c[0], c[1], marker=c[2], request_fingerprint=c[3])]
+                   for c in extract_cases]
+boolean_cases = [
+    (["rows: 3"] * 3, ["rows: 0"] * 3, "5=5", "5=6", [5, 6]),
+    (["q=5=5"] * 3, ["q=5=6"] * 3, "5=5", "5=6", [5, 6]),
+    (["a", "a", "b"], ["c"] * 3, "5=5", "5=6", [5, 6]),
+    (["same"] * 3, ["same"] * 3, "5=5", "5=6", [5, 6]),
+    ([], ["x"], "5=5", "5=6", [5, 6]),
+    (["é ok"] * 2, ["x"] * 3, "", "", []),
+    (["a"], ["b", "c"], "1=1", "1=2", [1, 2]),
+]
+boolean_vectors = [[list(c), so.evaluate_boolean(c[0], c[1], true_condition=c[2],
+                                                 false_condition=c[3], operands=c[4])]
+                   for c in boolean_cases]
+
+# Which finding an engine oracle measurement binds to, compared directly.
+import js_engine  # noqa: E402
+eng = object.__new__(js_engine.JsEngine)
+eng.target = "http://t:8080"
+bind_findings = [
+    {"endpoint": "GET /search"}, {"endpoint": "/search"}, {"endpoint": "POST /search"},
+    {"endpoint": "/search", "method": "get"}, {"endpoint": "/api/order/{id}"},
+    {"endpoint": "/api/order/:id"}, {"endpoint": "/api/order/<int:id>"},
+    {"endpoint": "/search?q=x"}, {"endpoint": "/search?q=a+b&z"}, {"endpoint": "search"},
+    {"endpoint": "http://t:8080/search"}, {"endpoint": "http://other/search"},
+    {"endpoint": "/caf%C3%A9"}, {"endpoint": "/bad%C3"}, {"endpoint": ""},
+    {"endpoint": "GET  /search"}, {"endpoint": "get /search"}, {"endpoint": "/a/b"},
+]
+bind_requests = [
+    {"method": "GET", "url": "http://t:8080/search?q=1%27%20AND%20SLEEP(3.0)",
+     "spec_url": "http://t:8080/search?q=1%27%20AND%20SLEEP(__CXG_DELAY__)"},
+    {"method": "GET", "url": "http://t:8080/search?q=x", "spec_url": "http://t:8080/search?q=x"},
+    {"method": "GET", "url": "http://t:8080/search?q=a%20b&z", "spec_url": ""},
+    {"method": "POST", "url": "http://t:8080/search", "spec_url": "http://t:8080/search"},
+    {"method": "GET", "url": "http://T:8080/api/order/7", "spec_url": "http://t:8080/api/order/7"},
+    {"method": "GET", "url": "http://t:8080/api/order/", "spec_url": "http://t:8080/api/order/"},
+    {"method": "GET", "url": "http://t:8080/caf%C3%A9", "spec_url": None},
+    {"method": "GET", "url": "http://t:8080/café"},
+    {"method": "GET", "url": "http://t:8080/bad%C3"},
+    {"method": "GET", "url": "http://t:8080/a/b"},
+    {"method": "GET", "url": "http://t:8080/a%2Fb"},
+    {"method": "GET", "url": ""},
+    {"method": "GET", "url": "https://t:8080/search"},
+]
+bind_vectors = [[fi, ri, eng._oracle_matches_finding(f, r)]
+                for fi, f in enumerate(bind_findings) for ri, r in enumerate(bind_requests)]
+
 rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "finding": {"id": "f", "endpoint": "GET /x", "description": "d"},
@@ -155,7 +242,11 @@ out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "matcher": {"idents": idents, "bodies": bodies, "matches": matches,
                    "digest_matches": digest_matches},
        "identifiers": {"inputs": identifier_inputs, "outputs": identifier_outputs},
-       "missing_authn": oracle_vectors}
+       "missing_authn": oracle_vectors,
+       "binding": {"target": eng.target, "findings": bind_findings,
+                   "requests": bind_requests, "matches": bind_vectors},
+       "sqli": {"timing": timing_vectors, "extract": extract_vectors,
+                "boolean": boolean_vectors}}
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors.json"), "w") as fh:
     json.dump(out, fh, separators=(",", ":"), sort_keys=True)
 print(len(vectors), "vectors")
