@@ -1,7 +1,7 @@
 # CERT-X-GEN Example Configuration
 #
 # Copy this file to cert-x-gen.yaml and pass it with `--config cert-x-gen.yaml`.
-# Generate a fresh copy any time with: cxg config generate --output cert-x-gen.yaml
+# Generate a fresh copy any time with: bravos-cxg config generate --output cert-x-gen.yaml
 #
 # Every key below has a runtime effect. (Dead configuration keys were removed in
 # v1.3.0 and later — old config files that still set them continue to load; the

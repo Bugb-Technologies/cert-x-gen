@@ -123,7 +123,7 @@ impl ScanOutcome {
     }
 }
 
-/// Run `cxg scan` and read back the execution ledger.
+/// Run `bravos-cxg scan` and read back the execution ledger.
 fn scan(dir: &Path, template: &str, extra: &[&str], target: &str) -> ScanOutcome {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"));
     cmd.current_dir(dir)
@@ -142,11 +142,11 @@ fn scan(dir: &Path, template: &str, extra: &[&str], target: &str) -> ScanOutcome
         .args(["--output-format", "json"])
         .args(extra);
 
-    let out = cmd.output().expect("run cxg scan");
+    let out = cmd.output().expect("run bravos-cxg scan");
     let result_path = dir.join("result.json");
     assert!(
         result_path.exists(),
-        "cxg scan produced no result.json\nstdout:\n{}\nstderr:\n{}",
+        "bravos-cxg scan produced no result.json\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

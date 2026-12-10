@@ -77,7 +77,7 @@ struct Row {
     detail: String,
 }
 
-/// Run `cxg scan` with one template against an unused loopback port, in an
+/// Run `bravos-cxg scan` with one template against an unused loopback port, in an
 /// isolated home and Go cache, and read back the single ledger row.
 fn scan(dir: &Path, template_path: &Path, go_env: &[(&str, &str)]) -> (Row, String) {
     let home = dir.join("home");
@@ -105,7 +105,7 @@ fn scan(dir: &Path, template_path: &Path, go_env: &[(&str, &str)]) -> (Row, Stri
         cmd.env(k, v);
     }
 
-    let out = cmd.output().expect("run cxg scan");
+    let out = cmd.output().expect("run bravos-cxg scan");
     let logs = format!(
         "stdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -114,7 +114,7 @@ fn scan(dir: &Path, template_path: &Path, go_env: &[(&str, &str)]) -> (Row, Stri
     let result_path = dir.join("result.json");
     assert!(
         result_path.exists(),
-        "cxg scan produced no result.json\n{logs}"
+        "bravos-cxg scan produced no result.json\n{logs}"
     );
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&result_path).unwrap()).unwrap();

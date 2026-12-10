@@ -385,13 +385,13 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   the `template validate` walk (`src/main.rs`). Helpers without `@id:` or `@name:` headers
   (top-level `id` or `name` for YAML) are reported as skipped-non-template. Explicit
   `--templates <file>` selection still loads the named file directly.
-- `cxg template validate` gates `cxg template add`, but
-  **not** `cxg scan` — a template can run fine and still fail validation.
+- `bravos-cxg template validate` gates `bravos-cxg template add`, but
+  **not** `bravos-cxg scan` — a template can run fine and still fail validation.
 
 ## Measuring the pentest orchestrator end to end
 
-- `cxg pentest run` shells out to `~/.cert-x-gen/pentest/cxg_pentest.py`, which is a COPY
-  installed by `cxg pentest install` — it can be older than the checkout. To measure your
+- `bravos-cxg pentest run` shells out to `~/.cert-x-gen/pentest/cxg_pentest.py`, which is a COPY
+  installed by `bravos-cxg pentest install` — it can be older than the checkout. To measure your
   own changes, run the checkout's script directly; the Rust side only forwards argv.
 - The Python entry point's subcommand is `pentest`, not `run`
   (`python3 pentest/cxg_pentest.py pentest --target … --codebase …`). `run` is the Rust
@@ -400,9 +400,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   so a measurement needs a real profile in `~/.cert-x-gen/auth/<name>.json` or it will exit
   on that instead of on the thing being measured.
 - **PyYAML is needed for `--scope-file` and is only CHECKED, never installed.**
-  `cxg pentest install` verifies it alongside playwright and prints a pip
+  `bravos-cxg pentest install` verifies it alongside playwright and prints a pip
   line; it is pinned in `pentest/requirements.txt`. Without it every `--scope-file` is
-  refused — see `pentest/README.md` § `cxg pentest scope-init`.
+  refused — see `pentest/README.md` § `bravos-cxg pentest scope-init`.
 - `--scope-file` fails CLOSED: an unreadable file refuses the run with exit 4 and never
   degrades to defaults, while omitting the flag is a normal run on defaults. Absent is not
   unreadable, and the two must not be conflated. It is refused on `--template-lang py` too,
@@ -462,7 +462,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 ## The code graph (`pentest/code_graph.py`)
 
-- **Optional, detected, never required.** `cxg pentest run` reads routes and the reachable-sink
+- **Optional, detected, never required.** `bravos-cxg pentest run` reads routes and the reachable-sink
   ranking from `codegraph-mcp` / `bravos graph` when a graph exists for the codebase; every
   failure is a `GraphView.status`, never an exception. `pentest/docs/ARCHITECTURE.md`
   § `code_graph.py` is the authority. The released bravos wheel may bundle a `codegraph-mcp` too
@@ -492,7 +492,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   with `cc`; every test that uses one is `#[cfg(unix)]`, because the suite runs on Windows
   and there is no `cc` there.
 
-## The instrumented build assist (`cxg build --instrument`)
+## The instrumented build assist (`bravos-cxg build --instrument`)
 
 - **Nightly Rust is a real dependency** (`-Zsanitizer` is unstable, no stable equivalent).
   `tests/build_instrument.rs` explains itself and passes when nightly is missing rather than

@@ -1,4 +1,4 @@
-//! `cxg build --instrument`, proved end to end on a benign synthetic toy.
+//! `bravos-cxg build --instrument`, proved end to end on a benign synthetic toy.
 //!
 //! The unit tests in `src/build/` cover the decisions -- build-system
 //! detection, capability probing, every skip reason -- against no toolchain at

@@ -249,8 +249,8 @@ did.
 A target can be a locally-built executable rather than a network host:
 
 ```bash
-cxg scan --scope cli:///abs/path/to/binary      # canonical
-cxg scan --scope cli:/abs/path/to/binary        # also parses
+bravos-cxg scan --scope cli:///abs/path/to/binary      # canonical
+bravos-cxg scan --scope cli:/abs/path/to/binary        # also parses
 ```
 
 For such a target:
@@ -283,7 +283,7 @@ that is not a readable file, an `--input` that is not a directory, and a
 silently dropped input.
 
 ```bash
-cxg scan --scope cli://$BIN --templates probe.sh \
+bravos-cxg scan --scope cli://$BIN --templates probe.sh \
     --arg --label --arg "$(cat case.txt)" \
     --stdin-file ./case.bin \
     --input ./corpus/ \
@@ -293,7 +293,7 @@ cxg scan --scope cli://$BIN --templates probe.sh \
 ### Instrumentation preflight
 
 ```bash
-cxg scan --scope cli://$BIN --require-instrumentation
+bravos-cxg scan --scope cli://$BIN --require-instrumentation
 ```
 
 Without this, a build that carries no sanitizer runs the probe, sees nothing,
@@ -326,7 +326,7 @@ nothing. An **interpreted CLI therefore always detects `none`** — see
 `@oracles` below for how a template whose oracles do not need a sanitizer still
 runs against one.
 
-`cxg scan` **inspects and refuses; it never builds the target.** Building runs
+`bravos-cxg scan` **inspects and refuses; it never builds the target.** Building runs
 the project's own build system — `build.rs`, `configure`, arbitrary `Makefile`
 recipes — as the invoking user, which is a different trust decision from
 reading a file, and it costs minutes and gigabytes. Both belong to a verb an
@@ -334,10 +334,10 @@ operator types, not a flag a scan turns on. Build the target with your
 language's instrumented profile — for C/C++, `-fsanitize=address -g` — or use
 the build assist below.
 
-### `cxg build --instrument`
+### `bravos-cxg build --instrument`
 
 ```bash
-cxg build --instrument --project . --bin cxg --sanitizer address --manifest /tmp/m.json
+bravos-cxg build --instrument --project . --bin cxg --sanitizer address --manifest /tmp/m.json
 ```
 
 The deliberate opt-in on the other side of that line. It detects the build
@@ -379,7 +379,7 @@ oracle below). Budget several gigabytes per instrumented project.
 ### `--instrumented-manifest`: provenance beats inspection
 
 ```bash
-cxg scan --scope cli://$BIN --require-instrumentation --instrumented-manifest /tmp/m.json
+bravos-cxg scan --scope cli://$BIN --require-instrumentation --instrumented-manifest /tmp/m.json
 ```
 
 Where cxg built the binary it does not have to re-derive what the binary

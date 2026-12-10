@@ -1659,7 +1659,7 @@ fn an_unreadable_sarif_snapshot_refuses_the_native_run() {
     assert!(stderr.contains("findings.sarif"), "{stderr}");
 }
 
-/// Run `cxg scan` over `kits` with `CXG_KIT_RUNTIME` as given (None leaves it unset) and a
+/// Run `bravos-cxg scan` over `kits` with `CXG_KIT_RUNTIME` as given (None leaves it unset) and a
 /// stand-in Python that records it was asked to run the scan; returns the process output
 /// and whether the stand-in ran.
 fn choose(

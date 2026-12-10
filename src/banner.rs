@@ -31,7 +31,7 @@ pub fn display_banner() {
 
     let info_line = format!(
         "                     {} v{} | {}",
-        style("cxg").bold(),
+        style("bravos-cxg").bold(),
         version,
         template_info
     );

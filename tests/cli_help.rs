@@ -178,7 +178,7 @@ fn legacy_update_flags_still_parse() {
     assert!(output.status.success(), "{output:?}");
 }
 
-/// `cxg capabilities --json` is the contract callers read instead of help text.
+/// `bravos-cxg capabilities --json` is the contract callers read instead of help text.
 #[test]
 fn capabilities_json_reports_the_contract() {
     let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))

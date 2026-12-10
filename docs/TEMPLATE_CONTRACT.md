@@ -1,8 +1,8 @@
 # Template contract (v1)
 
-This document defines how `cxg scan` runs a template, in any of the 12 languages.
-`cxg capabilities --json` reports the same contract at run time. A caller should read
-that report rather than parse `cxg scan --help`. Its `contract_version` is `1`.
+This document defines how `bravos-cxg scan` runs a template, in any of the 12 languages.
+`bravos-cxg capabilities --json` reports the same contract at run time. A caller should read
+that report rather than parse `bravos-cxg scan --help`. Its `contract_version` is `1`.
 
 ## What cxg gives a template
 
@@ -100,31 +100,31 @@ not run. cxg looks the programs up on `PATH` and never runs a declared name.
 | C | `gcc` or `clang` |
 | C++ | `g++` or `clang++` |
 
-`cxg capabilities` shows which of these are installed on this machine, with their
+`bravos-cxg capabilities` shows which of these are installed on this machine, with their
 versions.
 
 ## Identities
 
-A template names roles, never secrets. `cxg auth` keeps the credentials:
+A template names roles, never secrets. `bravos-cxg auth` keeps the credentials:
 
 ```sh
-cxg auth add --profile alice --target https://uat.example.com --bearer-env ALICE_TOKEN
-cxg auth add --profile svc --target http://127.0.0.1:8080 --header 'X-Api-Key: …'
-cxg auth import --profile bob --target https://uat.example.com --storage-state bob.json
-cxg auth list            # names, targets, header names, fingerprints; never a value
-cxg auth verify --profile alice --path /api/me   # exit 0 alive, 1 refused, 2 could not check
-cxg auth remove --profile svc
+bravos-cxg auth add --profile alice --target https://uat.example.com --bearer-env ALICE_TOKEN
+bravos-cxg auth add --profile svc --target http://127.0.0.1:8080 --header 'X-Api-Key: …'
+bravos-cxg auth import --profile bob --target https://uat.example.com --storage-state bob.json
+bravos-cxg auth list            # names, targets, header names, fingerprints; never a value
+bravos-cxg auth verify --profile alice --path /api/me   # exit 0 alive, 1 refused, 2 could not check
+bravos-cxg auth remove --profile svc
 ```
 
 Profiles live in `~/.cert-x-gen/auth` (or under `CERT_X_GEN_HOME`, or `--auth-dir`), in
-the same files `cxg pentest auth` writes, owner-only. `import` takes a Playwright
+the same files `bravos-cxg pentest auth` writes, owner-only. `import` takes a Playwright
 `storage_state` exported from any browser session, so SSO and MFA logins are captured
 once, elsewhere, and replayed here with no browser.
 
 A scan uses only the profiles the operator passes for that run:
 
 ```sh
-cxg scan --scope https://uat.example.com --template-dir kits --auth alice,bob
+bravos-cxg scan --scope https://uat.example.com --template-dir kits --auth alice,bob
 ```
 
 Each template then gets `CERT_X_GEN_IDENTITIES`:
@@ -180,6 +180,6 @@ It is a route, not a sandbox. It covers clients that honour proxy settings: Pyth
 Node 24 or later, Rust `reqwest`, Java `HttpURLConnection`/`HttpClient` with default
 settings, and YAML. A template that opens its own sockets, or a client told to ignore
 proxies, goes around it, and Go's `net/http` never proxies loopback addresses. Perl's
-LWP uses it after `$ua->env_proxy`. When `network.proxy` is set in the cxg config, the
+LWP uses it after `$ua->env_proxy`. When `network.proxy` is set in the bravos-cxg config, the
 route is off and the report says so.
 

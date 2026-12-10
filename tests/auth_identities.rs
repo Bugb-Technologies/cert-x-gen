@@ -1,4 +1,4 @@
-//! `cxg auth` and the identities a scan hands to templates, through the real CLI.
+//! `bravos-cxg auth` and the identities a scan hands to templates, through the real CLI.
 #![cfg(unix)]
 
 use serde_json::Value;
