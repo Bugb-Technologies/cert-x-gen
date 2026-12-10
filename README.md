@@ -34,13 +34,13 @@ CERT-X-GEN is a different kind of scanner. It is a **polyglot security execution
 
 ```bash
 # Run a Python template for stateful protocol checks
-cxg scan --scope 192.168.1.100:25 --templates smtp-open-relay.py
+bravos-cxg scan --scope 192.168.1.100:25 --templates smtp-open-relay.py
 
 # Run a Go template for high-performance database probing
-cxg scan --scope db.example.com:5432 --templates postgresql-default-credentials.go
+bravos-cxg scan --scope db.example.com:5432 --templates postgresql-default-credentials.go
 
 # Mix multiple languages in one scan
-cxg scan --scope targets.txt --templates redis*.py,docker*.go,system*.sh
+bravos-cxg scan --scope targets.txt --templates redis*.py,docker*.go,system*.sh
 ```
 
 ### Highlights
@@ -67,13 +67,13 @@ CERT-X-GEN ships two distinct workflows:
 
 | Surface | Command | What it does |
 |---------|---------|--------------|
-| **Template scanning** | `cxg scan` | Runs polyglot detection templates against network/host targets (single host, file, CIDR, URL) or local CLI binaries (`cli://`). |
-| **AI-driven whitebox pentest** | `cxg scan --pentest` / `cxg pentest run` | Ranks guardlink source-code hypotheses against an operator goal, has a local AI CLI write JavaScript probe templates that read the target's source, and executes them in parallel **authenticated** Chromium contexts against a running web app or Electron desktop app. Also maps Tauri IPC and capabilities from source, with optional in-process command proof. |
+| **Template scanning** | `bravos-cxg scan` | Runs polyglot detection templates against network/host targets (single host, file, CIDR, URL) or local CLI binaries (`cli://`). |
+| **AI-driven whitebox pentest** | `bravos-cxg scan --pentest` / `bravos-cxg pentest run` | Ranks guardlink source-code hypotheses against an operator goal, has a local AI CLI write JavaScript probe templates that read the target's source, and executes them in parallel **authenticated** Chromium contexts against a running web app or Electron desktop app. Also maps Tauri IPC and capabilities from source, with optional in-process command proof. |
 
 Whitebox browser runs support both anonymous and captured authenticated identities.
 Supplied JavaScript `cxgProbe` templates also use the browser/runtime engine when selected
-by ordinary `cxg scan`; their contract remains distinct from a scanner script's JSON output.
-The explicit engine routes are `cxg scan --pentest` and `cxg pentest run`.
+by ordinary `bravos-cxg scan`; their contract remains distinct from a scanner script's JSON output.
+The explicit engine routes are `bravos-cxg scan --pentest` and `bravos-cxg pentest run`.
 
 ### Session liveness and proven fixes (1.9.2)
 
@@ -98,23 +98,23 @@ The full command set:
 
 | Command | Purpose |
 |---------|---------|
-| `cxg scan` | Run a polyglot template security scan |
-| `cxg build` | Build a compiled target with sanitizer instrumentation, so a scan can earn its verdict |
-| `cxg pentest` | Whitebox pentest pipeline (web, Electron, or Tauri) |
-| `cxg template` | Manage local templates (list, info, validate, create, add) |
-| `cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
-| `cxg config` | Generate / validate / show configuration |
-| `cxg auth` | Save, import, list, verify and remove the identities templates test as; `cxg scan --auth` hands them to templates in every language |
-| `cxg scan --egress-allow` | Every scan runs a scope route that holds templates to the declared hosts and reports what they touched; this declares one more host |
-| `cxg capabilities` | What this build supports, and which language runtimes are installed (`--json` for callers; see [the template contract](docs/TEMPLATE_CONTRACT.md)) |
-| `cxg version` | Display version information |
+| `bravos-cxg scan` | Run a polyglot template security scan |
+| `bravos-cxg build` | Build a compiled target with sanitizer instrumentation, so a scan can earn its verdict |
+| `bravos-cxg pentest` | Whitebox pentest pipeline (web, Electron, or Tauri) |
+| `bravos-cxg template` | Manage local templates (list, info, validate, create, add) |
+| `bravos-cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
+| `bravos-cxg config` | Generate / validate / show configuration |
+| `bravos-cxg auth` | Save, import, list, verify and remove the identities templates test as; `bravos-cxg scan --auth` hands them to templates in every language |
+| `bravos-cxg scan --egress-allow` | Every scan runs a scope route that holds templates to the declared hosts and reports what they touched; this declares one more host |
+| `bravos-cxg capabilities` | What this build supports, and which language runtimes are installed (`--json` for callers; see [the template contract](docs/TEMPLATE_CONTRACT.md)) |
+| `bravos-cxg version` | Display version information |
 
 For everyday code changes, use the [GuardLink developer loop](#guardlink-developer-loop):
 translate the relevant annotations into scanner templates, review and validate them, then
 execute selected tests. Translation is authoring only; it is separate from the deeper
 browser/runtime pentest and creates no Bravos ledger or managed approval record.
 
-Run `cxg <command> --help` for the full reference on any of them.
+Run `bravos-cxg <command> --help` for the full reference on any of them.
 
 ---
 
@@ -164,76 +164,46 @@ CERT-X-GEN runs templates written in:
 
 ## Installation
 
-### Cargo (crates.io) — recommended
+This is the **Bravos edition** of cert-x-gen, built from the `bravos-scan` branch. Its binary is
+`bravos-cxg`, and Bravos installs it for you: `bravos setup` builds or downloads the version
+Bravos pins and checks it. The public cxg's install routes (crates.io, Homebrew, `install.sh`,
+the `ghcr.io` image) install `cxg` from `main`, not this edition.
 
-The quickest cross-platform install if you have a Rust toolchain:
+### From this branch, with cargo
 
 ```bash
-cargo install cert-x-gen
+cargo install --locked --git https://github.com/Bugb-Technologies/cert-x-gen.git \
+  --branch bravos-scan --bin bravos-cxg
 ```
 
-This builds and installs the `cxg` binary into `~/.cargo/bin`. Make sure that directory is on your `PATH`. To upgrade later, run `cargo install cert-x-gen --force`.
+A released version installs with `--tag bravos-cxg-v<version>` in place of `--branch`.
 
-Homebrew, crates.io and container binary upgrades refresh the per-user pentest
-pipeline offline on the first pentest action. Previous files, including local
-edits, are retained under `~/.cert-x-gen/pentest-backups/`. Use
-`cxg pentest status --json` to inspect freshness or `cxg pentest update` to refresh
-explicitly. Source-derived installs require `update --from-embedded` to opt in.
-Upgrade between runs when migrating from older clients without execution leases.
-Python dependencies and browsers still require explicit setup; see the
-[pentest upgrade guide](pentest/README.md#pipeline-upgrades-and-status).
+### Download a binary
 
-### Quick Install Script
+Each `bravos-cxg-v<version>` release carries `SHA256SUMS`, build provenance and:
+- `bravos-cxg-linux-amd64`, `bravos-cxg-linux-arm64`
+- `bravos-cxg-darwin-amd64`, `bravos-cxg-darwin-arm64`
+- `bravos-cxg-windows-amd64.exe`
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Bugb-Technologies/cert-x-gen/main/install.sh | bash
-```
+These releases are never marked latest, so the public cxg's installer never picks one up.
 
-### Docker
+### From source
 
 ```bash
-docker run --rm ghcr.io/bugb-technologies/cert-x-gen:latest --help
-
-# Scan with Docker
-docker run --rm ghcr.io/bugb-technologies/cert-x-gen:latest scan --scope example.com
-```
-
-### From Source
-
-```bash
-git clone https://github.com/Bugb-Technologies/cert-x-gen.git
+git clone --branch bravos-scan https://github.com/Bugb-Technologies/cert-x-gen.git
 cd cert-x-gen
 make install
 ```
 
-### From Git (latest main or a specific tag)
-
-Build straight from the repository — useful for unreleased changes or pinning to a tag:
-
-```bash
-cargo install --git https://github.com/Bugb-Technologies/cert-x-gen.git
-# or pin to a release:
-cargo install --git https://github.com/Bugb-Technologies/cert-x-gen.git --tag v1.9.2
-```
-
-### Download Binary
-
-Download pre-built binaries from [GitHub Releases](https://github.com/Bugb-Technologies/cert-x-gen/releases/latest):
-- `cxg-linux-amd64` — Linux x86_64
-- `cxg-linux-arm64` — Linux ARM64
-- `cxg-darwin-amd64` — macOS Intel
-- `cxg-darwin-arm64` — macOS Apple Silicon
-- `cxg-windows-amd64.exe` — Windows x86_64
-
 ### Updating
 
-This build has no self-updater. Upgrade it the way you installed it: `cargo install cert-x-gen --force`,
-`docker pull ghcr.io/bugb-technologies/cert-x-gen:latest`, or a fresh download.
+This build has no self-updater. Bravos moves its pin; outside Bravos, reinstall from a newer
+revision or release.
 
 ### Verify Installation
 
 ```bash
-cxg --version
+bravos-cxg --version
 ```
 
 ---
@@ -252,13 +222,13 @@ For scanner templates written under `.guardlink/cxg-templates/`, replace
 
 ```bash
 # Static validation of the reviewed output directory
-cxg template validate .guardlink/cxg-templates/
+bravos-cxg template validate .guardlink/cxg-templates/
 
 # Create the report directory before executing the selected template
 mkdir -p .guardlink/pentest-findings/
 
 # Execute one reviewed template against an authorized target
-cxg scan --scope http://127.0.0.1:8080 \
+bravos-cxg scan --scope http://127.0.0.1:8080 \
   --templates .guardlink/cxg-templates/reviewed-check.py \
   --output .guardlink/pentest-findings/change --output-format json
 ```
@@ -275,11 +245,11 @@ suite with its configured runner; report missing prerequisites, failures, skips,
 absent suite explicitly. Check execution coverage and evidence as well as the exit code.
 An independent result does not create a Bravos ledger verdict or approval record.
 
-Plain `cxg scan` routes supplied JavaScript `cxgProbe` templates to the browser/runtime
+Plain `bravos-cxg scan` routes supplied JavaScript `cxgProbe` templates to the browser/runtime
 engine automatically, with ranking, generation and mutation disabled; ordinary scanner
 scripts still run in their language engines. Probe execution can require a browser,
 captured identities, source context and scope inputs even though translation does not.
-Use `--no-author` with explicit engine replay (`cxg scan --pentest` or `cxg pentest run`)
+Use `--no-author` with explicit engine replay (`bravos-cxg scan --pentest` or `bravos-cxg pentest run`)
 to require supplied probes and forbid all authoring. These commands use the probe contract;
 they do not turn scanner scripts into browser probes.
 
@@ -289,25 +259,25 @@ process by default; engine-confirmed probe findings and probe refusals have thei
 codes. Inspect the execution and probe results, including declared versus inferred verdicts.
 The [whitebox pentest](#whitebox-pentest-cxg-pentest) remains the deeper source-aware route.
 
-### Scanning (`cxg scan`)
+### Scanning (`bravos-cxg scan`)
 
 ```bash
 # Scan a single target
-cxg scan --scope example.com
+bravos-cxg scan --scope example.com
 
 # Scan with specific ports
-cxg scan --scope example.com --ports 22,80,443,3306,5432,6379
+bravos-cxg scan --scope example.com --ports 22,80,443,3306,5432,6379
 
 # Scan a network range
-cxg scan --scope 192.168.1.0/24 --top-ports 100
+bravos-cxg scan --scope 192.168.1.0/24 --top-ports 100
 
 # Scan targets from a file
-cxg scan --scope targets.txt --templates redis*.py
+bravos-cxg scan --scope targets.txt --templates redis*.py
 ```
 
 ### JS probes in ordinary scans
 
-Plain `cxg scan` recognises JS probe contracts (`function cxgProbe` or probe
+Plain `bravos-cxg scan` recognises JS probe contracts (`function cxgProbe` or probe
 headers such as `// @attach_scheme:`) during template discovery. It runs those
 probes through the pentest engine automatically, with ranking, generation and
 mutation disabled. Ordinary scanner templates keep their existing language
@@ -315,10 +285,10 @@ runners. A directory may contain both kinds of template.
 
 ```bash
 # Supplied probes, or a mixed directory of scanners and JS probes
-cxg scan --scope https://app.example.com --template-dir ./checks --no-author
+bravos-cxg scan --scope https://app.example.com --template-dir ./checks --no-author
 
 # Source context, captured identities and engine scope controls
-cxg scan --scope https://app.example.com --templates ./probes/check.js \
+bravos-cxg scan --scope https://app.example.com --templates ./probes/check.js \
   --codebase ./repo --auth attacker,victim --auth-dir ./captured-auth \
   --scope-file ./scope.yaml --session-dir ./scan-session
 ```
@@ -337,7 +307,7 @@ All non-authoring pentest inputs use the same definitions and values as
 chaining, capture, desktop inputs and timeouts. For example:
 
 ```bash
-cxg scan --scope https://app.example.com --template-dir ./probes --no-author \
+bravos-cxg scan --scope https://app.example.com --template-dir ./probes --no-author \
   --no-code-graph --attestation "authorized staging replay" \
   --mitigation-mode any --me-path /api/me --ci --enable-chaining \
   --template-timeout 60 --stall-timeout 120
@@ -377,17 +347,17 @@ separately names `request_counts.audited_http_attempts` and
 
 ### Pentest engine through scan
 
-`cxg scan --pentest` accepts every `cxg pentest run` option and runs the same
-pentest engine. `cxg pentest run` remains available. Use `--scope` as an alias
+`bravos-cxg scan --pentest` accepts every `bravos-cxg pentest run` option and runs the same
+pentest engine. `bravos-cxg pentest run` remains available. Use `--scope` as an alias
 for one HTTP(S) `--target`, and `--templates DIR` or `--template-dir DIR` for a
 supplied JS probe directory. Ports, CIDR, `cli://` scopes, scan filters and other
-scan-only options are refused. See `cxg scan --pentest --help` for all options.
+scan-only options are refused. See `bravos-cxg scan --pentest --help` for all options.
 
 ```bash
-cxg scan --pentest --codebase ./repo --scope https://app.example.com --auth admin
+bravos-cxg scan --pentest --codebase ./repo --scope https://app.example.com --auth admin
 
 # Execute supplied probes with zero model calls
-cxg scan --pentest --codebase ./repo --scope https://app.example.com \
+bravos-cxg scan --pentest --codebase ./repo --scope https://app.example.com \
   --template-dir ./probes --no-author
 ```
 
@@ -419,7 +389,7 @@ ordinary scan's template-reported findings. Browser frontend inspection, DOM/XSS
 oracles, captured authentication, Electron/Tauri support, audit logs and other
 pentest capabilities use the existing engine through either command.
 
-### Whitebox Pentest (`cxg pentest`)
+### Whitebox Pentest (`bravos-cxg pentest`)
 
 The web/Electron pentest pipeline uses a running target and GuardLink source-code analysis
 (`whitebox/findings.sarif`) in the codebase. Omit `--auth` for a first-class anonymous run;
@@ -429,10 +399,10 @@ see the [Tauri guide](pentest/README.md#tauri-source-map-and-in-process-proof).
 
 ```bash
 # 1. Capture an authenticated session interactively (opens a real browser to log in)
-cxg pentest auth --target https://app.example.com --profile admin
+bravos-cxg pentest auth --target https://app.example.com --profile admin
 
 # 2. Run the pipeline: rank hypotheses, generate probes with your local AI CLI, execute them
-cxg pentest run --codebase ./repo --target https://app.example.com \
+bravos-cxg pentest run --codebase ./repo --target https://app.example.com \
   --auth admin --ai --ai-provider claude \
   --goal "test for IDOR in the records and transactions APIs"
 ```
@@ -442,10 +412,10 @@ For authenticated web checks in CI, capture the session once and export it as Pl
 browser contexts:
 
 ```bash
-cxg pentest auth import --profile pentest --target https://staging.app \
+bravos-cxg pentest auth import --profile pentest --target https://staging.app \
   --storage-state ./pentest.storage.json
-cxg pentest auth verify --profile pentest           # exit 0 = alive, non-zero = expired
-cxg pentest run --codebase ./repo --target https://staging.app --auth pentest --ci
+bravos-cxg pentest auth verify --profile pentest           # exit 0 = alive, non-zero = expired
+bravos-cxg pentest run --codebase ./repo --target https://staging.app --auth pentest --ci
 ```
 
 `--ci` (or `CXG_CI=1`) makes a dead/expired session a hard failure (**exit code 5**) at
@@ -458,31 +428,31 @@ modes, and the `report.json` schema.
 
 ```bash
 # List available templates
-cxg template list
+bravos-cxg template list
 
 # Get template info (by template ID)
-cxg template info redis-unauthenticated
+bravos-cxg template info redis-unauthenticated
 ```
 
 ### Output Formats
 
-`cxg scan` writes reports with `--output-format` (comma-separated for several at once) and
+`bravos-cxg scan` writes reports with `--output-format` (comma-separated for several at once) and
 `-o`/`--output` for the destination basename. The output extension is derived from the format —
 **any extension you put on `--output` is replaced**, so `--output report.txt --output-format json`
 writes `report.json`.
 
 ```bash
 # JSON output
-cxg scan --scope target.com --output-format json -o results
+bravos-cxg scan --scope target.com --output-format json -o results
 
 # HTML report
-cxg scan --scope target.com --output-format html -o report
+bravos-cxg scan --scope target.com --output-format html -o report
 
 # SARIF for CI/CD
-cxg scan --scope target.com --output-format sarif -o results
+bravos-cxg scan --scope target.com --output-format sarif -o results
 
 # Several formats at once
-cxg scan --scope target.com --output-format json,html,sarif -o report
+bravos-cxg scan --scope target.com --output-format json,html,sarif -o report
 ```
 
 Supported formats: **json, csv, sarif, html, markdown**.
@@ -490,7 +460,7 @@ Supported formats: **json, csv, sarif, html, markdown**.
 For CI, opt into a failing exit code with `--fail-on`:
 
 ```bash
-cxg scan --scope target.com --template-dir ./checks \
+bravos-cxg scan --scope target.com --template-dir ./checks \
   --fail-on confirmed,errored,timed-out --output-format json -o results
 ```
 
@@ -566,7 +536,7 @@ Baseline pack explicitly:
 
 ```bash
 git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-cxg scan --scope cli:///absolute/path/to/my-tool \
+bravos-cxg scan --scope cli:///absolute/path/to/my-tool \
   --template-dir ./cert-x-gen-templates/templates/cli-baseline \
   --require-instrumentation
 ```
@@ -583,9 +553,9 @@ For a **Tauri app**, map the Rust IPC surface and correlate it with the GuardLin
 threat model, without launching the app:
 
 ```bash
-cxg pentest run --target-type tauri --codebase /path/to/app-repo
+bravos-cxg pentest run --target-type tauri --codebase /path/to/app-repo
 # Opt in to building and exercising commands in process:
-cxg pentest run --target-type tauri --codebase /path/to/app-repo --tauri-prove
+bravos-cxg pentest run --target-type tauri --codebase /path/to/app-repo --tauri-prove
 ```
 
 The default report carries `enumerated_not_live_probed`: commands and capability
@@ -606,22 +576,22 @@ Scanner templates follow a simple contract:
    diagnostics to stderr and fail on execution errors. The scanner also accepts empty
    stdout as no findings, but explicit empty JSON makes the output contract clear.
 
-These are scanner templates for `cxg scan`, not the browser pentest's `cxgProbe` contract.
+These are scanner templates for `bravos-cxg scan`, not the browser pentest's `cxgProbe` contract.
 For YAML scanner request paths, prefer target-relative paths such as `/health` for
 compatibility with versions that do not expand `{{BaseURL}}`. Use only placeholders
 supported by the YAML engine; Nuclei-style interpolation is not a general contract across
 cxg's template languages.
 
 A template can also drive a **local binary** rather than a network host
-(`cxg scan --scope cli:///path/to/binary`), take its probe input from cxg
+(`bravos-cxg scan --scope cli:///path/to/binary`), take its probe input from cxg
 (`--arg`, `--stdin-file`, `--input`, `--target-env`), and declare its own
 verdict so a refutation is recorded rather than inferred. Passing
 `--require-instrumentation` makes cxg skip the templates a build could not
 have shown the defect for, instead of reporting a refutation it did not earn;
 templates whose oracles work on any build (`exit`, `signal`, `timeout`,
 `exception`) still run. Build an instrumented target with
-[`cxg build --instrument`](#two-surfaces), or declare one you built yourself
-with `cxg scan --instrumented-manifest <path>`. The full contract is in
+[`bravos-cxg build --instrument`](#two-surfaces), or declare one you built yourself
+with `bravos-cxg scan --instrumented-manifest <path>`. The full contract is in
 [`docs/ENGINE_ARCHITECTURE.md`](docs/ENGINE_ARCHITECTURE.md#the-probe-contract).
 Note that `CERT_X_GEN_TARGET_PORT` is meaningless when `CERT_X_GEN_TARGET_KIND`
 is `cli` — ignore it there.
@@ -679,9 +649,9 @@ if __name__ == "__main__":
 ```
 
 ```bash
-cxg template validate redis-unauth.py
+bravos-cxg template validate redis-unauth.py
 # Execute only against a Redis instance you are authorized to test
-cxg scan --scope 127.0.0.1:6379 --templates ./redis-unauth.py
+bravos-cxg scan --scope 127.0.0.1:6379 --templates ./redis-unauth.py
 ```
 
 ---
@@ -712,7 +682,7 @@ cxg scan --scope 127.0.0.1:6379 --templates ./redis-unauth.py
 **Integration**
 - CI/CD friendly (exit codes, SARIF output)
 - Configurable via CLI flags and a config file (`--config`)
-- MCP server (`cxg mcp`) for AI-agent integration
+- MCP server (`bravos-cxg mcp`) for AI-agent integration
 
 ### AI providers (pentest)
 
@@ -775,7 +745,7 @@ the product.
 | [Contributing](CONTRIBUTING.md) | How to contribute code and templates |
 
 `pentest/docs/TEMPLATES.md` and `pentest/docs/ARCHITECTURE.md` are referenced by
-`cxg pentest run --help` and by the pipeline's own code, so they live with the
+`bravos-cxg pentest run --help` and by the pipeline's own code, so they live with the
 code they describe.
 
 ---

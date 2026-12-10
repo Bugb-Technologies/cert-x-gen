@@ -42,7 +42,7 @@ print(json.dumps([]))
     let script = script
         .lines()
         .map(|line| {
-            line.strip_prefix("cxg ").map_or_else(
+            line.strip_prefix("bravos-cxg ").map_or_else(
                 || line.to_owned(),
                 |args| format!("\"$CXG_DOCS_BINARY\" {args}"),
             )

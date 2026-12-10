@@ -91,13 +91,13 @@ help:
 	@echo "=========================================="
 	@echo ""
 	@echo "Installation targets:"
-	@echo "  install        - Install cxg and templates to $(PREFIX)"
-	@echo "  uninstall      - Remove cxg from system"
+	@echo "  install        - Install bravos-cxg and templates to $(PREFIX)"
+	@echo "  uninstall      - Remove bravos-cxg from system"
 	@echo "  install-system - Install to /usr instead of /usr/local"
 	@echo ""
 	@echo "Available targets:"
-	@echo "  build          - Build the cxg binary"
-	@echo "  install        - Install the cxg binary globally (requires permissions)"
+	@echo "  build          - Build the bravos-cxg binary"
+	@echo "  install        - Install the bravos-cxg binary globally (requires permissions)"
 	@echo "  test-all       - Test all templates across all languages"
 	@echo "  test-c         - Test C templates only"
 	@echo "  test-cpp       - Test C++ templates only"
@@ -135,10 +135,10 @@ help:
 	@echo "  make test-c VERBOSE=true"
 	@echo "  make stats"
 
-# Build the cxg binary
+# Build the bravos-cxg binary
 .PHONY: build
 build:
-	@echo "$(BLUE)[INFO]$(NC) Building cxg..."
+	@echo "$(BLUE)[INFO]$(NC) Building bravos-cxg..."
 	@cargo build --release
 	@echo "$(GREEN)[SUCCESS]$(NC) Build completed"
 

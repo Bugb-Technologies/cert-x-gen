@@ -26,7 +26,7 @@ so clone the library and select the CLI Security Baseline pack:
 
 ```bash
 git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-cxg scan --scope cli:///absolute/path/to/my-tool \
+bravos-cxg scan --scope cli:///absolute/path/to/my-tool \
   --template-dir ./cert-x-gen-templates/templates/cli-baseline \
   --require-instrumentation
 ```
@@ -45,7 +45,7 @@ control; a skipped check provides no refutation.
 For a probe template that consumes the input contract:
 
 ```bash
-cxg scan --scope cli:///absolute/path/to/my-tool \
+bravos-cxg scan --scope cli:///absolute/path/to/my-tool \
   --templates /path/to/probe.sh \
   --arg --format --arg json \
   --stdin-file ./case.bin --input ./corpus \
@@ -85,7 +85,7 @@ not count as binary instrumentation. Target-kind declarations are enforced even
 without the instrumentation flag.
 
 A scan does not compile the target. Build it separately with its instrumented
-profile or use `cxg build --instrument --help` to choose the build-assist options
+profile or use `bravos-cxg build --instrument --help` to choose the build-assist options
 for your project. `--instrumented-manifest <PATH>` on the scan accepts build
 provenance for the binary it names. See the
 [full probe contract](ENGINE_ARCHITECTURE.md#the-probe-contract) for oracle
@@ -96,10 +96,10 @@ requirements, build assist and template result metadata.
 Install the pentest orchestrator and generate GuardLink SARIF in the app repository:
 
 ```bash
-cxg pentest install
+bravos-cxg pentest install
 cd /path/to/app-repo
 guardlink sarif . -p my-app -o whitebox/findings.sarif
-cxg pentest run --target-type tauri --codebase .
+bravos-cxg pentest run --target-type tauri --codebase .
 ```
 
 This maps `#[tauri::command]` handlers, their `generate_handler!` registration,
@@ -117,7 +117,7 @@ on macOS or Linux for cxg to drive its webview as it does an Electron renderer.
 To opt in to command proof, use a Rust toolchain and the app's build prerequisites:
 
 ```bash
-cxg pentest run --target-type tauri --codebase . \
+bravos-cxg pentest run --target-type tauri --codebase . \
   --tauri-prove --tauri-prove-timeout 1200
 ```
 

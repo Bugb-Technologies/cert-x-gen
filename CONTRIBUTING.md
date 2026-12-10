@@ -187,13 +187,13 @@ tags:
 4. **Test the template**
 
 ```bash
-cxg template test your-template.yaml --target test-target.com
+bravos-cxg template test your-template.yaml --target test-target.com
 ```
 
 5. **Validate the template**
 
 ```bash
-cxg template validate your-template.yaml
+bravos-cxg template validate your-template.yaml
 ```
 
 ### Template Quality Standards
