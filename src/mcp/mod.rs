@@ -1,6 +1,7 @@
 //! MCP (Model Context Protocol) server for CERT-X-GEN
 //!
-//! Exposes cxg capabilities as MCP tools for AI agent integration.
+//! Four tools on the scan contract: `cxg_capabilities`, `cxg_template_validate`,
+//! `cxg_run` and `cxg_result`. A run is the `cxg scan` binary itself.
 //! Run with: `cxg mcp` (stdio transport)
 //! Install with: `cxg mcp install`
 

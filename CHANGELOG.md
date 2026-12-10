@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what was refused to the report's `egress` block. A YAML check whose request the route
   refused is `errored`, never `refuted`.
 
+### Changed (bravos-scan branch)
+
+- `cxg mcp` has four tools, built on the same contract as the command line:
+  `cxg_capabilities`, `cxg_template_validate` (a file or directory, or code in hand),
+  `cxg_run` (named template files against one declared target, with `--auth`,
+  `--egress-allow` and context, under the scope route) and `cxg_result` (a run's
+  summary or full report by run id). Each run is the `cxg scan` binary itself, so an
+  agent gets the same verdicts, ledger and `egress` block a person does. The library
+  browsing and authoring tools (`cxg_template_list`, `_info`, `_create`, `_write`,
+  `_get_notes`, `_test`, `_stats` and `cxg_scan`) are gone: they read the removed
+  template library.
+
 ### Fixed (bravos-scan branch)
 
 - JavaScript, Go, Rust, Ruby, Perl, PHP, Java, C and C++ templates keep the
