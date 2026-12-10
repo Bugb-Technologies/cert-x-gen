@@ -1,0 +1,5201 @@
+{
+ "sarifs": [
+  {
+   "runs": []
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli",
+        "threatId": "T1"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "partialFingerprints": {
+        "guardlink/threatId": "T1"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/boundary-claim",
+       "properties": {
+        "threatId": "T1"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      },
+      {
+       "ruleId": "guardlink/parse-error",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      },
+      {
+       "ruleId": "guardlink/dangling-ref",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      },
+      {
+       "ruleId": "guardlink/agent-reach",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli",
+        "threatId": "T1"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "bravos-exposes-x",
+       "properties": {
+        "guardlink_asset": "#api",
+        "guardlink_threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/mitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      },
+      {
+       "ruleId": "guardlink/confirmed-exploitable",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 20
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": "10"
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10.0
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src\\app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": " src/app.py "
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "",
+        "threat": "",
+        "threatId": ""
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli",
+        "threatId": 7
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "threat": "#xss",
+        "threatId": "T2"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      },
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#db",
+        "threat": "#sqli",
+        "threatId": "T1"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/other.py"
+          },
+          "region": {
+           "startLine": 3
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-critical",
+       "properties": {
+        "asset": "#api",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": true
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": "#api",
+        "guardlink_asset": "#gl",
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "version": "2.1.0",
+   "runs": [
+    {
+     "results": [
+      {
+       "ruleId": "guardlink/unmitigated-exposure",
+       "properties": {
+        "asset": [
+         "#api"
+        ],
+        "threat": "#sqli"
+       },
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "src/app.py"
+          },
+          "region": {
+           "startLine": 10
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "stamps": [
+  {},
+  {
+   "exposure_file": "src/app.py",
+   "exposure_line": "10",
+   "exposure_asset": "#api",
+   "exposure_threat": "#sqli",
+   "threat_id": "T1",
+   "exposure_claim_key": "ck"
+  },
+  {
+   "exposure_file": "src/app.py"
+  },
+  {
+   "exposure_file": "src\\app.py",
+   "exposure_line": "10"
+  },
+  {
+   "exposure_line": "10"
+  },
+  {
+   "exposure_line": "+10"
+  },
+  {
+   "exposure_line": "1_0"
+  },
+  {
+   "exposure_line": "x",
+   "exposure_asset": "#api"
+  },
+  {
+   "exposure_asset": "#api",
+   "exposure_claim_key": "ck"
+  },
+  {
+   "exposure_asset": "#gl"
+  },
+  {
+   "exposure_threat": "#xss",
+   "threat_id": "T1"
+  },
+  {
+   "exposure_file": "src/other.py",
+   "exposure_threat": "#sqli"
+  },
+  {
+   "threat_id": "T1"
+  },
+  {
+   "threat_id": "T9",
+   "exposure_claim_key": "ck"
+  },
+  {
+   "threat_id": "7"
+  },
+  {
+   "exposure_file": "",
+   "threat_id": "T1"
+  },
+  {
+   "exposure_claim_key": "ck"
+  },
+  {
+   "exposure_line": "3",
+   "exposure_file": "src/other.py",
+   "exposure_asset": "#db"
+  }
+ ],
+ "cases": [
+  {
+   "sarif": 0,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 0,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 7,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "x",
+    "exposure_asset": "#api"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 9,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#gl"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 10,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_threat": "#xss",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 11,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/other.py",
+    "exposure_threat": "#sqli"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 0,
+   "stamp": 17,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "3",
+    "exposure_file": "src/other.py",
+    "exposure_asset": "#db"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 13,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T9"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 14,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "7"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 1,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 1,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 2,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 2,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 13,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T9"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 14,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "7"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 3,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 3,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 4,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 4,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 7,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "x",
+    "exposure_asset": "#api"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 9,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#gl"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 10,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_threat": "#xss",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 11,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/other.py",
+    "exposure_threat": "#sqli"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 4,
+   "stamp": 17,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "3",
+    "exposure_file": "src/other.py",
+    "exposure_asset": "#db"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 5,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 5,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 5,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 5,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 5,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 5,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 6,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 6,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 7,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 7,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 3,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": "src\\app.py",
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 4,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 5,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 6,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 8,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 8,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 9,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 9,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 10,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 10,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 8,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 11,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 11,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 1,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py",
+    "exposure_line": "10",
+    "exposure_asset": "#api",
+    "exposure_threat": "#sqli",
+    "threat_id": "T1",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 12,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 12,
+   "stamp": 13,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T9"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 15,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {
+    "exposure_file": ""
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 12,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 10,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_threat": "#xss",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 11,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/other.py",
+    "exposure_threat": "#sqli"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 13,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "T9"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 14,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": "7"
+     },
+     "reason": "no hypothesis in this scan carries the stamped @threat_id: the exposure it was generated against has been renamed or deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 13,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 13,
+   "stamp": 17,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "3",
+    "exposure_file": "src/other.py",
+    "exposure_asset": "#db"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 2,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": null,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 3,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": "src\\app.py",
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 4,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 5,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 6,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 8,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 14,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 14,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 3,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": "src\\app.py",
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 4,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 5,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 6,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line"
+     ],
+     "stamp": {
+      "file": null,
+      "line": 10,
+      "asset": null,
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 8,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#api",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 15,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 15,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 8,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 9,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_asset": "#gl"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 16,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 16,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 0,
+   "withdrawn": [],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 1,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset",
+      "exposure_threat",
+      "threat_id",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": "src/app.py",
+      "line": 10,
+      "asset": "#api",
+      "threat": "#sqli",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 2,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src/app.py"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 3,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "src\\app.py",
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 4,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "10"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 5,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "+10"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 6,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_line": "1_0"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 7,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 8,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset",
+      "exposure_claim_key"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#api",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 9,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": "#gl",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 10,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_threat",
+      "threat_id"
+     ],
+     "stamp": {
+      "file": null,
+      "line": null,
+      "asset": null,
+      "threat": "#xss",
+      "threat_id": "T1"
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 11,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_threat"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": null,
+      "asset": null,
+      "threat": "#sqli",
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  },
+  {
+   "sarif": 17,
+   "stamp": 12,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 13,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "T9",
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 14,
+   "withdrawn": [],
+   "meta_after": {
+    "threat_id": "7"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 15,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_file": "",
+    "threat_id": "T1"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 16,
+   "withdrawn": [],
+   "meta_after": {
+    "exposure_claim_key": "ck"
+   }
+  },
+  {
+   "sarif": 17,
+   "stamp": 17,
+   "withdrawn": [
+    {
+     "template_id": "kit-a",
+     "template_file": "kit-a.js",
+     "hypothesis_id": null,
+     "cause": "uncorroborated_stamp",
+     "withheld_keys": [
+      "exposure_file",
+      "exposure_line",
+      "exposure_asset"
+     ],
+     "stamp": {
+      "file": "src/other.py",
+      "line": 3,
+      "asset": "#db",
+      "threat": null,
+      "threat_id": null
+     },
+     "reason": "no hypothesis in this scan corroborates the stamped exposure: the annotation it was generated against has moved, been renamed or been deleted"
+    }
+   ],
+   "meta_after": {}
+  }
+ ]
+}
