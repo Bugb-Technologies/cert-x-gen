@@ -145,5 +145,9 @@ Each template then gets `CERT_X_GEN_IDENTITIES`:
   `identities-invalid(…)`.
 - Without the header, the template gets every `--auth` profile keyed by profile name,
   and no variable at all when the run passed none.
+- YAML templates run inside cxg, so they cannot read the variable: a YAML template
+  given one identity sends that identity's headers on its own requests. Given two or
+  more, it is `skipped` with `identities-unsupported(…)`; write a multi-role test in a
+  code language.
 - The row's `detail` ends with `identities: <role>=<profile>(<fingerprint>), …` so a
   report shows who each test ran as, without a credential in it.

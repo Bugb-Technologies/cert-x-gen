@@ -207,3 +207,74 @@ fn verify_reports_alive_and_refused() {
     let out = run(dir.path(), &["auth", "verify", "--profile", "nobody"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
 }
+
+fn yaml_check(dir: &Path) {
+    std::fs::create_dir_all(dir.join("pack")).unwrap();
+    std::fs::write(
+        dir.join("pack/check.yaml"),
+        "id: check\nname: Check\nauthor: {name: Test}\nseverity: info\ndescription: Needs a key\n\
+         language: yaml\nhttp:\n  - method: GET\n    path: ['{{BaseURL}}/check']\n    matchers:\n      - type: word\n        words: [exposed]\n",
+    )
+    .unwrap();
+}
+
+fn scan_at(dir: &Path, target: &str, extra: &[&str]) -> Value {
+    let _ = std::fs::remove_file(dir.join("result.json"));
+    let out = cli(dir)
+        .args(["scan", "--scope", target, "--template-dir", "pack"])
+        .args([
+            "--output",
+            "result",
+            "--output-format",
+            "json",
+            "--retry",
+            "0",
+        ])
+        .args(extra)
+        .output()
+        .unwrap();
+    let raw = std::fs::read_to_string(dir.join("result.json"))
+        .unwrap_or_else(|e| panic!("no report: {e}\n{}", String::from_utf8_lossy(&out.stderr)));
+    serde_json::from_str::<Value>(&raw).unwrap()["executions"][0].clone()
+}
+
+/// YAML runs inside cxg, so it sends the identity's headers itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yaml_template_sends_the_one_identity_it_was_given() {
+    let mut server = mockito::Server::new_async().await;
+    let authed = server
+        .mock("GET", "/check")
+        .match_header("x-api-key", "secret-alice-key")
+        .with_body("exposed")
+        .expect(1)
+        .create_async()
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    add_alice(dir.path(), &server.url());
+    yaml_check(dir.path());
+    let row = scan_at(dir.path(), &server.url(), &["--auth", "alice"]);
+    authed.assert_async().await;
+    assert_eq!(row["status"], "confirmed", "{row:#}");
+
+    // Two identities cannot be expressed by one YAML request.
+    let out = run(
+        dir.path(),
+        &[
+            "auth",
+            "add",
+            "--profile",
+            "bob",
+            "--target",
+            &server.url(),
+            "--header",
+            "X-Api-Key: bob",
+        ],
+    );
+    assert!(out.status.success());
+    let row = scan_at(dir.path(), &server.url(), &["--auth", "alice,bob"]);
+    assert_eq!(row["status"], "skipped", "{row:#}");
+    assert!(row["detail"]
+        .as_str()
+        .unwrap()
+        .starts_with("identities-unsupported("));
+}

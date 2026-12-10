@@ -306,9 +306,44 @@ impl Executor {
                         }
                     };
                 let identity_context;
-                let context = if identities.is_some() {
+                let context = if let Some(identities) = identities {
+                    // YAML runs inside cxg and sends its own requests, so it
+                    // cannot read an environment variable: it sends the one
+                    // identity's headers itself. Two or more roles need a
+                    // template that can choose between them.
+                    let mut headers = job.context.headers.clone();
+                    if template.metadata().language == crate::types::TemplateLanguage::Yaml {
+                        let roles = identities.as_object().map(|m| m.len()).unwrap_or(0);
+                        if roles > 1 {
+                            let reason = "identities-unsupported(a YAML template sends one identity; write a multi-role test in a code language)".to_string();
+                            return (
+                                Vec::new(),
+                                ExecutionRecord {
+                                    target: target.address.clone(),
+                                    target_kind: target.protocol.to_string(),
+                                    template_id: template.id().to_string(),
+                                    status: ExecutionStatus::Skipped,
+                                    declared_by_template: false,
+                                    findings: 0,
+                                    exit_code: None,
+                                    detail: Some(reason),
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                },
+                            );
+                        }
+                        if let Some(sent) = identities
+                            .as_object()
+                            .and_then(|m| m.values().next())
+                            .and_then(|id| id["headers"].as_object())
+                        {
+                            headers.extend(sent.iter().filter_map(|(k, v)| {
+                                v.as_str().map(|v| (k.clone(), v.to_string()))
+                            }));
+                        }
+                    }
                     identity_context = crate::types::Context {
-                        identities,
+                        identities: Some(identities),
+                        headers,
                         ..job.context.clone()
                     };
                     &identity_context
