@@ -208,7 +208,7 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// Handle `cxg build --instrument` — produce an instrumented build, or say
+/// Handle `bravos-cxg build --instrument` — produce an instrumented build, or say
 /// honestly why one could not be produced.
 ///
 /// Prints one JSON manifest on stdout and nothing else (or, with `-q`, just
@@ -268,7 +268,7 @@ fn run_build_command(cmd: cli::BuildCommand) -> Result<()> {
         }
         Manifest::Skipped(skipped) => {
             if cmd.quiet {
-                // Nothing on stdout: `cli://$(cxg build ... -q)` must not be
+                // Nothing on stdout: `cli://$(bravos-cxg build ... -q)` must not be
                 // handed a reason string as if it were a path.
                 eprintln!("bravos-cxg build: skipped: {}", skipped.reason);
             } else {
@@ -285,7 +285,7 @@ fn pentest_home() -> PathBuf {
     cert_x_gen::template::PathResolver::user_config_dir().join("pentest")
 }
 
-/// Dispatch for `cxg pentest …` — shells out to the Python orchestrator installed under
+/// Dispatch for `bravos-cxg pentest …` — shells out to the Python orchestrator installed under
 /// ~/.cert-x-gen/pentest/. The orchestrator is a Python module that handles auth capture,
 /// codebase ingest, AI generation, browser execution, scope enforcement, and reporting.
 #[derive(Debug, Default)]
@@ -489,7 +489,7 @@ async fn run_pentest_process(
                 }
             }
             None => {
-                // @comment -- "--target/--profile are Option at the clap layer (see cli.rs: clap derive won't negate a required parent arg for the import/verify subcommands), so the interactive-capture path enforces them here. This reproduces the pre-change 'required argument' guard for bare `cxg pentest auth` without a subcommand; the happy path is unchanged."
+                // @comment -- "--target/--profile are Option at the clap layer (see cli.rs: clap derive won't negate a required parent arg for the import/verify subcommands), so the interactive-capture path enforces them here. This reproduces the pre-change 'required argument' guard for bare `bravos-cxg pentest auth` without a subcommand; the happy path is unchanged."
                 let (target, profile) = match (target, profile) {
                     (Some(t), Some(p)) => (t, p),
                     _ => {
@@ -1628,7 +1628,7 @@ fn apply_probe_input(args: &cli::ScanArgs, context: &mut cert_x_gen::types::Cont
     Ok(())
 }
 
-/// Read one `cxg build --instrument` manifest into a (binary, instrumentation)
+/// Read one `bravos-cxg build --instrument` manifest into a (binary, instrumentation)
 /// pair.
 ///
 /// A manifest recording a **skipped** build is an error rather than a silent

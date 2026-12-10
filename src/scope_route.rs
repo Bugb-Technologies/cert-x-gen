@@ -1,7 +1,7 @@
 //! The scope route: a local HTTP proxy that holds a scan's traffic to the
 //! targets the person declared for that run, and says what it touched.
 //!
-//! `cxg scan` starts one per run on `127.0.0.1` and hands its address to
+//! `bravos-cxg scan` starts one per run on `127.0.0.1` and hands its address to
 //! every template as `HTTP_PROXY`/`HTTPS_PROXY` (and the lower-case and
 //! `ALL_PROXY` spellings), so templates in any language that use their
 //! platform's HTTP client go through it without code of their own.

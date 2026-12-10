@@ -1,7 +1,7 @@
-//! `cxg capabilities`: what this engine can do, as one machine-readable answer.
+//! `bravos-cxg capabilities`: what this engine can do, as one machine-readable answer.
 //!
 //! A caller (Bravos, an agent through the MCP server, CI) used to discover a
-//! feature by grepping `cxg scan --help`. That breaks whenever help text is
+//! feature by grepping `bravos-cxg scan --help`. That breaks whenever help text is
 //! reworded, and it cannot say whether a language's runtime is installed. This
 //! report is the contract instead: the template contract version, each
 //! language with its runtime and whether it is present here, the verdicts a
@@ -92,7 +92,7 @@ pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_PROXY",
 ];
 
-/// Kinds of credential `cxg auth` can hold for an identity.
+/// Kinds of credential `bravos-cxg auth` can hold for an identity.
 pub const AUTH_PROVIDERS: &[&str] = &["headers", "bearer", "cookies", "storage_state"];
 
 /// Ask an installed program for its version: the first non-empty line it
