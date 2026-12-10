@@ -1,4 +1,4 @@
-//! Plain scan dispatches probe contracts without ever launching Node or a model.
+//! Plain scan dispatches probe contracts without ever calling a model.
 #![cfg(unix)]
 use std::process::Command;
 
