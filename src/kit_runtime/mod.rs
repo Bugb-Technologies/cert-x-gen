@@ -13,6 +13,7 @@ pub mod class_oracle;
 pub mod excluded_records;
 pub mod kit;
 pub mod missing_authn;
+pub mod oast;
 pub mod oracle_bind;
 pub mod policy;
 pub mod pyfmt;
@@ -84,6 +85,8 @@ pub struct NativeRun {
     pub proxy: Option<String>,
     /// Per-kit ceiling.
     pub template_timeout: Duration,
+    /// The OAST canary the operator asked for (`--oast`, `--oast-listener`, ...).
+    pub oast: Option<oast::OastConfig>,
 }
 
 struct Member {
@@ -463,6 +466,12 @@ struct Engine<'a> {
     /// `JsEngine._race_readbacks`: the engine's readback after each race batch.
     race_readbacks: Vec<Value>,
     race_batch_seq: u64,
+    /// The run's canary (`JsEngine.oast_session`), if the operator asked for one.
+    oast: Option<oast::Session>,
+    /// `JsEngine.oast_host`: what `cxg.oast.url()` plants under.
+    oast_host: String,
+    /// `JsEngine._oast_observations`: every poll and staged redirect.
+    oast_observations: Vec<Value>,
 }
 
 impl Engine<'_> {
@@ -1583,6 +1592,107 @@ impl Engine<'_> {
     /// declared invariant back from the application's own state.
     // @comment -- "The readback is issued by the engine as the batch identity after the batch, and the invariant value is read out of its response here, so a kit can name the request and the field but can never supply the value that proves a double-spend."
     // @comment -- "A batch is capped at RACE_MAX_BATCH requests: the scope budgets cap totals and cannot express simultaneity, and an unbounded batch is a denial-of-service aimed at the operator's own target."
+    /// `bridge._oast_poll`: ask the canary for callbacks naming `label`, recording the poll
+    /// whether or not cxg can read the canary.
+    async fn oast_poll(
+        &mut self,
+        template: &str,
+        caller: usize,
+        label: &Value,
+        timeout_ms: &Value,
+    ) -> Value {
+        let safe = oast::bridge_label(label);
+        let timeout_s = pyfmt::float_of(timeout_ms)
+            .filter(|t| t.is_finite())
+            .map_or(0.0, |ms| (ms.max(0.0) / 1000.0).min(oast::POLL_MAX_SECONDS));
+        let identity = self.roster[caller].name.clone();
+        let pollable = self.oast.as_ref().is_some_and(|s| s.pollable);
+        let mut record = json!({"label": safe, "timeout_s": timeout_s, "template_id": template,
+            "identity": identity, "pollable": pollable, "interactions": [], "error": ""});
+        let mut interactions = Vec::new();
+        if pollable {
+            let started = Instant::now();
+            if let Some(session) = self.oast.as_mut() {
+                interactions = session
+                    .poll(&safe, Duration::from_secs_f64(timeout_s))
+                    .await
+                    .iter()
+                    .map(oast::Interaction::to_value)
+                    .collect();
+            }
+            let ms = (started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+            record["interactions"] = json!(interactions);
+            record["duration_ms"] = json!(ms);
+            self.actors.push(identity.clone());
+            let url = format!(
+                "oast://{safe}.{}",
+                if self.oast_host.is_empty() {
+                    "unset"
+                } else {
+                    &self.oast_host
+                }
+            );
+            self.audit.request(
+                &identity,
+                template,
+                "OAST_POLL",
+                &url,
+                if interactions.is_empty() { 204 } else { 200 },
+                ms,
+                "",
+                "",
+                "template",
+                "probe",
+            );
+        }
+        self.oast_observations.push(record);
+        Value::Array(interactions)
+    }
+
+    /// `bridge._oast_redirect`: stage a redirect on the listener and return its URL.
+    fn oast_redirect(
+        &mut self,
+        template: &str,
+        caller: usize,
+        label: &Value,
+        location: &Value,
+        status: &Value,
+    ) -> std::result::Result<Value, String> {
+        let Some(session) = self.oast.as_ref().filter(|s| s.redirect_available()) else {
+            return Ok(Value::Null);
+        };
+        let staged = session.redirect(&oast::bridge_label(label), location, status)?;
+        if staged.is_empty() {
+            return Ok(Value::Null);
+        }
+        let identity = self.roster[caller].name.clone();
+        let mut record = staged.clone();
+        record.insert("kind".into(), json!("redirect"));
+        record.insert("pollable".into(), json!(session.pollable));
+        record.insert("template_id".into(), json!(template));
+        record.insert("identity".into(), json!(identity));
+        record.insert("interactions".into(), json!([]));
+        self.oast_observations.push(Value::Object(record));
+        let url = staged["redirect_url"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        self.actors.push(identity.clone());
+        self.audit.request(
+            &identity,
+            template,
+            "OAST_REDIRECT",
+            &url,
+            staged["status"].as_u64().unwrap_or_default() as u16,
+            0.0,
+            "",
+            "",
+            "template",
+            "probe",
+        );
+        Ok(json!(url))
+    }
+
     async fn race(&mut self, template: &str, caller: usize, args: &Value) -> Value {
         let specs: Vec<Value> = args["requests"].as_array().cloned().unwrap_or_default();
         if specs.len() > RACE_MAX_BATCH {
@@ -2491,7 +2601,31 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         race_observations: Vec::new(),
         race_readbacks: Vec::new(),
         race_batch_seq: 0,
+        oast: None,
+        oast_host: String::new(),
+        oast_observations: Vec::new(),
     };
+    if let Some(config) = &run.oast {
+        let session = oast::Session::open(config).await;
+        eprintln!(
+            "[oast] {}",
+            if session.pollable {
+                "POLLABLE — cxg reads the callbacks and confirms them itself"
+            } else {
+                "INJECT-ONLY — cxg cannot read the callbacks; confirm them yourself"
+            }
+        );
+        if !session.reason.is_empty() {
+            eprintln!("       {}", session.reason);
+        }
+        // An explicit --oast value is planted as the operator wrote it; otherwise the host
+        // comes from the session.
+        engine.oast_host = match config {
+            oast::OastConfig::External(h) => h.trim().trim_end_matches('/').to_string(),
+            _ => session.host.trim().trim_end_matches('/').to_string(),
+        };
+        engine.oast = Some(session);
+    }
     engine.check_liveness().await;
     let mut seen_ids = HashSet::new();
 
@@ -2597,20 +2731,6 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
 /// which of the identifiers it claims each identity's received bodies held. Decided on the
 /// class triage judges the finding by, so the set that stamps and the set that reads cannot
 /// drift apart. Any template copy of the key is discarded either way.
-// @comment -- "The native runtime runs no OAST oracle, so an evidence.oast record claiming cxg's own poll as its source can only be a kit's forgery; it is discarded before triage reads it, as JsEngine._attach_oast_evidence does."
-fn discard_forged_oast(f: &mut Map<String, Value>) {
-    if let Some(Value::Object(ev)) = f.get_mut("evidence") {
-        let forged = ev
-            .get("oast")
-            .and_then(|o| o.get("source"))
-            .and_then(Value::as_str)
-            == Some("cxg-oast-poll");
-        if forged {
-            ev.remove("oast");
-        }
-    }
-}
-
 // @comment -- "Stamps _cxg_sqli_timing / _cxg_sqli_extract / _cxg_sqli_boolean only from the engine's own oracle records bound to this finding's endpoint; any kit copy was already discarded, so the SQL-injection proof can read nothing a kit wrote."
 /// `JsEngine._attach_sqli_evidence`: split the bound records by their oracle tag.
 fn attach_sqli_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
@@ -2919,6 +3039,13 @@ async fn dispatch(
         "highest_privilege": highest,
         "bindings": bindings.iter().map(|(r, i)| (r.clone(), json!(i))).collect::<Map<String, Value>>(),
         "unsupported": kit::unported_namespaces(),
+        "oast": {
+            "host": engine.oast_host,
+            "session": engine.oast.is_some(),
+            "pollable": engine.oast.as_ref().is_some_and(|s| s.pollable),
+            "url_mode": engine.oast.as_ref().map_or("subdomain", |s| s.url_mode.as_str()),
+            "redirect": engine.oast.as_ref().is_some_and(oast::Session::redirect_available),
+        },
     });
     let init_path = engine
         .run
@@ -2933,6 +3060,7 @@ async fn dispatch(
     let class_mark = engine.class_oracle_observations.len();
     let race_mark = engine.race_observations.len();
     let race_readback_mark = engine.race_readbacks.len();
+    let oast_mark = engine.oast_observations.len();
     engine.audit.request(
         "engine",
         &id,
@@ -2972,6 +3100,7 @@ async fn dispatch(
             let race_seen: Vec<Value> = engine.race_observations[race_mark..].to_vec();
             let race_readback_seen: Vec<Value> =
                 engine.race_readbacks[race_readback_mark..].to_vec();
+            let oast_seen: Vec<Value> = engine.oast_observations[oast_mark..].to_vec();
             let mut oracle_seen = sqli_seen.clone();
             oracle_seen.extend(class_seen.iter().cloned());
             let siblings: Vec<Map<String, Value>> = findings
@@ -3001,7 +3130,7 @@ async fn dispatch(
                     unreachable!()
                 };
                 f = stripped;
-                discard_forged_oast(&mut f);
+                oast::attach_evidence(&mut f, &oast_seen);
                 let sqli_bound = oracle_bind::observations_for_finding(
                     &engine.run.target,
                     &f,
@@ -3405,6 +3534,17 @@ async fn execute(
                     &msg["args"],
                 )
                 .await
+            {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
+        } else if msg["op"] == "oast_poll" {
+            let result = engine
+                .oast_poll(id, runner, &msg["label"], &msg["timeout_ms"])
+                .await;
+            json!({"rpc": rpc, "result": result})
+        } else if msg["op"] == "oast_redirect" {
+            match engine.oast_redirect(id, runner, &msg["label"], &msg["location"], &msg["status"])
             {
                 Ok(result) => json!({"rpc": rpc, "result": result}),
                 Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),

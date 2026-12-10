@@ -134,6 +134,17 @@ pub async fn execute(
                             .filter(|t| *t > 0.0)
                             .unwrap_or(900.0),
                     ),
+                    oast: args.probe_run.as_ref().and_then(|r| {
+                        kit_runtime::oast::OastConfig::from_flags(
+                            r.oast.as_deref(),
+                            r.oast_interactsh.as_deref(),
+                            r.oast_listener.as_deref(),
+                            r.oast_listener_dns,
+                            r.oast_redirect_location.as_deref(),
+                            r.oast_redirect_status.as_deref(),
+                            r.oast_dns_rebind_ip.as_deref(),
+                        )
+                    }),
                 };
                 kit_runtime::run(&native)
                     .await

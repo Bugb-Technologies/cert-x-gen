@@ -526,6 +526,58 @@ for (ei, ev), vc, confirmed in itertools.product(enumerate(race_evidences),
                          str(v.proof_status), finding.get("vuln_class"),
                          finding.get("oracle_routed_from")])
 
+# The OAST stamp: JsEngine._attach_oast_evidence over the engine's poll and redirect records,
+# then the stamped finding through classify.
+def ipoll(label, interactions=(), pollable=True, error="", timeout_s=8.0):
+    return {"label": label, "timeout_s": timeout_s, "template_id": "t", "identity": "alice",
+            "pollable": pollable, "interactions": [dict(i) for i in interactions], "error": error,
+            **({"duration_ms": 12.5} if pollable else {})}
+HIT = {"protocol": "http", "label": "ssrf-1", "remote_addr": "10.0.0.9",
+       "timestamp": "2026-12-10T00:00:00Z", "raw": "GET /ssrf-1 HTTP/1.1\r\n"}
+DNS = dict(HIT, protocol="dns", label="xxe-2", raw="DNS query 'xxe-2.h'")
+REDIR = {"label": "r-1", "redirect_url": "http://10.0.0.5:9/r-1/_redirect/abc",
+         "location": "http://169.254.169.254/", "status": 307, "kind": "redirect",
+         "pollable": True, "template_id": "t", "identity": "alice", "interactions": []}
+oast_observation_sets = [
+    [], [ipoll("ssrf-1", [HIT])], [ipoll("ssrf-1")], [ipoll("ssrf-1", pollable=False)],
+    [ipoll("ssrf-1", error="TimeoutError: x")],
+    [ipoll("ssrf-1", [HIT]), ipoll("xxe-2", [DNS])],
+    [ipoll("ssrf-1"), ipoll("xxe-2", [DNS], timeout_s=2.25)],
+    [REDIR], [REDIR, ipoll("r-1", [dict(HIT, label="r-1")])], [REDIR, ipoll("other")],
+    [ipoll("a", timeout_s=0.05), ipoll("b", timeout_s=30.0)],
+    [ipoll("ssrf-1", [HIT, HIT]), ipoll("ssrf-1", error="E: 1"), ipoll("ssrf-1", error="E: 1")],
+    [ipoll("ssrf-1", [HIT], pollable=False)],
+]
+FORGED = {"source": "cxg-oast-poll", "interaction_count": 3}
+oast_findings = [
+    {"vuln_class": "ssrf", "confirmed": True, "evidence": {"outcome": "confirmed"},
+     "payload": "http://10.0.0.5:9/ssrf-1"},
+    {"vuln_class": "ssrf", "confirmed": True, "evidence": {"outcome": "confirmed", "oast": FORGED}},
+    {"vuln_class": "xxe", "confirmed": True, "evidence": {"outcome": "confirmed"},
+     "description": "planted XXE-2 in the doc"},
+    {"vuln_class": "ssrf", "confirmed": False, "evidence": None},
+    {"vuln_class": "ssrf", "confirmed": False, "evidence": "callback seen"},
+    {"vuln_class": "ssrf", "confirmed": False, "evidence": []},
+    {"vuln_class": "ssrf", "confirmed": True, "evidence": {"outcome": "confirmed",
+     "oast": "my note"}},
+    {"vuln_class": "ssrf", "confirmed": True, "evidence": {"outcome": "confirmed",
+     "oast": {"label": "ssrf-1", "mine": 1}}},
+    {"vuln_class": "rce", "confirmed": True, "evidence": {"outcome": "confirmed",
+     "oast_interactions": ["template copy"]}, "payload": "curl r-1"},
+    {"vuln_class": "open_redirect", "confirmed": False, "evidence": {"oast": None}},
+]
+oast_cases = []
+for fi, obs_i in itertools.product(range(len(oast_findings)), range(len(oast_observation_sets))):
+    f = dict(copy.deepcopy(oast_findings[fi]), id="f", endpoint="GET /x")
+    f.setdefault("description", "d")
+    before = copy.deepcopy(f)
+    js_engine.JsEngine._attach_oast_evidence(None, f, copy.deepcopy(oast_observation_sets[obs_i]))
+    attached = copy.deepcopy(f)
+    v = mutator.classify(f)
+    oast_cases.append({"finding": before, "observations": obs_i, "attached": attached,
+                       "verdict": [v.kind, reason_index(v.reason), v.reason_kind,
+                                   str(v.proof_status)]})
+
 rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "finding": {"id": "f", "endpoint": "GET /x", "description": "d"},
@@ -542,6 +594,7 @@ out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "class_oracle": {"evidences": class_evidences, "vectors": class_vectors,
                         "evaluators": evaluators},
        "race": {"evidences": race_evidences, "vectors": race_vectors},
+       "oast": {"observations": oast_observation_sets, "cases": oast_cases},
        "context": {"evidences": ctx_evidences, "missing_authn": authn_records,
                    "excluded_records": excluded_records, "binding_failures": failures,
                    "vectors": ctx_vectors},

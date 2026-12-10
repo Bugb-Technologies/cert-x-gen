@@ -559,3 +559,59 @@ fn class_oracle_binding_matches_python() {
     );
     assert!(failures.iter().filter(|r| !r[3].is_null()).count() > 10);
 }
+
+#[test]
+fn oast_stamp_and_its_verdict_match_python() {
+    let fx = fixture();
+    let c = &fx["oast"];
+    let cases = c["cases"].as_array().unwrap();
+    assert!(cases.len() > 100, "the fixture shrank: {}", cases.len());
+    let mut mismatches = Vec::new();
+    let mut proven = 0;
+    for case in cases {
+        let mut f = case["finding"].as_object().unwrap().clone();
+        let observations = c["observations"][case["observations"].as_u64().unwrap() as usize]
+            .as_array()
+            .unwrap()
+            .clone();
+        cert_x_gen::kit_runtime::oast::attach_evidence(&mut f, &observations);
+        if Value::Object(f.clone()) != case["attached"] {
+            mismatches.push(format!(
+                "stamp {}: rust {} python {}",
+                case["observations"],
+                Value::Object(f.clone()),
+                case["attached"]
+            ));
+            continue;
+        }
+        let got = classify(&f, &Context::default());
+        let want = &case["verdict"];
+        let have = json!([
+            got.kind,
+            fx["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|r| r.as_str() == Some(got.reason.as_str())),
+            got.reason_kind,
+            got.proof_status.as_str()
+        ]);
+        if have != *want {
+            mismatches.push(format!(
+                "verdict {}: rust {have} python {want}",
+                Value::Object(f.clone())
+            ));
+        }
+        if want[3] == "proven" {
+            proven += 1;
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} differ:\n{}",
+        mismatches.len(),
+        cases.len(),
+        mismatches[..mismatches.len().min(8)].join("\n")
+    );
+    assert!(proven > 5, "only {proven} OAST proofs");
+}

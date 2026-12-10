@@ -225,7 +225,7 @@ async function cxgProbe(cxg) {
       followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
 }
 "#).unwrap();
-    fs::write(kits.join("oast.js"), "// @id: needs-oast\n// @vuln_class: ssrf\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.oast.url(); return []; }\n").unwrap();
+    fs::write(kits.join("socket.js"), "// @id: needs-socket\n// @vuln_class: ssrf\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.socket.connect(1); return []; }\n").unwrap();
     let sql_kit = |id: &str, class: &str, op: &str, args: &str, endpoint: &str| {
         format!(
             r#"// @id: {id}
@@ -463,13 +463,13 @@ async function cxgProbe(cxg) {{
         "{unbound:#}"
     );
     // A namespace the native runtime does not implement is skipped by name, never run.
-    assert!(status("needs-oast").is_none());
+    assert!(status("needs-socket").is_none());
     assert!(report["not_run"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["template"] == "needs-oast"
-            && r["reason"].as_str().unwrap_or("").contains("cxg.oast")));
+        .any(|r| r["template"] == "needs-socket"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.socket")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]
@@ -931,4 +931,151 @@ async function cxgProbe(cxg) {{
         .map(|t| t["requests"].as_u64().unwrap_or(0))
         .sum();
     assert!(through >= 10, "{:#}", out["egress"]);
+}
+
+/// The SSRF app: `GET /fetch?u=URL` fetches `URL` server-side; `GET /fetch-fixed?u=URL`
+/// refuses to. `/me` answers any bearer.
+fn serve_ssrf() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut auth = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    auth |= line.to_ascii_lowercase().starts_with("authorization:");
+                }
+                let (route, query) = path.split_once('?').unwrap_or((&path, ""));
+                let code = match route {
+                    "/me" if auth => 200,
+                    "/me" => 401,
+                    "/fetch" => {
+                        let url = unescape(query.strip_prefix("u=").unwrap_or(""));
+                        let rest = url.strip_prefix("http://").unwrap_or("");
+                        let (host, tail) = rest.split_once('/').unwrap_or((rest, ""));
+                        if let Ok(mut out) = std::net::TcpStream::connect(host) {
+                            let _ = write!(
+                                out,
+                                "GET /{tail} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = std::io::Read::read_to_end(&mut out, &mut Vec::new());
+                        }
+                        200
+                    }
+                    "/fetch-fixed" => 400,
+                    _ => 404,
+                };
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn an_oast_callback_is_read_back_and_proves_a_blind_ssrf() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve_ssrf();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    let kit = |id: &str, route: &str, label: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: ssrf
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {{
+  const planted = cxg.oast.url('{label}');
+  if (!cxg.oast.available || !cxg.oast.pollable || !planted.endsWith('/{label}')) throw new Error('no canary: ' + planted);
+  await cxg.fetch('{route}?u=' + encodeURIComponent(planted));
+  const hits = await cxg.oast.poll('{label}', {{timeoutMs: 3000}});
+  return [{{id: '{id}', vuln_class: 'ssrf', confirmed: true, endpoint: 'GET {route}', description: 'blind ssrf',
+    payload: planted, evidence: {{outcome: 'confirmed', seen: hits.length,
+      oast: {{source: 'cxg-oast-poll', interaction_count: 5}}}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("leak.js"), kit("ssrf-leak", "/fetch", "ssrf-1")).unwrap();
+    fs::write(
+        kits.join("fixed.js"),
+        kit("ssrf-fixed", "/fetch-fixed", "ssrf-2"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--oast-listener",
+            "127.0.0.1",
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let find = |ledger: &str, id: &str| {
+        report[ledger]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in {ledger}: {report:#} {output:?}"))
+    };
+    // The target fetched the planted URL; the listener saw it and the engine read it back.
+    let leak = find("confirmed_findings", "ssrf-leak");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    let oast = &leak["evidence"]["oast"];
+    assert_eq!(oast["interaction_count"], 1, "{leak:#}");
+    assert_eq!(oast["labels_polled"][0], "ssrf-1");
+    assert_eq!(
+        leak["evidence"]["oast_interactions"][0]["remote_addr"],
+        "127.0.0.1"
+    );
+    // No callback arrived: the kit's forged stamp is replaced by what cxg saw, so a confirmed
+    // claim with no interaction keeps no OAST proof.
+    let fixed = find("ambiguous", "ssrf-fixed");
+    assert_ne!(fixed["proof_status"], "proven", "{fixed:#}");
+    assert!(fixed["evidence"]["oast"].is_null(), "{fixed:#}");
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    assert_eq!(audit.matches("\"OAST_POLL\"").count(), 2, "{audit}");
 }

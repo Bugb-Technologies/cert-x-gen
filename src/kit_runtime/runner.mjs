@@ -3,6 +3,8 @@
 //   -> {"rpc": n, "op": "fetch", "idx": i|null, "method", "path", "body", "headers"}
 //   -> {"rpc": n, "op": "raw", ... the fetch fields, "max_redirects", "multipart"}
 //   -> {"rpc": n, "op": "race", "idx": i|null, "args": {requests, readback, invariant}}
+//   -> {"rpc": n, "op": "oast_poll", "label", "timeout_ms"}
+//   -> {"rpc": n, "op": "oast_redirect", "label", "location", "status"}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
 import { readFileSync } from 'node:fs';
@@ -110,6 +112,44 @@ async function sendRace(idx, requests, opts) {
   });
 }
 
+// cxg.oast: the run's canary. available says a URL can be built; pollable says cxg can read
+// what reached it. With pollable false, poll() answers [] and that means nobody looked.
+// The label sanitiser matches pentest/oast.py's normalize_label, so the label planted and the
+// label polled are one string.
+function oastLabel(label) {
+  return String(label || 'probe').toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'probe';
+}
+const OAST = init.oast || {};
+const cxgOast = {
+  host: OAST.host || null,
+  available: !!OAST.host,
+  pollable: !!OAST.pollable,
+  redirectAvailable: !!OAST.redirect,
+  redirect: async function (label, location, status) {
+    if (!OAST.redirect) return null;
+    return await call('oast_redirect', {
+      label: oastLabel(label),
+      location: location == null ? null : location,
+      status: status == null ? null : status,
+    });
+  },
+  url: function (label, scheme) {
+    if (!OAST.host) return null;
+    const s = scheme || 'http';
+    if (OAST.url_mode === 'path') return s + '://' + OAST.host + '/' + oastLabel(label);
+    return s + '://' + oastLabel(label) + '.' + OAST.host;
+  },
+  poll: async function (label, opts) {
+    if (!OAST.session) return [];
+    const o = opts || {};
+    let ms = Number(o.timeoutMs);
+    if (!isFinite(ms) || ms < 0) ms = 0;
+    const out = await call('oast_poll', { label: oastLabel(label), timeout_ms: ms });
+    return Array.isArray(out) ? out : [];
+  },
+};
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -143,6 +183,7 @@ const cxg = {
     'userEnum', 'ipHeader', 'bizLogic', 'excludedRecords'].map((op) => [op, sendOracle(op)])),
   race: (requests, opts) => sendRace(null, requests, opts),
   raceAs: (idx, requests, opts) => sendRace(idx, requests, opts),
+  oast: cxgOast,
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);
