@@ -60,8 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts cxg's own HTTP listener (and, with `--oast-listener-dns`, a DNS one) on the address
   the flag names; `--oast HOST` plants under an external canary cxg cannot read. Every poll
   is recorded, and the finding that names the polled label gets `evidence.oast` from what
-  cxg saw, never from the kit. `--oast-interactsh` is not in the native runtime yet: the
-  session says so and is not pollable.
+  cxg saw, never from the kit. `--oast-interactsh [SERVER]` registers a canary with an
+  interactsh server (the public ones in order when none is named, `INTERACTSH_TOKEN` sent
+  when set), decrypts its interactions with the key cxg holds, and deregisters at the end of
+  the run; a server that refuses falls through to the next, and none accepting leaves the
+  session inject-only with the reason.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
