@@ -1,6 +1,7 @@
 // cxg native kit runner. Node evaluates one kit's cxgProbe(cxg); every effect is an RPC to cxg.
 // Protocol: one JSON object per line. Requests go to stdout, replies come back on stdin.
 //   -> {"rpc": n, "op": "fetch", "idx": i|null, "method", "path", "body", "headers"}
+//   -> {"rpc": n, "op": "raw", ... the fetch fields, "max_redirects", "multipart"}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
 import { readFileSync } from 'node:fs';
@@ -62,6 +63,20 @@ async function send(primitive, idx, path, opts, argc) {
   });
 }
 
+async function sendRaw(primitive, idx, path, opts, argc) {
+  requireHttpArguments(primitive, path, opts, idx, argc);
+  opts = opts || {};
+  return await call('raw', {
+    idx,
+    method: (opts.method || 'GET').toUpperCase(),
+    path,
+    body: opts.body === undefined ? null : opts.body,
+    headers: opts.headers || {},
+    max_redirects: (opts.maxRedirects === undefined || opts.maxRedirects === null) ? -1 : opts.maxRedirects,
+    multipart: opts.multipart === undefined ? null : opts.multipart,
+  });
+}
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -84,6 +99,8 @@ const cxg = {
   url: (p) => p.startsWith('http') ? p : TARGET + (p.startsWith('/') ? p : '/' + p),
   fetch: function (path, opts) { return send('cxg.fetch', null, path, opts, arguments.length); },
   fetchAs: function (idx, path, opts) { return send('cxg.fetchAs', idx, path, opts, arguments.length); },
+  raw: function (path, opts) { return sendRaw('cxg.raw', null, path, opts, arguments.length); },
+  rawAs: function (idx, path, opts) { return sendRaw('cxg.rawAs', idx, path, opts, arguments.length); },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

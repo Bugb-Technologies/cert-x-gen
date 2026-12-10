@@ -46,12 +46,16 @@ fn serve() -> u16 {
                 code
             };
             let code = match path.as_str() {
+                "/go" => 302,
+                "/api/file/9" if !auth.is_empty() => 200,
                 "/api/stats" => 200,
                 "/api/private" if auth.is_empty() => 401,
                 "/api/private" => 200,
                 _ => code,
             };
-            let body = if code == 200 && (path == "/api/stats" || path == "/api/private") {
+            let body = if code == 200 && path == "/api/file/9" {
+                "%PDF-1.7 alice's invoice".to_string()
+            } else if code == 200 && (path == "/api/stats" || path == "/api/private") {
                 r#"{"data":{"items":[{"id":"s1","count":3}]}}"#.to_string()
             } else if code == 200 && path == "/api/order/7781" {
                 r#"{"order":{"id":"order-7781","owner":"alice"}}"#.to_string()
@@ -61,7 +65,7 @@ fn serve() -> u16 {
             let mut stream = stream;
             let _ = write!(
                 stream,
-                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nLocation: /me\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -145,6 +149,30 @@ async function cxgProbe(cxg) {{
         authn_kit("private-closed", "/api/private"),
     )
     .unwrap();
+    fs::write(kits.join("download.js"), r#"// @id: download-idor
+// @vuln_class: idor
+// @requires_capability: http_raw
+// @requires_identities: {"owner": "alice", "attacker": "bob"}
+async function cxgProbe(cxg) {
+  const mine = await cxg.rawAs(cxg.identities.owner.index, '/api/file/9');
+  const r = await cxg.rawAs(cxg.identities.attacker.index, '/api/file/9');
+  return [{id: 'download-idor', confirmed: true, endpoint: 'GET /api/file/9', description: 'bob downloads alice file',
+    evidence: {outcome: 'confirmed', status: r.status, cross_identity_overlap: ['sha256:' + mine.body_sha256]}}];
+}
+"#).unwrap();
+    fs::write(kits.join("redirect.js"), r#"// @id: raw-redirect
+// @vuln_class: open_redirect
+// @requires_capability: http_raw
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {
+  const held = await cxg.raw('/go', {maxRedirects: 0, headers: {'X-Probe': '1'}});
+  const followed = await cxg.raw('/go');
+  return [{id: 'raw-redirect', confirmed: false, endpoint: 'GET /go', description: 'redirect handling',
+    evidence: {outcome: 'unevaluated', held: held.status, location: held.headers.location,
+      followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
+}
+"#).unwrap();
+    fs::write(kits.join("sqli.js"), "// @id: needs-sqli\n// @vuln_class: sql_injection\n// @requires_capability: http_raw\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.sqli.timing({}); return []; }\n").unwrap();
     fs::write(kits.join("dom.js"), "// @id: needs-dom\n// @vuln_class: xss\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.page.goto('/'); return []; }\n").unwrap();
     fs::write(kits.join("direct.js"), "// @id: direct-fetch\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await fetch('http://example.com/'); return []; }\n").unwrap();
     fs::write(kits.join("node.js"), "// @id: node-net\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await import('node:http'); return []; }\n").unwrap();
@@ -254,6 +282,31 @@ async function cxgProbe(cxg) {{
         closed["evidence"]["_cxg_missing_authn"]["verdict"],
         "refuted"
     );
+    // cxg.rawAs: both identities received the same bytes, matched by the engine's own digest.
+    assert_eq!(
+        status("download-idor").as_deref(),
+        Some("confirmed"),
+        "{report:#}"
+    );
+    // cxg.raw: a held redirect is observed, a followed one lands on /me.
+    let redirect = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "raw-redirect")
+        .unwrap_or_else(|| panic!("raw-redirect is held: {report:#}"));
+    assert_eq!(redirect["evidence"]["held"], 302);
+    assert_eq!(redirect["evidence"]["location"], "/me");
+    assert_eq!(redirect["evidence"]["followed"], 200);
+    assert_eq!(redirect["evidence"]["b64"], "string");
+    // A namespace the native runtime does not implement is skipped by name, never run.
+    assert!(status("needs-sqli").is_none());
+    assert!(report["not_run"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["template"] == "needs-sqli"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.sqli")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]
