@@ -480,6 +480,42 @@ pub fn build_env_vars(target: &Target, context: &Context) -> Result<HashMap<Stri
         env_vars.insert("CERT_X_GEN_IDENTITIES".to_string(), json);
     }
 
+    // The scope route: every client that honours the usual proxy variables
+    // reaches only the hosts declared for this run. NO_PROXY is emptied so a
+    // loopback target goes through the route too (Go's net/http still skips
+    // loopback; see docs/TEMPLATE_CONTRACT.md). Java reads no proxy
+    // variables, so it gets the same as system properties.
+    if let Some(ref proxy) = context.egress_proxy {
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "CERT_X_GEN_PROXY",
+        ] {
+            env_vars.insert(key.to_string(), proxy.clone());
+        }
+        env_vars.insert("NO_PROXY".to_string(), String::new());
+        env_vars.insert("no_proxy".to_string(), String::new());
+        env_vars.insert("NODE_USE_ENV_PROXY".to_string(), "1".to_string());
+        if let Ok(url) = url::Url::parse(proxy) {
+            if let (Some(host), Some(port)) = (url.host_str(), url.port()) {
+                let props = format!(
+                    "-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} \
+                     -Dhttps.proxyHost={host} -Dhttps.proxyPort={port} \
+                     -Dhttp.nonProxyHosts="
+                );
+                let java = match std::env::var("JAVA_TOOL_OPTIONS") {
+                    Ok(existing) if !existing.trim().is_empty() => format!("{existing} {props}"),
+                    _ => props,
+                };
+                env_vars.insert("JAVA_TOOL_OPTIONS".to_string(), java);
+            }
+        }
+    }
+
     if !context.probe_env.is_empty() {
         // A repeated key takes its last value, matching shell assignment.
         let map: std::collections::BTreeMap<&str, &str> = context

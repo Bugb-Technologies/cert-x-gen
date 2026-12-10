@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   template declares in `@requires_identities`. A role whose profile was not supplied, or
   does not load, is `skipped` with `identity-unavailable(...)`. Before this, `--auth` was
   refused unless JS probes were selected.
+- Scope route: a scan with network targets runs a local proxy that every template gets as
+  `HTTP_PROXY`/`HTTPS_PROXY` (Java through `JAVA_TOOL_OPTIONS`, YAML inside cxg). It lets
+  traffic reach only the run's targets and `--egress-allow` hosts, refuses the rest (a
+  redirect elsewhere included) with `403` and `X-Cxg-Scope: refused`, pins each declared
+  name to the addresses it had when the scan started, and writes what went through and
+  what was refused to the report's `egress` block. A YAML check whose request the route
+  refused is `errored`, never `refuted`.
 
 ### Fixed (bravos-scan branch)
 
