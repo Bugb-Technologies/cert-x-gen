@@ -1,9 +1,13 @@
 name: Release
 
+# On bravos-scan this workflow never runs. A tag runs the workflow file AT ITS
+# OWN COMMIT, so a `v*` tag on a bravos-scan commit would otherwise publish the
+# public cxg (binaries, crates.io, Homebrew, ghcr) from Bravos-only code, whose
+# binary is not even named cxg. The public cxg is released from main by main's
+# copy of this file, which this change does not touch. bravos-cxg is released
+# by bravos-cxg-release.yml from a bravos-cxg-v<version> tag.
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,6 +19,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.target }}
+    if: ${{ false }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
