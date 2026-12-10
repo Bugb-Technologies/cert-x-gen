@@ -356,6 +356,23 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   replacing the secret, re-run the failed `Update Homebrew Tap` job, not the release.
   `.github/scripts/check-tap-token.sh` states the permissions the token needs.
 
+## Releasing bravos-cxg (the bravos-scan branch)
+
+- **bravos-cxg is released only from bravos-scan, by `bravos-cxg-release.yml`, on a
+  `bravos-cxg-v<version>` tag.** The tag must equal `Cargo.toml`'s version and its commit
+  must be on bravos-scan, or the `Check tag` job refuses. It publishes the five
+  `bravos-cxg-<os>-<arch>` binaries, `SHA256SUMS` and keyless Sigstore build provenance, and
+  never marks the release latest, so the public cxg's `install.sh` keeps finding the public
+  cxg. No crates.io, Homebrew or image. A pull request that edits the workflow builds every
+  leg and publishes nothing.
+- **On bravos-scan `release.yml` cannot run** (manual trigger only, and its build job is
+  `if: false`): a tag runs the workflow file at its own commit, so a `v*` tag on a
+  bravos-scan commit would otherwise publish the public cxg from Bravos-only code. Main's
+  copy is unchanged.
+- The Bravos CLI (joseph) reads these releases through its `pin-bump` and installs them by
+  the SHA-256 it pins; the asset names are a contract with `ASSETS` in joseph's
+  `scripts/pin-bump.mjs`.
+
 ## Templates
 
 - Detection templates live in a separate repository; `templates/` holds only the

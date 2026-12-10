@@ -1,0 +1,190 @@
+# @comment -- "Builds the five bravos-cxg release binaries the Bravos CLI installs (joseph's hooks/lib/proof-tool-pins.json names them; its pin-bump reads their SHA256SUMS). Publishes ONLY on a pushed bravos-cxg-v<version> tag whose commit is on bravos-scan and whose version is Cargo.toml's. A pull request or a manual run builds and checks the binaries and publishes nothing. No crates.io, Homebrew or container image: bravos-cxg reaches users through Bravos alone."
+name: bravos-cxg release
+
+on:
+  push:
+    tags:
+      - 'bravos-cxg-v*'
+  # A pull request that changes this workflow builds every leg once, so the
+  # release path is proven before a tag ever uses it. Nothing is published.
+  pull_request:
+    branches: [bravos-scan]
+    paths:
+      - '.github/workflows/bravos-cxg-release.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARY_NAME: bravos-cxg
+
+permissions:
+  contents: read
+
+jobs:
+  # A tag names a version and must be on the Bravos branch: a bravos-cxg built
+  # from main, or one whose --version disagrees with its tag, never ships.
+  check:
+    name: Check tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version from Cargo.toml (and the tag, when there is one)
+        id: v
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "Cargo.toml version: $version"
+          if [[ "$REF" == refs/tags/bravos-cxg-v* ]]; then
+            tag="${REF#refs/tags/bravos-cxg-v}"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::Tag bravos-cxg-v$tag does not match Cargo.toml's version $version."
+              exit 1
+            fi
+            git fetch -q origin bravos-scan
+            if ! git merge-base --is-ancestor "$SHA" origin/bravos-scan; then
+              echo "::error::bravos-cxg-v$tag points at $SHA, which is not on bravos-scan. bravos-cxg is released from bravos-scan only."
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: bravos-cxg-linux-amd64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact: bravos-cxg-linux-arm64
+            use_cross: true
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: bravos-cxg-darwin-amd64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: bravos-cxg-darwin-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: bravos-cxg-windows-amd64
+            ext: .exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross
+        if: matrix.use_cross
+        run: cargo install cross --git https://github.com/cross-rs/cross
+
+      - name: Build (cross)
+        if: matrix.use_cross
+        run: cross build --locked --release --target ${{ matrix.target }} --bin ${{ env.BINARY_NAME }}
+
+      - name: Build (cargo)
+        if: ${{ !matrix.use_cross }}
+        run: cargo build --locked --release --target ${{ matrix.target }} --bin ${{ env.BINARY_NAME }}
+
+      - name: Stage the binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${BINARY_NAME}${{ matrix.ext }}" "dist/${{ matrix.artifact }}${{ matrix.ext }}"
+          chmod +x "dist/${{ matrix.artifact }}${{ matrix.ext }}"
+
+      # The Bravos CLI runs `bravos-cxg --version` after installing and expects
+      # this line; a binary that says anything else would be refused there.
+      - name: The binary reports its name and version
+        if: ${{ !matrix.use_cross }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          out=$("dist/${{ matrix.artifact }}${{ matrix.ext }}" --version)
+          echo "$out"
+          case "$out" in
+            "bravos-cxg $VERSION"*) ;;
+            *) echo "::error::expected 'bravos-cxg $VERSION …', got '$out'"; exit 1 ;;
+          esac
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Checksums are made for every run, so a pull request shows exactly the file
+  # the Bravos pin-bump would read.
+  sums:
+    name: Checksums
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find artifacts -type f -exec mv {} release/ \;
+          cd release
+          test "$(ls | wc -l)" -eq 5
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bravos-cxg-release
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [check, sums]
+    if: startsWith(github.ref, 'refs/tags/bravos-cxg-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bravos-cxg-release
+          path: release
+      # Signed build provenance for each binary (Sigstore, keyless: no secret to
+      # hold). Check one with `gh attestation verify <file> -R Bugb-Technologies/cert-x-gen`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'release/bravos-cxg-*'
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: bravos-cxg ${{ needs.check.outputs.version }}
+          files: release/*
+          generate_release_notes: false
+          body: |
+            bravos-cxg ${{ needs.check.outputs.version }}, the Bravos edition of cxg, built from bravos-scan at ${{ github.sha }}.
+            Install it through Bravos (`bravos setup`); Bravos checks each binary against the SHA-256 it pins.
+          make_latest: false
+          draft: false
+          prerelease: false
