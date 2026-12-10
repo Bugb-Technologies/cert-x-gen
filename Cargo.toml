@@ -97,6 +97,7 @@ base64 = "0.21"
 
 # URL parsing
 url = "2.5"
+percent-encoding = "2"
 
 # Hex encoding/decoding
 hex = "0.4"

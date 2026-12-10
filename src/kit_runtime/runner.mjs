@@ -1,0 +1,123 @@
+// cxg native kit runner. Node evaluates one kit's cxgProbe(cxg); every effect is an RPC to cxg.
+// Protocol: one JSON object per line. Requests go to stdout, replies come back on stdin.
+//   -> {"rpc": n, "op": "fetch", "idx": i|null, "method", "path", "body", "headers"}
+//   <- {"rpc": n, "result": {...}}
+//   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import vm from 'node:vm';
+
+const init = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const out = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const pending = new Map();
+let next = 1;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  let msg; try { msg = JSON.parse(line); } catch { return; }
+  const waiter = pending.get(msg.rpc);
+  if (!waiter) return;
+  pending.delete(msg.rpc);
+  if (msg.error) waiter.reject(Object.assign(new Error(msg.error), { name: msg.name || 'Error' }));
+  else waiter.resolve(msg.result);
+});
+const call = (op, args) => new Promise((resolve, reject) => {
+  const rpc = next++;
+  pending.set(rpc, { resolve, reject });
+  out({ rpc, op, ...args });
+});
+
+function requireHttpArguments(primitive, path, opts, idx, argc) {
+  const asCall = primitive.endsWith('As');
+  const signature = primitive + (asCall ? '(idx, path, opts)' : '(path, opts)');
+  const fail = (reason) => {
+    const error = new TypeError(signature + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (typeof path !== 'string') fail('path must be a string; pass {method, body, headers} as options');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  opts = opts || {};
+  if (opts.method !== undefined && (typeof opts.method !== 'string' ||
+      !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(opts.method))) {
+    fail('method must be an HTTP method string');
+  }
+  if (opts.headers !== undefined && opts.headers !== null &&
+      (typeof opts.headers !== 'object' || Array.isArray(opts.headers))) {
+    fail('headers must be an object');
+  }
+}
+
+async function send(primitive, idx, path, opts, argc) {
+  requireHttpArguments(primitive, path, opts, idx, argc);
+  opts = opts || {};
+  return await call('fetch', {
+    idx,
+    method: (opts.method || 'GET').toUpperCase(),
+    path,
+    body: opts.body === undefined ? null : opts.body,
+    headers: opts.headers || {},
+  });
+}
+
+const TARGET = init.target.replace(/\/+$/, '');
+const unsupported = (name) => new Proxy(function () {}, {
+  get(_t, prop) {
+    if (prop === Symbol.toPrimitive || prop === 'then') return undefined;
+    throw Object.assign(new Error(`cxg.${name} is not available in the native runtime`),
+      { name: 'CxgUnsupported' });
+  },
+  apply() {
+    throw Object.assign(new Error(`cxg.${name} is not available in the native runtime`),
+      { name: 'CxgUnsupported' });
+  },
+});
+
+const cxg = {
+  profile: init.profile,
+  profiles: init.profiles,
+  lowestPrivilege: init.lowest_privilege,
+  highestPrivilege: init.highest_privilege,
+  identities: Object.fromEntries(Object.entries(init.bindings).map(([role, i]) => [role, init.profiles[i]])),
+  url: (p) => p.startsWith('http') ? p : TARGET + (p.startsWith('/') ? p : '/' + p),
+  fetch: function (path, opts) { return send('cxg.fetch', null, path, opts, arguments.length); },
+  fetchAs: function (idx, path, opts) { return send('cxg.fetchAs', idx, path, opts, arguments.length); },
+  log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
+};
+for (const ns of init.unsupported) cxg[ns] = unsupported(ns);
+
+const directFetch = () => {
+  throw Object.assign(new Error('call cxg.fetch, not fetch: every request goes through cxg'),
+    { name: 'CxgUnsupported' });
+};
+
+// The kit runs in its own context: no require, no import, no process, and no fetch,
+// XMLHttpRequest or WebSocket. This catches a kit that reaches for the network by mistake.
+// It is not a boundary against a hostile kit (cxg's objects come from this realm), which is
+// why kits are reviewed before they run.
+const sandbox = vm.createContext({
+  cxg,
+  fetch: directFetch,
+  console: { log: cxg.log, info: cxg.log, warn: cxg.log, error: cxg.log, debug: cxg.log },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, structuredClone,
+  crypto: { randomUUID: () => crypto.randomUUID(), getRandomValues: (a) => crypto.getRandomValues(a) },
+});
+try {
+  const wrapped = '(async () => {\n' + init.source +
+    "\nif (typeof cxgProbe !== 'function') throw new Error('template did not define async function cxgProbe(cxg)');" +
+    '\nreturn await cxgProbe(cxg);\n})()';
+  const result = await vm.runInContext(wrapped, sandbox, { filename: 'kit.js' });
+  out({ done: true, findings: Array.isArray(result) ? result : (result ? [result] : []) });
+} catch (e) {
+  out({
+    done: true,
+    error: String((e && e.stack) || e),
+    argument_error: !!(e && e.name === 'CxgPrimitiveArgumentError'),
+    unsupported: !!(e && e.name === 'CxgUnsupported'),
+  });
+}
+// Exit only once the result is flushed: a pipe is asynchronous on some platforms.
+process.stdout.write('', () => process.exit(0));

@@ -378,6 +378,7 @@ dependencies = [
  "num_cpus",
  "object",
  "parking_lot",
+ "percent-encoding",
  "proptest",
  "regex",
  "reqwest",

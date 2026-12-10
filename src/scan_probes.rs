@@ -2,6 +2,7 @@
 use crate::cli::{self, Cli, Commands, PentestAction, PentestCommand};
 use cert_x_gen::{
     error::{Error, Result},
+    kit_runtime,
     template::{PathResolver, Template},
     types::{ExecutionRecord, ExecutionStatus, Finding, ScanResults, Severity},
 };
@@ -12,6 +13,7 @@ pub async fn execute(
     args: &cli::ScanArgs,
     templates: Vec<Box<dyn Template>>,
     results: &mut ScanResults,
+    scope_route: Option<String>,
 ) -> Result<i32> {
     let mut reports = Vec::new();
     let mut refused = Vec::new();
@@ -105,46 +107,82 @@ pub async fn execute(
                 continue;
             }
             let report_path = session.join("report.json");
-            let mut run = if let Some(run) = &args.probe_run {
-                run.as_ref().clone()
-            } else {
-                let parsed = Cli::try_parse_from([
-                    "cxg",
-                    "pentest",
-                    "run",
-                    "--codebase",
-                    ".",
-                    "--target",
-                    &target,
-                ])
-                .map_err(|e| Error::config(e.to_string()))?;
-                let Some(Commands::Pentest(PentestCommand {
-                    action: PentestAction::Run(run),
-                })) = parsed.command
-                else {
-                    unreachable!()
+            let outcome = if kit_runtime::enabled() {
+                // D15: the kit runs in Node and cxg makes every request, through the
+                // scope route when one is running. Same report.json and audit.jsonl.
+                let native = kit_runtime::NativeRun {
+                    target: target.clone(),
+                    kits: mappings
+                        .iter()
+                        .filter_map(|m| m["staged"].as_str().map(std::path::PathBuf::from))
+                        .collect(),
+                    auth: args
+                        .probe_inputs
+                        .auth
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    auth_dir: args.probe_inputs.auth_dir.clone(),
+                    session: session.clone(),
+                    proxy: scope_route.clone().or_else(|| args.proxy.clone()),
+                    template_timeout: std::time::Duration::from_secs_f64(
+                        args.probe_run
+                            .as_ref()
+                            .and_then(|r| r.template_timeout)
+                            .filter(|t| *t > 0.0)
+                            .unwrap_or(900.0),
+                    ),
                 };
-                run
+                kit_runtime::run(&native)
+                    .await
+                    .map(|code| crate::PentestProcess {
+                        code,
+                        error: String::new(),
+                    })
+            } else {
+                let mut run = if let Some(run) = &args.probe_run {
+                    run.as_ref().clone()
+                } else {
+                    let parsed = Cli::try_parse_from([
+                        "cxg",
+                        "pentest",
+                        "run",
+                        "--codebase",
+                        ".",
+                        "--target",
+                        &target,
+                    ])
+                    .map_err(|e| Error::config(e.to_string()))?;
+                    let Some(Commands::Pentest(PentestCommand {
+                        action: PentestAction::Run(run),
+                    })) = parsed.command
+                    else {
+                        unreachable!()
+                    };
+                    run
+                };
+                run.target = Some(target.clone());
+                run.probe_inputs = args.probe_inputs.clone();
+                run.probe_inputs.session_dir = Some(session.clone());
+                run.template_dir = Some(inputs.clone());
+                run.probe_inputs.no_author = true;
+                run.mutation_retries = 0;
+                run.ai = false;
+                run.deterministic_templates = false;
+                run.output = Some(report_path.clone());
+                // Shared options retain scanner proxy semantics. All other controls
+                // come from the engine's own parser, including its defaults.
+                run.proxy = args.proxy.clone();
+                crate::run_pentest_process(
+                    PentestCommand {
+                        action: PentestAction::Run(run),
+                    },
+                    true,
+                )
+                .await
             };
-            run.target = Some(target.clone());
-            run.probe_inputs = args.probe_inputs.clone();
-            run.probe_inputs.session_dir = Some(session.clone());
-            run.template_dir = Some(inputs.clone());
-            run.probe_inputs.no_author = true;
-            run.mutation_retries = 0;
-            run.ai = false;
-            run.deterministic_templates = false;
-            run.output = Some(report_path.clone());
-            // Shared options retain scanner proxy semantics. All other controls
-            // come from the engine's own parser, including its defaults.
-            run.proxy = args.proxy.clone();
-            let outcome = crate::run_pentest_process(
-                PentestCommand {
-                    action: PentestAction::Run(run),
-                },
-                true,
-            )
-            .await;
             let (code, error) = match outcome {
                 Ok(result) => (result.code, result.error),
                 Err(error) => (4, error.to_string()),

@@ -1313,7 +1313,13 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         for finding in &mut results.findings {
             finding.verdict_source = Some("template-reported".into());
         }
-        let code = scan_probes::execute(&args, probe_templates, &mut results).await?;
+        let code = scan_probes::execute(
+            &args,
+            probe_templates,
+            &mut results,
+            scope_route.as_ref().map(|route| route.url()),
+        )
+        .await?;
         results.complete();
         code
     } else {
