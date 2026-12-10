@@ -105,12 +105,13 @@ if scenario in {'partial', 'partial_duplicate'}:
 if scenario == 'duplicate_id':
     scanner = pack / 'scanner.py'
     scanner.write_text(scanner.read_text().replace('@id: ordinary-scanner', '@id: browser-proof'))
-# Poison model CLIs and the scanner's Node launcher. Browser-driver Node uses its
-# own absolute executable; a probe must never reach the scanner's Node path.
+# Poison the model CLIs: a scan must never call one. Node is not poisoned: since the
+# native kit runtime (#187) a scan asks `node --version` to choose between the native
+# runtime and the Python engine, which is allowed and is not a model call.
 tripwire = root / 'forbidden.log'
 bin_dir = root / 'bin'
 bin_dir.mkdir()
-for tool in ['claude', 'codex', 'gemini', 'crush', 'node']:
+for tool in ['claude', 'codex', 'gemini', 'crush']:
     path = bin_dir / tool
     path.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> ' + shlex.quote(str(tripwire)) + '\nexit 88\n')
     path.chmod(0o755)
@@ -196,16 +197,15 @@ try:
         assert '/scanner' in requests
         assert any(f['verdict_source'] == 'template-reported' for f in report['findings'])
     if scenario == 'missing':
-        for index, prefix in enumerate([['scan', '--pentest'], ['pentest', 'run']]):
-            native_path = root / f'legacy-{index}.json'
+        # The engine's own front doors were removed: scan --pentest is not an argument any
+        # more, and pentest run is not a command. Neither may reach the target.
+        before = len(requests)
+        for prefix in [['scan', '--pentest'], ['pentest', 'run']]:
             replay = subprocess.run([executable, *prefix, '--codebase', str(root),
                 '--target', f'http://127.0.0.1:{server.server_port}', '--template-dir', str(pack),
-                '--no-author', '--session-dir', str(root / f'legacy-session-{index}'),
-                '--output', str(native_path)], cwd=root, env=env, capture_output=True, text=True, timeout=80)
-            assert replay.returncode == 4, (prefix, replay.returncode, replay.stdout, replay.stderr)
-            native_report = json.loads(native_path.read_text())
-            assert native_report['auth_skipped'][0]['missing_roles']
-            assert not native_report['mitigation_verifications']
+                '--no-author'], cwd=root, env=env, capture_output=True, text=True, timeout=80)
+            assert replay.returncode != 0, (prefix, replay.returncode, replay.stdout, replay.stderr)
+        assert len(requests) == before, requests[before:]
         assert not tripwire.exists()
     print('PASS', scenario, 'requests', len(requests), 'model calls 0')
 finally:
