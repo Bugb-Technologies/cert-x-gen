@@ -16,6 +16,7 @@ pub mod missing_authn;
 pub mod oast;
 pub mod oracle_bind;
 pub mod policy;
+pub mod preflight;
 pub mod pyfmt;
 pub mod race;
 pub mod sqli_oracle;
@@ -87,6 +88,8 @@ pub struct NativeRun {
     pub template_timeout: Duration,
     /// The OAST canary the operator asked for (`--oast`, `--oast-listener`, ...).
     pub oast: Option<oast::OastConfig>,
+    /// `--destructive-ok`: a kit naming a destructive route is not refused for it.
+    pub destructive_ok: bool,
 }
 
 struct Member {
@@ -2563,6 +2566,75 @@ fn not_run(cause: &str, template: &str, reason: &str) -> Value {
 pub async fn run(run: &NativeRun) -> Result<i32> {
     std::fs::create_dir_all(&run.session)?;
     let started = Instant::now();
+    // `scan_replay.prepare`: --auth narrows to the profiles that load as web identities, and
+    // a supplied kit that fails the gate is refused, never run.
+    let store = AuthStore::new(run.auth_dir.clone());
+    let mut usable: Vec<String> = Vec::new();
+    for name in &run.auth {
+        if !usable.contains(name) && store.load(name).is_ok_and(|p| p.kind == "storage_state") {
+            usable.push(name.clone());
+        }
+    }
+    let narrowed = NativeRun {
+        auth: usable,
+        ..run.clone()
+    };
+    let run = &narrowed;
+    let mut refusals = Vec::new();
+    let mut admitted = Vec::new();
+    for path in &run.kits {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (template, reason) = match std::fs::read_to_string(path) {
+            Ok(source) => (
+                preflight::template_id(&source, path),
+                preflight::refusal(&source, run.destructive_ok, run.auth.len()),
+            ),
+            Err(e) => (stem, Some(e.to_string())),
+        };
+        match reason {
+            Some(reason) => {
+                println!("[REFUSED] {template}: {reason}");
+                refusals.push(json!({"template": template, "path": path, "reason": reason, "status": "refused"}));
+            }
+            None => admitted.push(path.clone()),
+        }
+    }
+    if admitted.is_empty() {
+        let report = json!({
+            "target": run.target,
+            "runtime": "native",
+            "status": "refused",
+            "complete": false,
+            "auth_profiles": run.auth.join(","),
+            "authoring": {"mode": "no_author", "model_calls": 0, "ranking": false, "generation": false, "mutation_retries": 0},
+            "templates_total": 0,
+            "templates_executed": 0,
+            "probe_executions": [],
+            "confirmed_findings": [],
+            "mitigation_verifications": [],
+            "inconclusive_refusal": [],
+            "ambiguous": [],
+            "auth_skipped": [],
+            "not_run": [],
+            "probe_refusals": refusals,
+            "rejected_templates": [],
+            "chain_skipped": [],
+            "identity_withdrawn": [],
+            "template_errors": [],
+            "hard_killed": false,
+            "hard_kill_reason": null,
+            "session_dir": run.session,
+            "audit_log": run.session.join("audit.jsonl"),
+        });
+        std::fs::write(
+            run.session.join("report.json"),
+            serde_json::to_string_pretty(&report)?,
+        )?;
+        return Ok(4);
+    }
     let audit = Audit(
         std::fs::OpenOptions::new()
             .create(true)
@@ -2574,7 +2646,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
 
     let mut kits = Vec::new();
     let mut ledgers = Ledgers::default();
-    for path in &run.kits {
+    for path in &admitted {
         match Kit::parse(path) {
             Ok(k) => kits.push(k),
             Err(e) => ledgers.template_errors.push(json!({"template": path.file_stem().map(|s| s.to_string_lossy().into_owned()), "path": path, "reason": e.to_string()})),
@@ -2694,7 +2766,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         "ambiguous": ledgers.ambiguous,
         "auth_skipped": ledgers.auth_skipped,
         "not_run": not_run_rows,
-        "probe_refusals": [],
+        "probe_refusals": refusals,
         "rejected_templates": [],
         "chain_skipped": [],
         "identity_withdrawn": [],
