@@ -2,6 +2,7 @@
 // Protocol: one JSON object per line. Requests go to stdout, replies come back on stdin.
 //   -> {"rpc": n, "op": "fetch", "idx": i|null, "method", "path", "body", "headers"}
 //   -> {"rpc": n, "op": "raw", ... the fetch fields, "max_redirects", "multipart"}
+//   -> {"rpc": n, "op": "race", "idx": i|null, "args": {requests, readback, invariant}}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
 import { readFileSync } from 'node:fs';
@@ -99,6 +100,16 @@ const sendOracle = (op) => async function (args) {
   return await call('oracle', { oracle_op: op, args: args || {} });
 };
 
+// cxg.race: the engine fires the batch over its own sockets and performs the readback; a kit
+// supplies the request shapes, the readback request and the invariant bound.
+async function sendRace(idx, requests, opts) {
+  opts = opts || {};
+  return await call('race', {
+    idx,
+    args: { requests: requests || [], readback: opts.readback || null, invariant: opts.invariant || null },
+  });
+}
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -130,6 +141,8 @@ const cxg = {
   },
   oracle: Object.fromEntries(['marker', 'content', 'redirect', 'cors', 'massAssign',
     'userEnum', 'ipHeader', 'bizLogic', 'excludedRecords'].map((op) => [op, sendOracle(op)])),
+  race: (requests, opts) => sendRace(null, requests, opts),
+  raceAs: (idx, requests, opts) => sendRace(idx, requests, opts),
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

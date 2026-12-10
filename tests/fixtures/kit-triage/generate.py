@@ -467,6 +467,65 @@ for fi, f in enumerate(origin_findings):
             origin_failures.append([fi, vc, subset,
                                     eng_o._oracle_binding_failure(f, vc, seen, [f])])
 
+# The race / TOCTOU proof: engine-observed batches and the engine's readback.
+def robs(method, path, statuses, batch=1):
+    return [{"method": method, "path": path, "status": st, "batch": batch} for st in statuses]
+RB = {"status": 200, "field": "balance", "value": -5, "batch": 1, "method": "GET", "path": "/b"}
+race_evidences = [
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 200, 200, 409]),
+     "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 409, 409, 409]),
+     "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("GET", "/redeem", [200, 200, 200])
+     , "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 200])},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 200]),
+     "race_invariant": {"expected_max_successes": "1"}},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 200]),
+     "race_invariant": {"expected_max_successes": "one"}},
+    {"outcome": "confirmed", "_cxg_race_obs": robs("POST", "/redeem", [200, 200]),
+     "race_invariant": {"expected_max_successes": 1.9}},
+    {"outcome": "confirmed", "_cxg_race_obs":
+        robs("GET", "/x", [200] * 5) + robs("delete", "/y", [204, 204], batch=2)
+        + robs("POST", "/z", [200, 200, 200], batch=3),
+     "race_invariant": {"expected_max_successes": 2}},
+    {"outcome": "confirmed", "_cxg_race_obs":
+        robs("POST", "/z", [200], batch=1) + robs("POST", "/z", [200], batch=2),
+     "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_obs": []},
+    {"outcome": "confirmed", "race_invariant": {"expected_max_successes": 0}},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, invariant_max=None, invariant_min=0)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=5, invariant_max=None, invariant_min=0)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=12.5, invariant_max=10, invariant_min=None)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value="3", invariant_max=10, invariant_min=0)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=None, invariant_max=10, invariant_min=0)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value="lots", invariant_max=10, invariant_min=None)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, invariant_max=None, invariant_min=None)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, blocked=True, reason="scope: outside", invariant_max=1, invariant_min=None)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, error="timed out", field="", invariant_max=1, invariant_min=None)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=0.000012, invariant_max=None, invariant_min=0.0001)]},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=-5, invariant_max=None, invariant_min=0),
+                                                     dict(RB, value=7, invariant_max=None, invariant_min=0)],
+     "_cxg_race_obs": robs("POST", "/redeem", [200, 200]), "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_readback": ["junk"],
+     "_cxg_race_obs": robs("POST", "/redeem", [200, 200]), "race_invariant": {"expected_max_successes": 1}},
+    {"outcome": "confirmed", "_cxg_race_readback": [],
+     "_cxg_race_obs": robs("PUT", "/redeem", [200, 201, "204", None]), "race_invariant": {"expected_max_successes": 2}},
+    {"outcome": "confirmed", "_cxg_race_readback": [dict(RB, value=True, invariant_max=0, invariant_min=None)]},
+    {"outcome": "confirmed"},
+    {"status": 200},
+]
+race_vectors = []
+for (ei, ev), vc, confirmed in itertools.product(enumerate(race_evidences),
+                                                 ["race_condition", " Race_Condition ", "idor"],
+                                                 [False, True]):
+    finding = {"id": "f", "vuln_class": vc, "confirmed": confirmed, "endpoint": "GET /x",
+               "description": "d", "evidence": copy.deepcopy(ev)}
+    v = mutator.classify(finding)
+    race_vectors.append([ei, vc, confirmed, v.kind, reason_index(v.reason), v.reason_kind,
+                         str(v.proof_status), finding.get("vuln_class"),
+                         finding.get("oracle_routed_from")])
+
 rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "finding": {"id": "f", "endpoint": "GET /x", "description": "d"},
@@ -482,6 +541,7 @@ out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
                 "boolean": boolean_vectors},
        "class_oracle": {"evidences": class_evidences, "vectors": class_vectors,
                         "evaluators": evaluators},
+       "race": {"evidences": race_evidences, "vectors": race_vectors},
        "context": {"evidences": ctx_evidences, "missing_authn": authn_records,
                    "excluded_records": excluded_records, "binding_failures": failures,
                    "vectors": ctx_vectors},

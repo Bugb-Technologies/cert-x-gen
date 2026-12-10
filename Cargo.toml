@@ -71,8 +71,10 @@ trust-dns-resolver = "0.23"
 # HTTP/2 and HTTP/3
 h2 = "0.4"
 
-# TLS is provided by reqwest's `rustls` feature; no direct rustls
-# dependency is needed (nothing in src/ references rustls or tokio-rustls).
+# TLS is provided by reqwest's `rustls` feature. The kit runtime's race transport
+# (src/kit_runtime/race.rs) opens its own sockets, so it uses tokio-rustls directly, on the
+# same rustls and aws-lc-rs provider reqwest already links.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 # Parsing
 regex = "1.10"

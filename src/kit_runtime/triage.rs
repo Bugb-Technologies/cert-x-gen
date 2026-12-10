@@ -616,6 +616,7 @@ fn ported(class: &str) -> bool {
                 | "missing_authentication"
                 | "metrics_info_disclosure"
                 | "sql_injection"
+                | "race_condition"
         )
         || super::class_oracle::key_for_class(class).is_some()
 }
@@ -1047,6 +1048,194 @@ fn proof_by_fired_oracle(finding: &Map<String, Value>) -> Option<(String, String
     }
 }
 
+// @comment -- "A race is proven only by what the engine fired and read itself: an invariant field read back from the application's state past its declared bound, or, without a readback, more 2xx answers to identical concurrent state-changing requests than the declared invariant allows. A kit's own count or value is never read."
+/// A race observation group's key: (batch, method, path).
+type RaceGroupKey = (Value, String, String);
+
+/// `_measure_race`: the strongest (method, path) group within one batch.
+fn measure_race(obs: &[Value]) -> (bool, i64, i64, String, String) {
+    let mut groups: Vec<(RaceGroupKey, Vec<&Map<String, Value>>)> = Vec::new();
+    for o in obs.iter().filter_map(Value::as_object) {
+        let key = (
+            o.get("batch").cloned().unwrap_or(Value::Null),
+            o.get("method")
+                .filter(|v| truthy(v))
+                .map(py_str)
+                .unwrap_or_default()
+                .to_uppercase(),
+            o.get("path")
+                .filter(|v| truthy(v))
+                .map(py_str)
+                .unwrap_or_default(),
+        );
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(o),
+            None => groups.push((key, vec![o])),
+        }
+    }
+    let mut best = (false, 0i64, 0i64, "?".to_string(), "?".to_string());
+    for ((_, method, path), group) in groups {
+        let successes = group
+            .iter()
+            .filter(|o| {
+                let status = o
+                    .get("status")
+                    .filter(|v| truthy(v))
+                    .and_then(super::pyfmt::int_of)
+                    .unwrap_or(0);
+                (200..300).contains(&status)
+            })
+            .count() as i64;
+        let mutating = ["POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str());
+        let cand = (mutating, successes, group.len() as i64, method, path);
+        if (cand.0, cand.1, cand.2) > (best.0, best.1, best.2) {
+            best = cand;
+        }
+    }
+    best
+}
+
+/// `_race_readback_proof`: the last readback decides, when there is one.
+fn race_readback_proof(readbacks: &[Value]) -> Option<(ProofStatus, String)> {
+    use super::pyfmt::{float_of, g, repr_of, str_of};
+    let rb = readbacks.iter().rev().find_map(Value::as_object)?;
+    let field = rb
+        .get("field")
+        .filter(|v| truthy(v))
+        .map(py_str)
+        .unwrap_or_else(|| "(unnamed)".into());
+    let get = |k: &str| rb.get(k).cloned().unwrap_or(Value::Null);
+    if truthy(&get("blocked")) {
+        return Some((
+            ProofStatus::Unverified,
+            format!(
+                "the readback request was refused by the scope guard ({}), so the invariant field '{field}' could not be read back",
+                str_of(&get("reason"))
+            ),
+        ));
+    }
+    if truthy(&get("error")) {
+        return Some((
+            ProofStatus::Unverified,
+            format!(
+                "the readback request failed ({}), so the invariant field '{field}' could not be read back",
+                str_of(&get("error"))
+            ),
+        ));
+    }
+    let (vmax, vmin) = (get("invariant_max"), get("invariant_min"));
+    if vmax.is_null() && vmin.is_null() {
+        return Some((
+            ProofStatus::Unverified,
+            "a readback was performed but no invariant bound (invariant.max / invariant.min) was declared to check its value against".into(),
+        ));
+    }
+    let Some(value) = float_of(&get("value")) else {
+        return Some((
+            ProofStatus::Unverified,
+            format!(
+                "the invariant field '{field}' was absent or non-numeric in the readback (value={}), so no bound could be checked",
+                repr_of(&get("value"))
+            ),
+        ));
+    };
+    // `float(vmax)` raising is an error in Python; a bound that is not a number proves nothing.
+    let max = (!vmax.is_null()).then(|| float_of(&vmax)).flatten();
+    let min = (!vmin.is_null()).then(|| float_of(&vmin)).flatten();
+    if let Some(max) = max {
+        if value > max {
+            return Some((
+                ProofStatus::Proven,
+                format!(
+                    "invariant broken: after the concurrent batch, the engine read back {field}={} from the application's own state, exceeding the declared maximum of {} \u{2014} a double-spend / TOCTOU that took effect, not a count of 2xx responses",
+                    g(value),
+                    g(max)
+                ),
+            ));
+        }
+    }
+    if let Some(min) = min {
+        if value < min {
+            return Some((
+                ProofStatus::Proven,
+                format!(
+                    "invariant broken: after the concurrent batch, the engine read back {field}={} from the application's own state, below the declared minimum of {} \u{2014} the resource over-drew under the race, read back from state",
+                    g(value),
+                    g(min)
+                ),
+            ));
+        }
+    }
+    let mut bound = String::new();
+    if let Some(max) = max {
+        bound.push_str(&format!("<= {}", g(max)));
+    }
+    if max.is_some() && min.is_some() {
+        bound.push_str(" and ");
+    }
+    if let Some(min) = min {
+        bound.push_str(&format!(">= {}", g(min)));
+    }
+    Some((
+        ProofStatus::Unverified,
+        format!(
+            "the invariant held in the readback: the engine read back {field}={} after the batch, within the declared bound ({bound})",
+            g(value)
+        ),
+    ))
+}
+
+/// `_race_invariant_proof`.
+fn race_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    if let Some(Value::Array(readbacks)) = ev.get("_cxg_race_readback") {
+        if let Some((status, reason)) = race_readback_proof(readbacks) {
+            return (status, reason, "payload");
+        }
+    }
+    let race = match ev.get("_cxg_race_obs") {
+        Some(Value::Array(a)) if !a.is_empty() => a.clone(),
+        _ => {
+            return (
+                ProofStatus::Unverified,
+                "no engine-observed concurrent-dispatch result (cxg.race was not run or recorded), so no invariant break could be observed".into(),
+                "payload",
+            )
+        }
+    };
+    let (mutating, successes, concurrent, method, path) = measure_race(&race);
+    let max_ok = ev
+        .get("race_invariant")
+        .and_then(Value::as_object)
+        .and_then(|inv| inv.get("expected_max_successes"))
+        .and_then(super::pyfmt::int_of);
+    let Some(max_ok) = max_ok else {
+        return (
+            ProofStatus::Unverified,
+            "no declared invariant (evidence.race_invariant.expected_max_successes) to check the observed concurrent outcome against".into(),
+            "payload",
+        );
+    };
+    if !mutating {
+        return (
+            ProofStatus::Unverified,
+            format!("the observed concurrent requests were not state-changing ({method} {path}), so no double-spend / TOCTOU invariant applies"),
+            "payload",
+        );
+    }
+    if successes > max_ok {
+        return (
+            ProofStatus::Proven,
+            format!("invariant broken: engine observed {successes} of {concurrent} concurrent {method} {path} requests succeed where the declared invariant permits at most {max_ok} \u{2014} a double-spend / TOCTOU, read back from the responses cxg routed"),
+            "payload",
+        );
+    }
+    (
+        ProofStatus::Unverified,
+        format!("concurrent dispatch completed: engine observed {successes} success(es) among {concurrent} concurrent {method} {path} requests, within the declared invariant's limit of {max_ok}; the invariant held in what was observed"),
+        "payload",
+    )
+}
+
 /// The engine's proof for one finding (`mutator.proof_of`). Ported predicates run; a class
 /// whose predicate is not ported yet reads as unsupported, so it can never be promoted.
 fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
@@ -1070,6 +1259,7 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
             missing_authn_proof(&ev)
         }
         "sql_injection" => sqli_proof(&ev),
+        "race_condition" => race_proof(&ev),
         c if super::class_oracle::key_for_class(c).is_some() => class_proof(c, &ev),
         _ => (
             ProofStatus::Unsupported,
