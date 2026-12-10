@@ -19,6 +19,7 @@ pub mod policy;
 pub mod preflight;
 pub mod pyfmt;
 pub mod race;
+pub mod scope_guard;
 pub mod sqli_oracle;
 pub mod triage;
 
@@ -90,6 +91,10 @@ pub struct NativeRun {
     pub oast: Option<oast::OastConfig>,
     /// `--destructive-ok`: a kit naming a destructive route is not refused for it.
     pub destructive_ok: bool,
+    /// `--scope-file`: the operator's bounds; `None` runs on the documented defaults.
+    pub scope_file: Option<PathBuf>,
+    /// `--attestation`: the operator's written authorization, recorded in the audit log.
+    pub attestation: Option<String>,
 }
 
 struct Member {
@@ -158,6 +163,15 @@ impl Audit {
 
     fn write(&mut self, row: Value) {
         let _ = writeln!(self.0, "{row}");
+    }
+}
+
+/// A bound from the scope file as the Python audit header writes it: whole numbers as ints.
+fn pyfmt_number(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        json!(n as i64)
+    } else {
+        json!(n)
     }
 }
 
@@ -475,6 +489,10 @@ struct Engine<'a> {
     oast_host: String,
     /// `JsEngine._oast_observations`: every poll and staged redirect.
     oast_observations: Vec<Value>,
+    /// `JsEngine.scope`: the operator's bounds, consulted before every request.
+    scope: scope_guard::ScopeGuard,
+    /// Set when the guard halts the run; every later request is refused.
+    hard_kill: Option<String>,
 }
 
 impl Engine<'_> {
@@ -488,6 +506,27 @@ impl Engine<'_> {
         Some(
             json!({"profile": m.name, "label": m.label.clone().unwrap_or_default(), "tier": m.tier, "index": index}),
         )
+    }
+
+    /// `ScopeGuard.check_url`, refused outright once the run is halting.
+    fn scope_check(&self, method: &str, url: &str) -> std::result::Result<(), String> {
+        if let Some(reason) = &self.hard_kill {
+            return Err(format!("the run was halted: {reason}"));
+        }
+        self.scope.check_url(method, url)
+    }
+
+    /// `JsEngine._observe_http_response`'s scope half: the 5xx breaker, then the cooldown.
+    fn settle(&mut self, status: u16, headers: &BTreeMap<String, String>) {
+        if let Err(reason) = self.scope.record_response(status) {
+            if self.hard_kill.is_none() {
+                println!("  ⛔ HARD KILL: {reason}");
+                self.hard_kill = Some(reason);
+            }
+            return;
+        }
+        self.scope
+            .observe(status, headers.get("retry-after").map(String::as_str));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -514,6 +553,13 @@ impl Engine<'_> {
             );
             return blocked(reason);
         }
+        if let Err(reason) = self.scope_check(method, &url) {
+            self.audit.request(
+                &profile, template, method, &url, 0, 0.0, &reason, "", "template", "probe",
+            );
+            return blocked(&format!("scope: {reason}"));
+        }
+        self.scope.wait_for_request().await;
         self.actors.push(profile.clone());
         let mut send_headers = self.roster[idx].headers(&url);
         for (k, v) in &headers {
@@ -591,6 +637,7 @@ impl Engine<'_> {
         self.audit.request(
             &profile, template, method, &url, status, ms, "", "", "template", "probe",
         );
+        self.settle(status, &response_headers);
         let class = self
             .classifier
             .classify(status, &response_headers, &text, &url);
@@ -873,6 +920,15 @@ impl Engine<'_> {
                 "this content oracle supports GET only; replaying a write can change state and HEAD/OPTIONS cannot establish protected response content",
             );
         }
+        if !self
+            .scope
+            .cfg
+            .method_allowlist
+            .iter()
+            .any(|m| m.to_uppercase() == "GET")
+        {
+            return with_reason(record, "GET is excluded by the run's method_allowlist");
+        }
         if !observations
             .iter()
             .any(|o| o["url"] == json!(url) && o["method"] == json!("GET"))
@@ -965,6 +1021,22 @@ impl Engine<'_> {
             );
             return json!({"blocked": true});
         }
+        if let Err(reason) = self.scope_check("GET", url) {
+            self.audit.request(
+                identity,
+                template,
+                "GET",
+                url,
+                0,
+                0.0,
+                &reason,
+                "",
+                "engine",
+                "missing_authentication",
+            );
+            return json!({"blocked": true});
+        }
+        self.scope.wait_for_request().await;
         let mut request = self.oracle_client.get(url).timeout(Duration::from_secs(10));
         for (k, v) in credentials {
             request = request.header(k.as_str(), v.as_str());
@@ -1022,6 +1094,7 @@ impl Engine<'_> {
             );
             return json!({"blocked": true});
         }
+        self.settle(status, &headers);
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(BODY_CAP)]).into_owned();
         self.audit.request(
             identity,
@@ -1142,6 +1215,22 @@ impl Engine<'_> {
                 );
                 return problem(reason.into(), true);
             }
+            if let Err(reason) = self.scope_check(&method, &url) {
+                self.audit.request(
+                    &profile,
+                    req.template,
+                    &method,
+                    &url,
+                    0,
+                    0.0,
+                    &reason,
+                    "",
+                    "template",
+                    "probe",
+                );
+                return problem(format!("scope: {reason}"), true);
+            }
+            self.scope.wait_for_request().await;
             let Ok(verb) = reqwest::Method::from_bytes(method.as_bytes()) else {
                 return problem("invalid HTTP method".into(), false);
             };
@@ -1210,6 +1299,7 @@ impl Engine<'_> {
                 );
                 return problem(reason, true);
             }
+            self.settle(status, &response_headers);
             let bytes = &bytes[..bytes.len().min(BODY_CAP)];
             let text = String::from_utf8_lossy(bytes).into_owned();
             let sha = hex::encode(Sha256::digest(bytes));
@@ -1732,6 +1822,8 @@ impl Engine<'_> {
             let full = resolve_http_url(&self.run.target, &path);
             let refusal = if self.run.proxy.is_none() && origin(&full) != origin(&self.run.target) {
                 Some("scope: the URL is outside the target origin".to_string())
+            } else if let Err(reason) = self.scope_check(&method, &full) {
+                Some(reason)
             } else if batch_origin.is_some() && origin(&full) != batch_origin {
                 Some("a race batch is fired over one connection, so every request must share the first request's origin".to_string())
             } else {
@@ -1779,6 +1871,8 @@ impl Engine<'_> {
             return json!({"error": "every request in the race batch was refused by the scope guard", "requests": plan});
         }
         self.total_requests += fire_reqs.len() as u64;
+        // One pause for the batch: its requests stay atomic.
+        self.scope.wait_for_request().await;
         let fired = race::fire(&fire_reqs, self.run.proxy.as_deref(), RACE_RUN_TIMEOUT).await;
         self.race_batch_seq += 1;
         let batch = self.race_batch_seq;
@@ -1822,6 +1916,7 @@ impl Engine<'_> {
             );
             self.race_observations.push(json!({"method": method,
                 "path": url.split('?').next().unwrap_or_default(), "status": r.status, "batch": batch}));
+            self.settle(r.status, &r.headers);
             results.push(
                 json!({"status": r.status, "headers": r.headers, "body_text": r.body_text,
                 "url": url, "method": method, "idx": idx, "error": r.error}),
@@ -2562,8 +2657,23 @@ fn not_run(cause: &str, template: &str, reason: &str) -> Value {
 }
 
 /// Run every kit against the target and write `report.json` and `audit.jsonl`.
-/// Returns the Python engine's exit code for the same outcome.
-pub async fn run(run: &NativeRun) -> Result<i32> {
+/// Returns the Python engine's exit code for the same outcome, and the reason when the
+/// run stopped without a report.
+pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
+    // `_load_scope_or_refuse`: a scope file cxg cannot read refuses the run before
+    // anything else happens; no flag is a run on the documented defaults.
+    let mut scope_cfg =
+        match scope_guard::ScopeConfig::load(run.scope_file.as_deref(), run.destructive_ok) {
+            Ok(cfg) => cfg,
+            Err(refusal) => {
+                eprintln!("✗ {refusal}");
+                return Err(Error::config(refusal));
+            }
+        };
+    scope_cfg.target = run.target.clone();
+    if let Some(attestation) = run.attestation.as_ref().filter(|a| !a.is_empty()) {
+        scope_cfg.authorization_attestation = attestation.clone();
+    }
     std::fs::create_dir_all(&run.session)?;
     let started = Instant::now();
     // `scan_replay.prepare`: --auth narrows to the profiles that load as web identities, and
@@ -2633,7 +2743,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
             run.session.join("report.json"),
             serde_json::to_string_pretty(&report)?,
         )?;
-        return Ok(4);
+        return Ok((4, String::new()));
     }
     let audit = Audit(
         std::fs::OpenOptions::new()
@@ -2643,6 +2753,20 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
     );
     let runner_path = run.session.join("cxg-kit-runner.mjs");
     std::fs::write(&runner_path, RUNNER)?;
+    let mut audit = audit;
+    audit.write(
+        json!({"_event": "scan_start", "ts": now(), "target": run.target,
+        "runtime": "native", "auth_profiles": run.auth.join(","),
+        "attestation": scope_cfg.authorization_attestation,
+        "scope": {"method_allowlist": scope_cfg.method_allowlist,
+            "destructive_ok": scope_cfg.destructive_ok,
+            "max_requests_total": pyfmt_number(scope_cfg.max_requests_total),
+            "max_requests_per_endpoint": pyfmt_number(scope_cfg.max_requests_per_endpoint)}}),
+    );
+    if scope_cfg.authorization_attestation.is_empty() {
+        println!("[scope] ⚠  no --attestation supplied. For real engagements, include written authorization text via --attestation or scope.yaml.");
+    }
+    let guard = scope_guard::ScopeGuard::new(scope_cfg);
 
     let mut kits = Vec::new();
     let mut ledgers = Ledgers::default();
@@ -2676,6 +2800,8 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         oast: None,
         oast_host: String::new(),
         oast_observations: Vec::new(),
+        scope: guard,
+        hard_kill: None,
     };
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
@@ -2703,8 +2829,16 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
 
     for kit in &kits {
         dispatch(&mut engine, kit, &mut ledgers, &runner_path, &mut seen_ids).await;
+        if engine.hard_kill.is_some() {
+            break;
+        }
     }
-
+    // A hard kill cuts the run short and keeps what it found, as the Python engine's
+    // template loop does: the report says so, and the run exits 3 when kits never ran.
+    if let Some(reason) = &engine.hard_kill {
+        println!("  ⛔ HARD KILL: {reason}");
+    }
+    let truncated = engine.hard_kill.is_some() && (ledgers.executed as usize) < run.kits.len();
     let mut not_run_rows = ledgers.dispatch_skipped.clone();
     for row in &ledgers.auth_skipped {
         let mut entry = row.clone();
@@ -2774,9 +2908,9 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         "request_failures": engine.failures,
         "dead_profiles": dead,
         "profile_liveness": profile_liveness,
-        "hard_killed": false,
-        "hard_kill_reason": null,
-        "scope_stats": {"total_requests": engine.total_requests},
+        "hard_killed": engine.hard_kill.is_some(),
+        "hard_kill_reason": engine.hard_kill.clone().unwrap_or_default(),
+        "scope_stats": engine.scope.stats(),
         "session_dir": run.session,
         "audit_log": run.session.join("audit.jsonl"),
         "duration_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
@@ -2785,13 +2919,35 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         run.session.join("report.json"),
         serde_json::to_string_pretty(&report)?,
     )?;
+    let count = |key: &str| report[key].as_array().map_or(0, Vec::len);
+    let status = if report["profile_liveness"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["alive"] != true))
+        || count("request_failures") > 0
+    {
+        "incomplete"
+    } else if truncated {
+        "truncated"
+    } else if count("probe_refusals") + count("not_run") + count("template_errors") > 0 {
+        "refused"
+    } else {
+        "ok"
+    };
+    engine.audit.write(json!({"_event": "scan_end", "ts": now(), "status": status,
+        "profile_liveness": report["profile_liveness"], "duration_seconds": report["duration_seconds"],
+        "confirmed_findings": count("confirmed_findings"),
+        "mitigation_verifications": count("mitigation_verifications"),
+        "ambiguous": count("ambiguous"), "templates_total": report["templates_total"],
+        "templates_executed": report["templates_executed"], "scope_stats": report["scope_stats"]}));
     let _ = std::fs::remove_file(&runner_path);
-    Ok(
+    Ok((
         if report["profile_liveness"]
             .as_array()
             .is_some_and(|rows| rows.iter().any(|r| r["alive"] != true))
         {
             5
+        } else if truncated {
+            3
         } else if report["confirmed_findings"]
             .as_array()
             .is_some_and(|r| !r.is_empty())
@@ -2800,7 +2956,8 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         } else {
             0
         },
-    )
+        String::new(),
+    ))
 }
 
 // @comment -- "The overlap stamp is written only from bodies cxg itself received during this dispatch; a kit's own copy of the key is discarded, so a kit cannot supply the evidence that confirms its cross-identity claim."
@@ -3155,6 +3312,26 @@ async fn dispatch(
         Err(e) => Err(e.to_string()),
     };
     let _ = std::fs::remove_file(&init_path);
+    // The guard halted the run inside this kit. As in the Python engine, the kit is
+    // recorded as errored but neither counted as executed nor as a template error: its
+    // findings are never read, and the run stops after it.
+    if engine.hard_kill.is_some() {
+        let failures: Vec<&str> = engine.failures[failure_mark..]
+            .iter()
+            .filter_map(|f| f["reason"].as_str())
+            .collect();
+        let reason = if failures.is_empty() {
+            "no conclusive engine verdict (silence is not refutation)".to_string()
+        } else {
+            failures.join("; ")
+        };
+        ledgers
+            .executions
+            .push(json!({"template": id, "path": path, "status": "errored",
+            "findings": 0, "reason": reason,
+            "duration_ms": dispatch_started.elapsed().as_millis() as u64}));
+        return;
+    }
     ledgers.executed += 1;
     let marks = (
         ledgers.confirmed.len(),
@@ -3656,6 +3833,10 @@ async fn execute(
         } else {
             json!({"rpc": rpc, "error": format!("unknown operation {}", msg["op"])})
         };
+        // The guard halted the run: the kit is stopped where it stands.
+        if let Some(reason) = &engine.hard_kill {
+            break Err(format!("scan hard-killed: {reason}"));
+        }
         let mut text = reply.to_string();
         text.push('\n');
         if stdin.write_all(text.as_bytes()).await.is_err() {

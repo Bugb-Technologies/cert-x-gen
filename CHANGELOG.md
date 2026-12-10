@@ -74,6 +74,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/kit_preflight_parity.rs`. With `CXG_DIFF_PYTHON` set, each native scenario also
   runs under Python and fails on any verdict the two engines disagree on, apart from the
   browser and socket kits the native runtime skips by name.
+- Native kit runtime: `--scope-file` and `--attestation`, as Bravos passes them. The scope
+  file is read the way `pentest/scope.py` reads it and refused the same way (exit 4, nothing
+  sent, for a file that is missing, empty, not a mapping or has a malformed setting). Every
+  request a kit or the engine sends is held to it: the total and per-endpoint budgets, the
+  method allowlist (with destructive methods refused unless `--destructive-ok`), destructive
+  path patterns, the URL block and allow lists, request pacing and `Retry-After` cooldowns.
+  A refused request is written to `audit.jsonl` with its reason, which also opens with the
+  attestation and the scope, and the report carries `scope_stats`. A run of 5xx responses
+  at the file's `five_xx_streak_threshold` stops the run: nothing more is sent, the report
+  is kept with `hard_killed` and its reason, the audit footer says `truncated`, and the run
+  exits 3 when kits were left unrun. The guard is a port of `ScopeGuard`, held to it by
+  2,600 vectors in `tests/scope_guard_parity.rs`.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
@@ -116,6 +128,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the missing-authentication replay are now keyed on the template's class, the one
   triage judges a finding by. A kit that left `vuln_class` out of its finding, the usual
   shape, had a real overlap or exposed endpoint held as unverified. Found by the
+  native runtime's differential run.
+- Python kit engine: a 5xx halt now stops a JS kit run. The halt was raised inside the page
+  bridge and came back to the kit as an ordinary error, so the template was recorded as
+  errored, later templates still ran, the run exited 0, and a kit that caught the error kept
+  sending: measured, five requests reached a server the scope file said to stop at after
+  three. The response that trips the halt is now in `audit.jsonl` as well. Found by the
   native runtime's differential run.
 - JavaScript, Go, Rust, Ruby, Perl, PHP, Java, C and C++ templates keep the
   `metadata.status` they declare, as shell and Python already did. A template that said
