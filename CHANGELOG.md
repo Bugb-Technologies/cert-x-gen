@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
-- Native JS kit runtime, behind `CXG_KIT_RUNTIME=native` (D15). An existing Bravos JS kit
+- The native kit runtime is now the default engine for JS kits (D16). A run it cannot do the
+  way the Python engine does goes to the Python engine, and cxg prints why: a kit that calls
+  a namespace native has not ported (the browser ones, `cxg.ws`, `cxg.sse`, `cxg.socket`,
+  `cxg.grpc`, `cxg.mail`, `cxg.totp`, `cxg.ask`, `cxg.ipc`) or declares a capability it lacks,
+  a destructive class (the sandbox gate is not ported yet), `--auth-inputs`, an engine option
+  native does not read (`--enable-chaining`, `--allow-grpc`, `--target-type`, `--me-path` and
+  the rest listed in `src/scan_probes.rs`), or no `node`. `CXG_KIT_RUNTIME=native` forces
+  native and `CXG_KIT_RUNTIME=python` forces the Python engine; any other value is refused.
+  A Bravos replay (`--scope-file`, `--attestation`, `--codebase`, `--destructive-ok`, `--ci`,
+  `--auth`) runs natively.
+- Native JS kit runtime (D15). An existing Bravos JS kit
   runs in Node with no browser and no Python. Every request the kit makes is sent by cxg,
   through the scope route, as the identity the kit names, and is written to `audit.jsonl`.
   The verdict checks are ported from `pentest/mutator.py` and held to its answers by

@@ -1,4 +1,4 @@
-//! CXG_KIT_RUNTIME=native: a JS kit runs in Node, cxg makes every request, and the
+//! The native kit runtime: a JS kit runs in Node, cxg makes every request, and the
 //! report says what Python's engine would. Skips when Node is not installed.
 #![cfg(unix)]
 
@@ -1221,7 +1221,7 @@ fn agrees_with_python(
         .env("CERT_X_GEN_HOME", home)
         .env("HOME", home)
         .env("CXG_NO_BANNER", "1")
-        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_KIT_RUNTIME", "python")
         .env("CXG_PYTHON", &python)
         .env_remove("CXG_SOURCE")
         .args([
@@ -1476,7 +1476,7 @@ fn a_five_xx_streak_cuts_the_native_run_short() {
             .env("CERT_X_GEN_HOME", home.path())
             .env("HOME", home.path())
             .env("CXG_NO_BANNER", "1")
-            .env_remove("CXG_KIT_RUNTIME")
+            .env("CXG_KIT_RUNTIME", "python")
             .env("CXG_PYTHON", &python)
             .env_remove("CXG_SOURCE")
             .args([
@@ -1657,4 +1657,157 @@ fn an_unreadable_sarif_snapshot_refuses_the_native_run() {
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("findings.sarif"), "{stderr}");
+}
+
+/// Run `cxg scan` over `kits` with `CXG_KIT_RUNTIME` as given (None leaves it unset) and a
+/// stand-in Python that records it was asked to run the scan; returns the process output
+/// and whether the stand-in ran.
+fn choose(
+    home: &std::path::Path,
+    kits: &std::path::Path,
+    runtime: Option<&str>,
+    extra: &[&str],
+) -> (std::process::Output, bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let python = home.join("python");
+    let marker = home.join("python-ran");
+    fs::write(
+        &python,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = '-c' ]; then exit 0; fi\ntouch '{}'\nexit 0\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+    let auth = home.join("auth");
+    fs::create_dir_all(&auth).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cxg"));
+    cmd.current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_PYTHON", &python)
+        .env_remove("CXG_SOURCE")
+        .env_remove("CXG_KIT_RUNTIME");
+    if let Some(r) = runtime {
+        cmd.env("CXG_KIT_RUNTIME", r);
+    }
+    let output = cmd
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            "http://127.0.0.1:9",
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth-dir"])
+        .arg(&auth)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join("sess"))
+        .arg("--output")
+        .arg(home.join("out.json"))
+        .output()
+        .unwrap();
+    (output, marker.exists())
+}
+
+#[test]
+fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let plain =
+        "// @id: plain\n// @vuln_class: idor\nasync function cxgProbe(cxg) { return []; }\n";
+    let ws = "// @id: sock\n// @vuln_class: idor\nasync function cxgProbe(cxg) { await cxg.ws.exchange('/ws', {}); return []; }\n";
+    let upload = "// @id: up\n// @vuln_class: unrestricted_upload\nasync function cxgProbe(cxg) { return []; }\n";
+    // (name, kit, CXG_KIT_RUNTIME, extra args, Python runs, reason printed)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a [&'a str],
+        bool,
+        &'a str,
+    );
+    let cases: &[Case] = &[
+        ("default-plain", plain, None, &[], false, ""),
+        (
+            "default-ws",
+            ws,
+            None,
+            &[],
+            true,
+            "kit sock requires websocket",
+        ),
+        (
+            "default-upload",
+            upload,
+            None,
+            &[],
+            true,
+            "destructive class",
+        ),
+        (
+            "default-chaining",
+            plain,
+            None,
+            &["--enable-chaining"],
+            true,
+            "--enable-chaining is not read",
+        ),
+        (
+            "default-auth-inputs",
+            plain,
+            None,
+            &["--auth-inputs", "inputs.json"],
+            true,
+            "--auth-inputs",
+        ),
+        ("forced-native-ws", ws, Some("native"), &[], false, ""),
+        ("forced-python", plain, Some("python"), &[], true, ""),
+    ];
+    for (name, kit, runtime, extra, python, reason) in cases {
+        let home = TempDir::new().unwrap();
+        let kits = home.path().join("kits");
+        fs::create_dir_all(&kits).unwrap();
+        fs::write(kits.join("k.js"), kit).unwrap();
+        stamp(&kits);
+        let (output, ran) = choose(home.path(), &kits, *runtime, extra);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(ran, *python, "{name}: {output:?}");
+        if !reason.is_empty() {
+            assert!(
+                stderr.contains("the Python engine runs this scan") && stderr.contains(reason),
+                "{name}: {stderr}"
+            );
+        } else {
+            assert!(
+                !stderr.contains("the Python engine runs this scan"),
+                "{name}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unknown_kit_runtime_is_refused() {
+    let home = TempDir::new().unwrap();
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&kits).unwrap();
+    fs::write(
+        kits.join("k.js"),
+        "// @id: k\n// @vuln_class: idor\nasync function cxgProbe(cxg) { return []; }\n",
+    )
+    .unwrap();
+    stamp(&kits);
+    let (output, ran) = choose(home.path(), &kits, Some("natve"), &[]);
+    assert!(!ran && !output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is not a kit runtime"),
+        "{output:?}"
+    );
 }

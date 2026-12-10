@@ -15,6 +15,7 @@ pub async fn execute(
     results: &mut ScanResults,
     scope_route: Option<String>,
 ) -> Result<i32> {
+    let requested = kit_runtime::select::requested().map_err(Error::config)?;
     let mut reports = Vec::new();
     let mut refused = Vec::new();
     let mut exit = 0;
@@ -107,15 +108,39 @@ pub async fn execute(
                 continue;
             }
             let report_path = session.join("report.json");
-            let outcome = if kit_runtime::enabled() {
+            let staged: Vec<std::path::PathBuf> = mappings
+                .iter()
+                .filter_map(|m| m["staged"].as_str().map(std::path::PathBuf::from))
+                .collect();
+            let native = match requested {
+                kit_runtime::select::Requested::Native => true,
+                kit_runtime::select::Requested::Python => false,
+                kit_runtime::select::Requested::Auto => {
+                    let unread = match &args.probe_run {
+                        Some(run) => unread_option(run, &default_run()?),
+                        None => None,
+                    };
+                    match kit_runtime::select::python_needed(
+                        unread,
+                        args.probe_inputs.auth_inputs.is_some(),
+                        &staged,
+                    ) {
+                        None => true,
+                        Some(reason) => {
+                            eprintln!(
+                                "  · kit runtime: the Python engine runs this scan ({reason})"
+                            );
+                            false
+                        }
+                    }
+                }
+            };
+            let outcome = if native {
                 // D15: the kit runs in Node and cxg makes every request, through the
                 // scope route when one is running. Same report.json and audit.jsonl.
                 let native = kit_runtime::NativeRun {
                     target: target.clone(),
-                    kits: mappings
-                        .iter()
-                        .filter_map(|m| m["staged"].as_str().map(std::path::PathBuf::from))
-                        .collect(),
+                    kits: staged.clone(),
                     auth: args
                         .probe_inputs
                         .auth
@@ -157,22 +182,8 @@ pub async fn execute(
                 let mut run = if let Some(run) = &args.probe_run {
                     run.as_ref().clone()
                 } else {
-                    let parsed = Cli::try_parse_from([
-                        "cxg",
-                        "pentest",
-                        "run",
-                        "--codebase",
-                        ".",
-                        "--target",
-                        &target,
-                    ])
-                    .map_err(|e| Error::config(e.to_string()))?;
-                    let Some(Commands::Pentest(PentestCommand {
-                        action: PentestAction::Run(run),
-                    })) = parsed.command
-                    else {
-                        unreachable!()
-                    };
+                    let mut run = default_run()?;
+                    run.target = Some(target.clone());
                     run
                 };
                 run.target = Some(target.clone());
@@ -520,6 +531,64 @@ fn append_executions(
             .executions
             .push(probe_execution(target, id, status, findings, code, &detail));
     }
+}
+
+/// `pentest run`'s options as the parser builds them with none given.
+fn default_run() -> Result<cli::PentestRunArgs> {
+    let parsed = Cli::try_parse_from(["cxg", "pentest", "run", "--codebase", "."])
+        .map_err(|e| Error::config(e.to_string()))?;
+    let Some(Commands::Pentest(PentestCommand {
+        action: PentestAction::Run(run),
+    })) = parsed.command
+    else {
+        unreachable!()
+    };
+    Ok(run)
+}
+
+/// The first engine option the native runtime does not read that this run sets.
+fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&'static str> {
+    macro_rules! unread {
+        ($($field:ident => $flag:literal),* $(,)?) => {
+            $(if format!("{:?}", run.$field) != format!("{:?}", d.$field) {
+                return Some($flag);
+            })*
+        };
+    }
+    unread!(
+        interactive_auth => "--interactive-auth",
+        auth_profile => "--auth-profile",
+        auth_numbers => "--auth-numbers",
+        creds_file => "--creds-file",
+        threat_id => "--threat-id",
+        max_templates => "--max-templates",
+        headed => "--headed",
+        mitigation_mode => "--mitigation-mode",
+        me_path => "--me-path",
+        skip_health_check => "--skip-health-check",
+        insecure_tls => "--insecure-tls",
+        client_cert => "--client-cert",
+        client_key => "--client-key",
+        target_type => "--target-type",
+        app_cmd => "--app-cmd",
+        app_binary => "--app-binary",
+        host_scan_path => "--host-scan-path",
+        tauri_prove => "--tauri-prove",
+        attacker_origin => "--attacker-origin",
+        enable_chaining => "--enable-chaining",
+        discover_routes => "--discover-routes",
+        only_routes => "--only-routes",
+        only_route => "--only-route",
+        skills_file => "--skills-file",
+        allow_raw_socket => "--allow-raw-socket",
+        capture_http => "--capture-http",
+        allow_grpc => "--allow-grpc",
+        grpc_descriptor_set => "--grpc-descriptor-set",
+        no_grpc_reflection => "--no-grpc-reflection",
+        stall_timeout => "--stall-timeout",
+        no_restart => "--no-restart",
+    );
+    None
 }
 
 #[cfg(test)]
