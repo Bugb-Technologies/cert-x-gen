@@ -318,6 +318,21 @@ pub struct Context {
     /// which is where it belongs.
     #[serde(default)]
     pub instrumentation_provenance: BTreeMap<String, Vec<String>>,
+
+    /// Profiles the operator supplied with `cxg scan --auth`. A template may
+    /// only test as these (plus `anonymous`); asking for any other is
+    /// "could not test", so a template cannot pick up a credential the
+    /// operator did not hand to this run.
+    #[serde(default)]
+    pub auth_profiles: Vec<String>,
+    /// `--auth-dir`: where those profiles are read from.
+    #[serde(default)]
+    pub auth_dir: Option<PathBuf>,
+    /// The identities resolved for the template being run, keyed by role.
+    /// Exposed as `CERT_X_GEN_IDENTITIES` (JSON object). Set by the executor
+    /// per template; never serialised into a report.
+    #[serde(skip)]
+    pub identities: Option<serde_json::Value>,
 }
 
 impl Default for Context {
@@ -340,6 +355,9 @@ impl Default for Context {
             probe_env: Vec::new(),
             require_instrumentation: false,
             instrumentation_provenance: BTreeMap::new(),
+            auth_profiles: Vec::new(),
+            auth_dir: None,
+            identities: None,
         }
     }
 }
@@ -809,6 +827,14 @@ pub struct TemplateMetadata {
     /// tool reads as "could not test", never as "refuted".
     #[serde(default)]
     pub runtimes: Vec<String>,
+
+    /// Roles the template tests as, from `@requires_identities`: a JSON
+    /// object mapping each role to a saved `cxg auth` profile, `anonymous`
+    /// meaning no credentials. Kept raw; the executor parses it and records
+    /// the template as skipped when it is malformed or a profile was not
+    /// supplied with `--auth`.
+    #[serde(default)]
+    pub requires_identities: Option<String>,
 }
 
 /// Author information

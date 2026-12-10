@@ -71,6 +71,7 @@ pub const TEMPLATE_HEADERS: &[&str] = &[
     "oracles",
     "target_kinds",
     "runtime",
+    "requires_identities",
 ];
 
 /// Environment variables cxg sets for a template process.
@@ -87,7 +88,11 @@ pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_ADD_PORTS",
     "CERT_X_GEN_OVERRIDE_PORTS",
     "CERT_X_GEN_CONTEXT",
+    "CERT_X_GEN_IDENTITIES",
 ];
+
+/// Kinds of credential `cxg auth` can hold for an identity.
+pub const AUTH_PROVIDERS: &[&str] = &["headers", "bearer", "cookies", "storage_state"];
 
 /// Ask an installed program for its version: the first non-empty line it
 /// prints. Bounded at five seconds, and `None` on anything unexpected.
@@ -174,6 +179,7 @@ pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
         "oracles": ORACLES,
         "template_headers": TEMPLATE_HEADERS,
         "template_env": TEMPLATE_ENV,
+        "auth_providers": AUTH_PROVIDERS,
         "commands": commands,
         "scan_flags": scan_flags,
     })

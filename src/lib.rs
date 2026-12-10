@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 // Core modules
+pub mod auth;
 pub mod banner;
 pub mod build;
 pub mod capabilities;

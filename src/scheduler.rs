@@ -180,6 +180,7 @@ mod tests {
                 oracles: Vec::new(),
                 target_kinds: Vec::new(),
                 runtimes: Vec::new(),
+                requires_identities: None,
             },
         }
     }

@@ -106,6 +106,10 @@ pub struct ParsedMetadata {
     /// Programs the template needs on `PATH` besides its language runtime.
     /// Declared as: `# @runtime: adb, chromium`
     pub runtimes: Vec<String>,
+    /// Raw `@requires_identities` value: a JSON object mapping each role the
+    /// template uses to a profile name. Parsed by the executor, which skips
+    /// the template when it is malformed.
+    pub requires_identities: Option<String>,
 }
 
 impl ParsedMetadata {
@@ -266,6 +270,11 @@ pub fn parse_metadata_from_comments(content: &str) -> ParsedMetadata {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+    }
+
+    // @requires_identities: {"attacker": "alice", "victim": "bob"}
+    if let Some(v) = extract_metadata_field(&header_content, "requires_identities") {
+        metadata.requires_identities = Some(v.trim().to_string());
     }
 
     metadata
@@ -460,6 +469,15 @@ pub fn build_env_vars(target: &Target, context: &Context) -> Result<HashMap<Stri
                 detected.join(",")
             },
         );
+    }
+
+    // Credentials for the roles the template declared, resolved by the
+    // executor from the operator's `--auth` profiles. Absent when the run
+    // supplied none, so an unauthenticated scan's environment is unchanged.
+    if let Some(ref identities) = context.identities {
+        let json =
+            serde_json::to_string(identities).map_err(|e| Error::Serialization(e.to_string()))?;
+        env_vars.insert("CERT_X_GEN_IDENTITIES".to_string(), json);
     }
 
     if !context.probe_env.is_empty() {
@@ -764,6 +782,7 @@ pub fn create_metadata(path: &Path, language: TemplateLanguage) -> TemplateMetad
         oracles: parsed.oracles,
         target_kinds: parsed.target_kinds,
         runtimes: parsed.runtimes,
+        requires_identities: parsed.requires_identities,
     }
 }
 

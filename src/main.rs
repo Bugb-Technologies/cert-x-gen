@@ -20,6 +20,7 @@ use std::{
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+mod auth_command;
 mod cli;
 mod scan_probes;
 use cli::{Cli, Commands};
@@ -191,6 +192,12 @@ async fn run(cli: Cli) -> Result<()> {
                 );
             } else {
                 print!("{}", cert_x_gen::capabilities::render_text(&report));
+            }
+        }
+        Commands::Auth(cmd) => {
+            let code = auth_command::run(cmd).await?;
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Commands::Version => {
@@ -1255,12 +1262,23 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
     job.templates = scanner_templates;
     let has_probes = !probe_templates.is_empty();
     if !has_probes
-        && (!args.probe_inputs.auth.is_empty()
-            || args.probe_inputs.scope_file.is_some()
-            || args.probe_inputs.auth_inputs.is_some())
+        && (args.probe_inputs.scope_file.is_some() || args.probe_inputs.auth_inputs.is_some())
     {
-        return Err(Error::config("--auth, --auth-inputs and --scope-file apply to JS probes; no probe-contract templates were selected"));
+        return Err(Error::config(
+            "--auth-inputs and --scope-file apply to JS probes; no probe-contract templates were selected",
+        ));
     }
+    // Scanner templates in every language test as the profiles named here,
+    // through CERT_X_GEN_IDENTITIES; JS probes keep reading them as before.
+    job.context.auth_profiles = args
+        .probe_inputs
+        .auth
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    job.context.auth_dir = args.probe_inputs.auth_dir.clone();
 
     tracing::info!(
         "Scan job created: {} targets × {} templates = {} total checks",

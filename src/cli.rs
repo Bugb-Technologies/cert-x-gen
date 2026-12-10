@@ -458,8 +458,105 @@ pub enum Commands {
         json: bool,
     },
 
+    /// Keep the identities templates test with.
+    ///
+    /// A template names roles (`@requires_identities: {"attacker":"alice"}`);
+    /// this store holds each profile's headers and cookies, and `cxg scan
+    /// --auth alice` hands them to the template in `CERT_X_GEN_IDENTITIES`,
+    /// the same way for every language. No browser: capture a session
+    /// elsewhere and import its storage_state, or add headers and cookies.
+    /// Profiles are shared with `cxg pentest auth`.
+    Auth(AuthCommand),
+
     /// Display version information
     Version,
+}
+
+/// `cxg auth`
+#[derive(Debug, Clone, Parser)]
+pub struct AuthCommand {
+    #[command(subcommand)]
+    pub action: AuthAction,
+
+    /// Profile store directory (default ~/.cert-x-gen/auth, or under CERT_X_GEN_HOME)
+    #[arg(long, global = true)]
+    pub auth_dir: Option<PathBuf>,
+}
+
+/// `cxg auth` subcommands
+#[derive(Debug, Clone, Subcommand)]
+pub enum AuthAction {
+    /// Save an identity from headers and cookies.
+    ///
+    ///     cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
+    ///     cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
+    Add {
+        /// Profile name (letters, digits, '.', '_', '-')
+        #[arg(long)]
+        profile: String,
+        /// Target URL this identity authenticates against
+        #[arg(long)]
+        target: String,
+        /// Request header, 'Name: value' (repeatable)
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// Cookie for the target's host, 'name=value' (repeatable)
+        #[arg(long = "cookie", value_name = "NAME=VALUE")]
+        cookies: Vec<String>,
+        /// Bearer token (prefer --bearer-env: a flag value lands in shell history)
+        #[arg(long)]
+        bearer: Option<String>,
+        /// Read the bearer token from this environment variable
+        #[arg(long, value_name = "VAR")]
+        bearer_env: Option<String>,
+    },
+    /// Import a browser session exported as a Playwright storage_state.
+    ///
+    ///     cxg auth import --profile alice --target https://uat.example.com --storage-state state.json
+    Import {
+        /// Profile name
+        #[arg(long)]
+        profile: String,
+        /// Target URL this session authenticates against
+        #[arg(long)]
+        target: String,
+        /// storage_state JSON file, or '-' for stdin
+        #[arg(long, value_name = "FILE")]
+        storage_state: String,
+        /// Extra request header, 'Name: value' (repeatable)
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+    },
+    /// List saved identities: names, targets and fingerprints, never secrets.
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a saved identity still works: GET the target with it.
+    ///
+    /// Exit 0 when the session is alive, 1 when the target refused it, 2 when
+    /// it could not be checked.
+    Verify {
+        /// Profile name
+        #[arg(long)]
+        profile: String,
+        /// Target URL (default: the one saved with the profile)
+        #[arg(long)]
+        target: Option<String>,
+        /// Authenticated path to request (default: the profile's saved liveness path, else /)
+        #[arg(long)]
+        path: Option<String>,
+        /// Status codes that mean alive (default: any 2xx)
+        #[arg(long = "expect-status", value_delimiter = ',')]
+        expect_status: Vec<u16>,
+    },
+    /// Delete a saved identity.
+    Remove {
+        /// Profile name
+        #[arg(long)]
+        profile: String,
+    },
 }
 
 /// `cxg build` — produce an instrumented build of a compiled target.
@@ -1757,7 +1854,9 @@ pub struct ProbeInputs {
     )]
     pub codebase: PathBuf,
 
-    /// Comma-separated auth profile names previously captured via `cxg pentest auth`.
+    /// Comma-separated auth profile names saved with `cxg auth` or `cxg pentest auth`.
+    /// Scanner templates in any language test as these through
+    /// `CERT_X_GEN_IDENTITIES`, and may use no other saved profile.
     /// Probes that need multiple identities (IDOR cross-user, session-replay-against-
     /// victim) require ≥2 profiles. The lowest-privilege identity is auto-selected as
     /// the actor for privesc-class probes.
@@ -1769,7 +1868,7 @@ pub struct ProbeInputs {
         default_value = "",
         help_heading = "Authentication",
         display_order = 11,
-        help = "Comma-separated captured auth profiles; empty = first-class anonymous (no-login) run on a clean unauthenticated surface with real anonymous probes and auth-only checks reported not-run. Empty does not imply interactive capture; use --interactive-auth"
+        help = "Comma-separated saved auth profiles (cxg auth); scanner templates get them in CERT_X_GEN_IDENTITIES. Empty = first-class anonymous (no-login) run on a clean unauthenticated surface with real anonymous probes and auth-only checks reported not-run. Empty does not imply interactive capture; use --interactive-auth"
     )]
     pub auth: String,
 

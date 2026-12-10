@@ -1,0 +1,279 @@
+//! `cxg auth`: add, import, list, verify and remove identities.
+//!
+//! The store itself is `cert_x_gen::auth`. Nothing here prints a header,
+//! cookie or token value: output names profiles, header names, cookie counts
+//! and fingerprints.
+
+use crate::cli::{AuthAction, AuthCommand};
+use cert_x_gen::auth::{AuthStore, Profile};
+use cert_x_gen::error::{Error, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Read;
+
+/// Run one `cxg auth` command and return the process exit code.
+pub async fn run(cmd: AuthCommand) -> Result<i32> {
+    let store = AuthStore::new(cmd.auth_dir);
+    match cmd.action {
+        AuthAction::Add {
+            profile,
+            target,
+            headers,
+            cookies,
+            bearer,
+            bearer_env,
+        } => {
+            let url = parse_target(&target)?;
+            let mut header_map = parse_headers(&headers)?;
+            let token = match (bearer, bearer_env) {
+                (Some(t), None) => Some(t),
+                (None, Some(var)) => Some(std::env::var(&var).map_err(|_| {
+                    Error::config(format!(
+                        "--bearer-env: environment variable {var} is not set"
+                    ))
+                })?),
+                (Some(_), Some(_)) => {
+                    return Err(Error::config("use --bearer or --bearer-env, not both"))
+                }
+                (None, None) => None,
+            };
+            if let Some(token) = token {
+                header_map.insert("Authorization".into(), format!("Bearer {}", token.trim()));
+            }
+            let state = if cookies.is_empty() {
+                None
+            } else {
+                Some(cookie_state(&url, &cookies)?)
+            };
+            store.save(&profile, &target, &header_map, state.as_ref())?;
+            let saved = store.load(&profile)?;
+            eprintln!(
+                "saved '{}' in {} ({} header(s), {} cookie(s), {})",
+                profile,
+                store.dir().display(),
+                saved.headers.len(),
+                saved.cookies_for(None).len(),
+                saved.fingerprint()
+            );
+            Ok(0)
+        }
+        AuthAction::Import {
+            profile,
+            target,
+            storage_state,
+            headers,
+        } => {
+            parse_target(&target)?;
+            let raw = if storage_state == "-" {
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf)?;
+                buf
+            } else {
+                std::fs::read_to_string(&storage_state)?
+            };
+            let state: Value = serde_json::from_str(&raw)
+                .map_err(|e| Error::config(format!("storage_state is not valid JSON: {e}")))?;
+            if !state.is_object()
+                || (state.get("cookies").is_none() && state.get("origins").is_none())
+            {
+                return Err(Error::config(
+                    "this does not look like a Playwright storage_state (no 'cookies' or 'origins')",
+                ));
+            }
+            store.save(&profile, &target, &parse_headers(&headers)?, Some(&state))?;
+            let saved = store.load(&profile)?;
+            eprintln!(
+                "imported '{}' ({} cookie(s), {})",
+                profile,
+                saved.cookies_for(None).len(),
+                saved.fingerprint()
+            );
+            Ok(0)
+        }
+        AuthAction::List { json: as_json } => {
+            let mut rows = Vec::new();
+            for name in store.list()? {
+                rows.push(match store.load(&name) {
+                    Ok(p) => summary(&p),
+                    Err(e) => json!({"profile": name, "error": e.to_string()}),
+                });
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"dir": store.dir(), "profiles": rows}))?
+                );
+            } else if rows.is_empty() {
+                println!("no identities in {}", store.dir().display());
+            } else {
+                for r in rows {
+                    println!(
+                        "{}  {}  {}  headers=[{}] cookies={}",
+                        r["profile"].as_str().unwrap_or_default(),
+                        r["target"].as_str().unwrap_or("-"),
+                        r["fingerprint"].as_str().unwrap_or("-"),
+                        r["header_names"]
+                            .as_array()
+                            .map(|a| a
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        r["cookies"].as_u64().unwrap_or(0),
+                    );
+                }
+            }
+            Ok(0)
+        }
+        AuthAction::Verify {
+            profile,
+            target,
+            path,
+            expect_status,
+        } => verify(&store, &profile, target, path, expect_status).await,
+        AuthAction::Remove { profile } => {
+            if store.remove(&profile)? {
+                eprintln!("removed '{profile}'");
+                Ok(0)
+            } else {
+                eprintln!("no identity named '{profile}' in {}", store.dir().display());
+                Ok(1)
+            }
+        }
+    }
+}
+
+fn summary(p: &Profile) -> Value {
+    json!({
+        "profile": p.name,
+        "target": p.target,
+        "kind": p.kind,
+        "fingerprint": p.fingerprint(),
+        "header_names": p.headers.keys().collect::<Vec<_>>(),
+        "cookies": p.cookies_for(None).len(),
+    })
+}
+
+// @comment -- "sends a saved credential to the profile's own target (or the one the operator names) to check it is still accepted; redirects are not followed so a credential is never carried to a second host"
+async fn verify(
+    store: &AuthStore,
+    name: &str,
+    target: Option<String>,
+    path: Option<String>,
+    expect: Vec<u16>,
+) -> Result<i32> {
+    let profile = match store.load(name) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("could not load '{name}': {e}");
+            return Ok(2);
+        }
+    };
+    if profile.kind != "storage_state" {
+        eprintln!(
+            "'{name}' is a desktop identity (kind={}); it cannot be checked over HTTP",
+            profile.kind
+        );
+        return Ok(2);
+    }
+    let base = target.unwrap_or_else(|| profile.target.clone());
+    let mut url = match parse_target(&base) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("cannot verify '{name}': {e}");
+            return Ok(2);
+        }
+    };
+    if let Some(p) = path.or_else(|| profile.liveness_path.clone()) {
+        url = match url.join(&p) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("bad --path {p}: {e}");
+                return Ok(2);
+            }
+        };
+    }
+    let expect = if expect.is_empty() {
+        profile.liveness_expected_status.clone().unwrap_or_default()
+    } else {
+        expect
+    };
+    let identity = profile.identity(Some(&url));
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| Error::config(e.to_string()))?;
+    let mut request = client.get(url.clone());
+    if let Some(headers) = identity["headers"].as_object() {
+        for (k, v) in headers {
+            if let Some(v) = v.as_str() {
+                request = request.header(k.as_str(), v);
+            }
+        }
+    }
+    let status = match request.send().await {
+        Ok(r) => r.status().as_u16(),
+        Err(e) => {
+            eprintln!("could not reach {url}: {e}");
+            return Ok(2);
+        }
+    };
+    let alive = if expect.is_empty() {
+        (200..300).contains(&status)
+    } else {
+        expect.contains(&status)
+    };
+    if alive {
+        eprintln!("'{name}' is alive at {url} (HTTP {status})");
+        Ok(0)
+    } else {
+        eprintln!("'{name}' was refused at {url} (HTTP {status}); re-capture or re-add it");
+        Ok(1)
+    }
+}
+
+fn parse_target(target: &str) -> Result<url::Url> {
+    let url = url::Url::parse(target)
+        .map_err(|e| Error::config(format!("--target must be a URL ({target}): {e}")))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(Error::config(format!(
+            "--target must be an http(s) URL with a host: {target}"
+        )));
+    }
+    Ok(url)
+}
+
+fn parse_headers(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    raw.iter()
+        .map(|h| {
+            let (k, v) = h
+                .split_once(':')
+                .ok_or_else(|| Error::config("--header must look like 'Name: value'"))?;
+            let k = k.trim();
+            if k.is_empty() {
+                return Err(Error::config("--header has an empty name"));
+            }
+            Ok((k.to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+/// A storage_state holding the given cookies for the target's host.
+fn cookie_state(url: &url::Url, raw: &[String]) -> Result<Value> {
+    let host = url.host_str().unwrap_or_default();
+    let cookies = raw
+        .iter()
+        .map(|c| {
+            let (k, v) = c
+                .split_once('=')
+                .ok_or_else(|| Error::config("--cookie must look like 'name=value'"))?;
+            Ok(json!({
+                "name": k.trim(), "value": v.trim(), "domain": host, "path": "/",
+                "expires": -1, "httpOnly": false, "secure": url.scheme() == "https", "sameSite": "Lax"
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"cookies": cookies, "origins": []}))
+}

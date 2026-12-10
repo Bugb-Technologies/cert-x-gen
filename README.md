@@ -104,6 +104,7 @@ The full command set:
 | `cxg template` | Manage local templates (list, info, validate, create, add) |
 | `cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
 | `cxg config` | Generate / validate / show configuration |
+| `cxg auth` | Save, import, list, verify and remove the identities templates test as; `cxg scan --auth` hands them to templates in every language |
 | `cxg capabilities` | What this build supports, and which language runtimes are installed (`--json` for callers; see [the template contract](docs/TEMPLATE_CONTRACT.md)) |
 | `cxg version` | Display version information |
 

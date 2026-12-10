@@ -18,6 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   language runtime or declared runtime is missing is recorded as `skipped` with
   `runtime-unavailable(...)` and is not run. Before this, a missing interpreter surfaced
   as an execution error.
+- `cxg auth` (`add`, `import`, `list`, `verify`, `remove`): a browser-free identity store
+  shared with `cxg pentest auth`. `cxg scan --auth alice,bob` now hands those identities
+  to scanner templates in every language as `CERT_X_GEN_IDENTITIES`, keyed by the roles a
+  template declares in `@requires_identities`. A role whose profile was not supplied, or
+  does not load, is `skipped` with `identity-unavailable(...)`. Before this, `--auth` was
+  refused unless JS probes were selected.
+
+### Fixed (bravos-scan branch)
+
+- JavaScript, Go, Rust, Ruby, Perl, PHP, Java, C and C++ templates keep the
+  `metadata.status` they declare, as shell and Python already did. A template that said
+  `skipped` or `errored` used to be recorded as `refuted`.
+- C++ templates link libcurl only when they include `curl/curl.h`.
 
 ### Removed (bravos-scan branch: the scan-only engine for Bravos)
 
