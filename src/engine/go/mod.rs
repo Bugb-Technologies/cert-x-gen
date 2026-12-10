@@ -4,7 +4,7 @@ pub mod modules;
 
 use crate::engine::common::{
     build_env_vars, check_tool_available, create_metadata, execute_command, generate_cache_key,
-    get_cache_dir, parse_findings,
+    get_cache_dir, parse_findings, parse_template_report, TemplateReport,
 };
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
@@ -39,7 +39,7 @@ impl GoEngine {
         template_path: &Path,
         target: &Target,
         context: &Context,
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         let binary_path = self.ensure_binary(template_path).await?;
 
         // Build environment variables
@@ -55,7 +55,11 @@ impl GoEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(&stdout, target, &template_id)
+        let report = parse_template_report(&stdout);
+
+        let findings = parse_findings(&stdout, target, &template_id)?;
+
+        Ok((findings, report))
     }
 
     /// Return a compiled binary for the template, building it if needed.
@@ -331,6 +335,17 @@ impl Template for GoTemplate {
     }
 
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
+        self.engine
+            .execute_go_template(&self.path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         self.engine
             .execute_go_template(&self.path, target, context)
             .await

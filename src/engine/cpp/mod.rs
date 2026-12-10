@@ -2,7 +2,7 @@
 
 use crate::engine::common::{
     build_env_vars, check_tool_available, create_metadata, execute_command, generate_cache_key,
-    get_cache_dir, parse_findings,
+    get_cache_dir, parse_findings, parse_template_report, TemplateReport,
 };
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
@@ -37,7 +37,7 @@ impl CppEngine {
         template_path: &Path,
         target: &Target,
         context: &Context,
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         // Ensure cache directory exists
         tokio::fs::create_dir_all(&self.cache_dir).await?;
 
@@ -79,7 +79,11 @@ impl CppEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(&stdout, target, &template_id)
+        let report = parse_template_report(&stdout);
+
+        let findings = parse_findings(&stdout, target, &template_id)?;
+
+        Ok((findings, report))
     }
 
     /// Compile C++ template to binary
@@ -95,13 +99,21 @@ impl CppEngine {
             ));
         };
 
-        let output = Command::new(compiler)
+        // Link libcurl only for a template that uses it, as the skeleton does.
+        // Linking it unconditionally made every C++ template, even one that
+        // never touches HTTP, fail to build on a machine without libcurl.
+        let source = tokio::fs::read_to_string(source_path).await?;
+        let mut command = Command::new(compiler);
+        command
             .arg(source_path)
             .arg("-o")
             .arg(binary_path)
             .arg("-O2")
-            .arg("-std=c++17")
-            .arg("-lcurl")
+            .arg("-std=c++17");
+        if source.contains("curl/curl.h") {
+            command.arg("-lcurl");
+        }
+        let output = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -154,6 +166,17 @@ struct CppTemplate {
 #[async_trait]
 impl Template for CppTemplate {
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
+        self.engine
+            .execute_cpp_template(&self.path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         self.engine
             .execute_cpp_template(&self.path, target, context)
             .await

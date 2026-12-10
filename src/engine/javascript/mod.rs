@@ -1,6 +1,9 @@
 //! JavaScript template engine implementation
 
-use crate::engine::common::{build_env_vars, create_metadata, execute_command, parse_findings};
+use crate::engine::common::{
+    build_env_vars, create_metadata, execute_command, parse_findings, parse_template_report,
+    TemplateReport,
+};
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
 use crate::types::{Context, Finding, Protocol, Target, TemplateLanguage};
@@ -30,7 +33,7 @@ impl JavaScriptEngine {
         template_path: &Path,
         target: &Target,
         context: &Context,
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         tracing::debug!("JavaScript engine executing template: {:?}", template_path);
 
         // Build environment variables
@@ -61,7 +64,11 @@ impl JavaScriptEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(json_str, target, &template_id)
+        let report = parse_template_report(json_str);
+
+        let findings = parse_findings(json_str, target, &template_id)?;
+
+        Ok((findings, report))
     }
 }
 
@@ -95,6 +102,22 @@ impl Template for JavaScriptTemplate {
     }
 
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
+        if self.probe_contract {
+            return Err(Error::config(
+                "JS probe contracts require the pentest engine; Node execution is refused",
+            ));
+        }
+        self.engine
+            .execute_js_template(&self.path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         if self.probe_contract {
             return Err(Error::config(
                 "JS probe contracts require the pentest engine; Node execution is refused",

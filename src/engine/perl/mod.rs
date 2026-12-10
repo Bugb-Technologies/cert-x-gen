@@ -1,6 +1,9 @@
 //! Perl template engine implementation
 
-use crate::engine::common::{build_env_vars, create_metadata, execute_command, parse_findings};
+use crate::engine::common::{
+    build_env_vars, create_metadata, execute_command, parse_findings, parse_template_report,
+    TemplateReport,
+};
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
 use crate::types::{Context, Finding, Protocol, Target, TemplateLanguage};
@@ -30,7 +33,7 @@ impl PerlEngine {
         template_path: &Path,
         target: &Target,
         context: &Context,
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         tracing::debug!("Perl engine executing template: {:?}", template_path);
 
         // Build environment variables
@@ -51,7 +54,11 @@ impl PerlEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(&stdout, target, &template_id)
+        let report = parse_template_report(&stdout);
+
+        let findings = parse_findings(&stdout, target, &template_id)?;
+
+        Ok((findings, report))
     }
 }
 
@@ -80,6 +87,17 @@ struct PerlTemplate {
 #[async_trait]
 impl Template for PerlTemplate {
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
+        self.engine
+            .execute_perl_template(&self.path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         self.engine
             .execute_perl_template(&self.path, target, context)
             .await

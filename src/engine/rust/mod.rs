@@ -2,7 +2,7 @@
 
 use crate::engine::common::{
     build_env_vars, create_metadata, execute_command, generate_cache_key, get_cache_dir,
-    parse_findings,
+    parse_findings, parse_template_report, TemplateReport,
 };
 use crate::error::{Error, Result};
 use crate::template::{Template, TemplateEngine};
@@ -37,7 +37,7 @@ impl RustEngine {
         template_path: &Path,
         target: &Target,
         context: &Context,
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         // Ensure cache directory exists
         tokio::fs::create_dir_all(&self.cache_dir).await?;
 
@@ -70,7 +70,11 @@ impl RustEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        parse_findings(&stdout, target, &template_id)
+        let report = parse_template_report(&stdout);
+
+        let findings = parse_findings(&stdout, target, &template_id)?;
+
+        Ok((findings, report))
     }
 
     /// Compile Rust template to binary
@@ -170,6 +174,17 @@ struct RustTemplate {
 #[async_trait]
 impl Template for RustTemplate {
     async fn execute(&self, target: &Target, context: &Context) -> Result<Vec<Finding>> {
+        self.engine
+            .execute_rust_template(&self.path, target, context)
+            .await
+            .map(|(findings, _)| findings)
+    }
+
+    async fn execute_with_status(
+        &self,
+        target: &Target,
+        context: &Context,
+    ) -> Result<(Vec<Finding>, TemplateReport)> {
         self.engine
             .execute_rust_template(&self.path, target, context)
             .await

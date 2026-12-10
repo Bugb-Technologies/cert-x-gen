@@ -299,6 +299,48 @@ fn python_templates_keep_declared_skipped_and_errored_statuses() {
     assert_eq!(row.detail, "python declared errored");
 }
 
+/// Every code engine, not only shell and Python, keeps a status the template
+/// declared. Before this, the other nine engines dropped `metadata.status`, so
+/// a template that said it could not run and printed no findings was recorded
+/// as `refuted`, which reads as "tested and not exploitable".
+#[test]
+fn every_code_engine_keeps_a_declared_errored_status() {
+    let cases = [
+        ("javascript-errored.js", "javascript", &["node"][..]),
+        ("ruby-errored.rb", "ruby", &["ruby"][..]),
+        ("perl-errored.pl", "perl", &["perl"][..]),
+        ("php-errored.php", "php", &["php"][..]),
+        ("go-errored.go", "go", &["go"][..]),
+        ("rust-errored.rs", "rust", &["rustc"][..]),
+        ("JavaErrored.java", "java", &["javac", "java"][..]),
+        ("c-errored.c", "c", &["gcc"][..]),
+        ("cpp-errored.cpp", "cpp", &["g++"][..]),
+    ];
+    let mut ran = 0;
+    for (fixture, lang, needs) in cases {
+        if let Some(missing) = needs.iter().find(|p| which(p).is_none()) {
+            eprintln!("skipping {lang}: {missing} is not installed here");
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = scan(dir.path(), fixture, &[], &cli_scope(Path::new("/bin/echo")));
+        let row = out.single();
+        assert_eq!(row.status, "errored", "{lang}: {}", row.detail);
+        assert!(row.declared_by_template, "{lang}");
+        assert_eq!(row.detail, format!("{lang} declared errored"));
+        ran += 1;
+    }
+    assert!(ran > 0, "no language runtime was installed to test with");
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(program))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
 /// `--context` preserves JSON values while keeping JSON strings as strings,
 /// which is the backwards-compatible representation for existing templates.
 #[test]
