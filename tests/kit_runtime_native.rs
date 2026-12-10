@@ -96,6 +96,7 @@ fn serve() -> u16 {
             };
             let code = match path.as_str() {
                 "/go" => 302,
+                "/boom" => 500,
                 "/api/file/9" if !auth.is_empty() => 200,
                 "/api/stats" => 200,
                 "/api/private" if auth.is_empty() => 401,
@@ -1273,4 +1274,260 @@ fn agrees_with_python(
         disagreements.join("\n"),
         session.display()
     );
+}
+
+/// Run the native engine once over `kits` with `extra` arguments; returns the process
+/// output and the engine session directory, if one was written.
+fn native_scan(
+    home: &std::path::Path,
+    target: &str,
+    kits: &std::path::Path,
+    auth: &std::path::Path,
+    extra: &[&str],
+) -> (std::process::Output, Option<std::path::PathBuf>) {
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            target,
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth", "alice", "--auth-dir"])
+        .arg(auth)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join("sess"))
+        .arg("--output")
+        .arg(home.join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.join("sess"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .map(|e| e.path());
+    (output, session)
+}
+
+fn audit_rows(session: &std::path::Path) -> Vec<Value> {
+    fs::read_to_string(session.join("audit.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_scope_file_bounds_every_native_request() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        home.path().join("scope.yaml"),
+        "method_allowlist: [GET]\nmax_requests_per_endpoint: 2\nurl_blocklist: ['/admin']\n",
+    )
+    .unwrap();
+    fs::write(kits.join("bounded.js"), r#"// @id: bounded
+// @vuln_class: idor
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {
+  const seen = [];
+  for (let i = 0; i < 3; i++) { const r = await cxg.fetch('/api/stats'); seen.push(r.blocked === true ? 'blocked' : r.status); }
+  const post = await cxg.fetch('/api/doc/1', {method: 'POST', body: '{}'});
+  const admin = await cxg.fetch('/admin/x');
+  return [{id: 'bounded', confirmed: false, endpoint: 'GET /api/stats', description: 'scope bounds',
+    evidence: {outcome: 'unevaluated', seen, post: post.blocked === true, admin: admin.blocked === true}}];
+}
+"#).unwrap();
+    stamp(&kits);
+    let scope = home.path().join("scope.yaml");
+    let scope = scope.to_str().unwrap();
+    let extra = ["--scope-file", scope, "--attestation", "ticket SEC-1"];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &extra);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let held = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "bounded")
+        .unwrap_or_else(|| panic!("bounded is held: {report:#}"));
+    assert_eq!(
+        held["evidence"]["seen"],
+        serde_json::json!([200, 200, "blocked"]),
+        "{report:#}"
+    );
+    assert_eq!(held["evidence"]["post"], true);
+    assert_eq!(held["evidence"]["admin"], true);
+    let rows = audit_rows(&session);
+    assert_eq!(rows[0]["_event"], "scan_start");
+    assert_eq!(rows[0]["attestation"], "ticket SEC-1");
+    let blocked: Vec<String> = rows
+        .iter()
+        .filter(|r| r["_event"] == "blocked")
+        .map(|r| r["blocked_reason"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        blocked.iter().any(|r| r.contains("per-endpoint budget")),
+        "{blocked:?}"
+    );
+    assert!(blocked.iter().any(|r| r.contains("POST")), "{blocked:?}");
+    assert!(
+        blocked.iter().any(|r| r.contains("blocklist")),
+        "{blocked:?}"
+    );
+    let end = rows.last().unwrap();
+    assert_eq!(end["_event"], "scan_end", "{end}");
+    assert!(report["scope_stats"].is_object(), "{report:#}");
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &extra,
+        &report,
+        &[],
+    );
+}
+
+#[test]
+fn a_five_xx_streak_cuts_the_native_run_short() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        home.path().join("scope.yaml"),
+        "five_xx_streak_threshold: 3\n",
+    )
+    .unwrap();
+    // The kit swallows every error, so only the engine can stop it.
+    fs::write(kits.join("a-boom.js"), "// @id: boom\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { for (let i = 0; i < 5; i++) { try { await cxg.fetch('/boom'); } catch (e) {} } return []; }\n").unwrap();
+    fs::write(kits.join("b-after.js"), "// @id: after\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.fetch('/api/stats'); return []; }\n").unwrap();
+    stamp(&kits);
+    let scope = home.path().join("scope.yaml");
+    let extra = ["--scope-file", scope.to_str().unwrap()];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &extra);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let check = |session: &std::path::Path, engine: &str| {
+        let report: Value =
+            serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap())
+                .unwrap();
+        assert_eq!(report["hard_killed"], true, "{engine}: {report:#}");
+        assert!(
+            report["hard_kill_reason"]
+                .as_str()
+                .unwrap()
+                .contains("5xx streak"),
+            "{engine}: {report:#}"
+        );
+        assert_eq!(report["templates_executed"], 0, "{engine}: {report:#}");
+        let ran: Vec<&str> = report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["template"].as_str().unwrap())
+            .collect();
+        assert_eq!(ran, ["boom"], "{engine}: {report:#}");
+        let rows = audit_rows(session);
+        let booms = rows
+            .iter()
+            .filter(|r| r["_event"] == "request" && r["url"].as_str().unwrap().ends_with("/boom"))
+            .count();
+        assert_eq!(booms, 3, "{engine}: {rows:#?}");
+        let end = rows.last().unwrap();
+        assert_eq!(end["_event"], "scan_end", "{engine}");
+        assert_eq!(end["status"], "truncated", "{engine}: {end}");
+    };
+    check(&session, "native");
+    if let Ok(python) = std::env::var("CXG_DIFF_PYTHON") {
+        let py = Command::new(env!("CARGO_BIN_EXE_cxg"))
+            .current_dir(home.path())
+            .env("CERT_X_GEN_HOME", home.path())
+            .env("HOME", home.path())
+            .env("CXG_NO_BANNER", "1")
+            .env_remove("CXG_KIT_RUNTIME")
+            .env("CXG_PYTHON", &python)
+            .env_remove("CXG_SOURCE")
+            .args([
+                "--disable-update-check",
+                "scan",
+                "--scope",
+                &target,
+                "--template-dir",
+            ])
+            .arg(&kits)
+            .args(["--auth", "alice", "--auth-dir"])
+            .arg(&auth)
+            .args(extra)
+            .arg("--session-dir")
+            .arg(home.path().join("sess-py"))
+            .arg("--output")
+            .arg(home.path().join("out-py.json"))
+            .output()
+            .unwrap();
+        assert_eq!(py.status.code(), Some(3), "Python: {py:?}");
+        let session = fs::read_dir(home.path().join("sess-py"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().join("report.json").is_file())
+            .unwrap_or_else(|| panic!("no Python session: {py:?}"))
+            .path();
+        check(&session, "python");
+    }
+}
+
+#[test]
+fn an_unreadable_scope_file_refuses_the_native_run() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(kits.join("one.js"), "// @id: one\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.fetch('/me'); return []; }\n").unwrap();
+    stamp(&kits);
+    let missing = home.path().join("nope.yaml");
+    let extra = ["--scope-file", missing.to_str().unwrap()];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &extra);
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(session.is_none_or(|s| !s.join("report.json").exists()));
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(stderr.contains("no such file or directory"), "{stderr}");
 }

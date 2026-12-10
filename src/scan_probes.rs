@@ -135,6 +135,8 @@ pub async fn execute(
                             .unwrap_or(900.0),
                     ),
                     destructive_ok: args.probe_run.as_ref().is_some_and(|r| r.destructive_ok),
+                    scope_file: args.probe_inputs.scope_file.clone(),
+                    attestation: args.probe_run.as_ref().and_then(|r| r.attestation.clone()),
                     oast: args.probe_run.as_ref().and_then(|r| {
                         kit_runtime::oast::OastConfig::from_flags(
                             r.oast.as_deref(),
@@ -149,10 +151,7 @@ pub async fn execute(
                 };
                 kit_runtime::run(&native)
                     .await
-                    .map(|code| crate::PentestProcess {
-                        code,
-                        error: String::new(),
-                    })
+                    .map(|(code, error)| crate::PentestProcess { code, error })
             } else {
                 let mut run = if let Some(run) = &args.probe_run {
                     run.as_ref().clone()
