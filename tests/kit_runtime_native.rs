@@ -126,6 +126,16 @@ fn serve() -> u16 {
     port
 }
 
+/// Every kit here is reviewed: give it the stamp a supplied kit must carry to run.
+fn stamp(kits: &std::path::Path) {
+    for entry in fs::read_dir(kits).unwrap().flatten() {
+        let source = fs::read_to_string(entry.path()).unwrap();
+        if !source.contains("// @attach_scheme:") {
+            fs::write(entry.path(), format!("// @attach_scheme: path\n{source}")).unwrap();
+        }
+    }
+}
+
 fn profile(dir: &std::path::Path, name: &str, target: &str) {
     fs::write(
         dir.join(format!("{name}.meta.json")),
@@ -297,8 +307,10 @@ async function cxgProbe(cxg) {{
     .unwrap();
     fs::write(kits.join("dom.js"), "// @id: needs-dom\n// @vuln_class: xss\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.page.goto('/'); return []; }\n").unwrap();
     fs::write(kits.join("direct.js"), "// @id: direct-fetch\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await fetch('http://example.com/'); return []; }\n").unwrap();
+    fs::write(kits.join("stale.js"), "// @attach_scheme: basename\n// @id: stale-stamp\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.fetch('/me'); return []; }\n").unwrap();
     fs::write(kits.join("node.js"), "// @id: node-net\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await import('node:http'); return []; }\n").unwrap();
     fs::write(kits.join("away.js"), "// @id: off-target\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { const r = await cxg.fetch('http://203.0.113.9/x'); return [{id: 'away', confirmed: false, endpoint: 'GET /x', evidence: {blocked: r.blocked === true, blocked_reason: r.blocked_reason}}]; }\n").unwrap();
+    stamp(&kits);
     let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
@@ -477,15 +489,29 @@ async function cxgProbe(cxg) {{
         .unwrap()
         .iter()
         .any(|r| r["template"] == "needs-dom" && r["cause"] == "capability_missing"));
-    // A kit has no network of its own.
-    assert_eq!(status("direct-fetch").as_deref(), Some("errored"));
-    assert!(report["template_errors"]
-        .to_string()
-        .contains("call cxg.fetch, not fetch"));
-    assert_eq!(status("node-net").as_deref(), Some("errored"));
-    assert!(report["template_errors"]
-        .to_string()
-        .contains("ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING"));
+    // A kit that reaches for the network itself is refused before it runs, as Python's
+    // validator refuses it.
+    let refused = |id: &str| {
+        report["probe_refusals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .map(|r| r["reason"].as_str().unwrap().to_string())
+    };
+    assert!(status("direct-fetch").is_none());
+    assert!(refused("direct-fetch")
+        .unwrap()
+        .contains("native network access (fetch) is forbidden"));
+    // A kit written under an earlier attachment scheme is refused until it is reviewed.
+    assert!(status("stale-stamp").is_none());
+    assert!(refused("stale-stamp")
+        .unwrap()
+        .contains("@attach_scheme: path"));
+    assert!(status("node-net").is_none());
+    assert!(refused("node-net")
+        .unwrap()
+        .contains("native network access (import() is forbidden"));
     // An undeclared host is refused by the scope route and never reached.
     assert_eq!(status("off-target").as_deref(), Some("errored"));
     let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
@@ -496,6 +522,25 @@ async function cxgProbe(cxg) {{
         "{audit}"
     );
     assert!(!audit.contains("example.com"));
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice,bob",
+        &[],
+        &report,
+        &[
+            (
+                "template needs-dom",
+                "browser namespaces are never offered natively (D15); Python drives a page",
+            ),
+            (
+                "template needs-socket",
+                "cxg.socket is not in the native runtime; the kit is skipped by name",
+            ),
+        ],
+    );
 }
 
 /// The class-oracle app: `/render?t=A*B` evaluates the product (a template sink) and echoes
@@ -663,6 +708,7 @@ async function cxgProbe(cxg) {{
     ] {
         fs::write(kits.join(file), body).unwrap();
     }
+    stamp(&kits);
     let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
@@ -740,6 +786,16 @@ async function cxgProbe(cxg) {{
         .as_str()
         .unwrap()
         .starts_with("excluded-records oracle:"));
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice,bob",
+        &[],
+        &report,
+        &[],
+    );
 }
 
 /// The race app: `POST /redeem` checks whether the voucher was used, waits, then credits 10
@@ -863,6 +919,7 @@ async function cxgProbe(cxg) {{
         kit("race-fixed", "/redeem-fixed", "/wallet-fixed"),
     )
     .unwrap();
+    stamp(&kits);
     let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
@@ -931,6 +988,16 @@ async function cxgProbe(cxg) {{
         .map(|t| t["requests"].as_u64().unwrap_or(0))
         .sum();
     assert!(through >= 10, "{:#}", out["egress"]);
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &[],
+        &report,
+        &[],
+    );
 }
 
 /// The SSRF app: `GET /fetch?u=URL` fetches `URL` server-side; `GET /fetch-fixed?u=URL`
@@ -1021,6 +1088,7 @@ async function cxgProbe(cxg) {{
         kit("ssrf-fixed", "/fetch-fixed", "ssrf-2"),
     )
     .unwrap();
+    stamp(&kits);
     let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
@@ -1078,4 +1146,131 @@ async function cxgProbe(cxg) {{
     assert!(fixed["evidence"]["oast"].is_null(), "{fixed:#}");
     let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
     assert_eq!(audit.matches("\"OAST_POLL\"").count(), 2, "{audit}");
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &["--oast-listener", "127.0.0.1"],
+        &report,
+        &[],
+    );
+}
+
+/// Each finding id with the ledger it landed in, its proof status and class; each template
+/// with its execution status; the templates that did not run. What a verdict is, and
+/// nothing about how it was reached.
+fn verdicts(report: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for ledger in [
+        "confirmed_findings",
+        "mitigation_verifications",
+        "ambiguous",
+    ] {
+        for f in report[ledger].as_array().into_iter().flatten() {
+            out.insert(
+                format!("finding {}", f["id"].as_str().unwrap_or("?")),
+                format!("{ledger} {} {}", f["proof_status"], f["vuln_class"]),
+            );
+        }
+    }
+    for r in report["probe_executions"].as_array().into_iter().flatten() {
+        out.insert(
+            format!("template {}", r["template"].as_str().unwrap_or("?")),
+            r["status"].to_string(),
+        );
+    }
+    for r in report["probe_refusals"].as_array().into_iter().flatten() {
+        out.insert(
+            format!("template {}", r["template"].as_str().unwrap_or("?")),
+            "refused".into(),
+        );
+    }
+    for r in report["not_run"].as_array().into_iter().flatten() {
+        out.insert(
+            format!("template {}", r["template"].as_str().unwrap_or("?")),
+            "not_run".into(),
+        );
+    }
+    out
+}
+
+/// D15's flip gate: with `CXG_DIFF_PYTHON` naming a Python that has the pentest
+/// requirements (and Chromium for playwright), the same kits run under the Python engine
+/// and every verdict must match the native run's. `expected` names the entries where the
+/// two runtimes deliberately differ, each with the reason. Skipped when unset.
+#[allow(clippy::too_many_arguments)]
+fn agrees_with_python(
+    home: &std::path::Path,
+    target: &str,
+    kits: &std::path::Path,
+    auth: &std::path::Path,
+    identities: &str,
+    extra: &[&str],
+    native: &Value,
+    expected: &[(&str, &str)],
+) {
+    let Ok(python) = std::env::var("CXG_DIFF_PYTHON") else {
+        eprintln!("differential skipped: CXG_DIFF_PYTHON is not set");
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", &python)
+        .env_remove("CXG_SOURCE")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            target,
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth", identities, "--auth-dir"])
+        .arg(auth)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join("sess-py"))
+        .arg("--output")
+        .arg(home.join("out-py.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.join("sess-py"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.path().join("report.json").is_file())
+        .unwrap_or_else(|| panic!("no Python session: {output:?}"))
+        .path();
+    let python_report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let (ours, theirs) = (verdicts(native), verdicts(&python_report));
+    let mut disagreements = Vec::new();
+    for key in ours
+        .keys()
+        .chain(theirs.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let (a, b) = (ours.get(key), theirs.get(key));
+        if a != b && !expected.iter().any(|(k, _)| k == key) {
+            disagreements.push(format!("{key}: native {a:?}, python {b:?}"));
+        }
+    }
+    if !disagreements.is_empty() {
+        let keep = std::env::temp_dir().join("cxg-diff-last");
+        let _ = fs::remove_dir_all(&keep);
+        let _ = Command::new("cp").arg("-r").arg(home).arg(&keep).status();
+    }
+    assert!(
+        disagreements.is_empty(),
+        "native and Python disagree:\n{}\n(Python session {})",
+        disagreements.join("\n"),
+        session.display()
+    );
 }

@@ -134,6 +134,7 @@ pub async fn execute(
                             .filter(|t| *t > 0.0)
                             .unwrap_or(900.0),
                     ),
+                    destructive_ok: args.probe_run.as_ref().is_some_and(|r| r.destructive_ok),
                     oast: args.probe_run.as_ref().and_then(|r| {
                         kit_runtime::oast::OastConfig::from_flags(
                             r.oast.as_deref(),

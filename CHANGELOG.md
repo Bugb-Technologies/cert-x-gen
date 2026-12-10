@@ -65,6 +65,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when set), decrypts its interactions with the key cxg holds, and deregisters at the end of
   the run; a server that refuses falls through to the next, and none accepting leaves the
   session inject-only with the reason.
+- Native kit runtime: the supplied-kit gate. Before any kit runs, cxg applies the same checks
+  the Python replay does: a kit that fails validation, carries no current
+  `// @attach_scheme: path` stamp, or needs more captured identities than the run supplied
+  is refused with its reason in the report's `probe_refusals`, and a run with no admissible
+  kit exits 4. Only identities that load as captured sessions count. The checks are a port
+  of `pentest/validator.py` and `pentest/scan_replay.py`, held to them by 380 vectors in
+  `tests/kit_preflight_parity.rs`. With `CXG_DIFF_PYTHON` set, each native scenario also
+  runs under Python and fails on any verdict the two engines disagree on, apart from the
+  browser and socket kits the native runtime skips by name.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
@@ -103,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (bravos-scan branch)
 
+- Python kit engine: the cross-identity overlap stamp, the credential stamp for `auth_api`
+  and the missing-authentication replay are now keyed on the template's class, the one
+  triage judges a finding by. A kit that left `vuln_class` out of its finding, the usual
+  shape, had a real overlap or exposed endpoint held as unverified. Found by the
+  native runtime's differential run.
 - JavaScript, Go, Rust, Ruby, Perl, PHP, Java, C and C++ templates keep the
   `metadata.status` they declare, as shell and Python already did. A template that said
   `skipped` or `errored` used to be recorded as `refuted`.
