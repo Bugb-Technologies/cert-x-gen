@@ -1,0 +1,1505 @@
+//! Native kit runtime (D15): an existing Bravos JS kit runs in Node with no browser,
+//! and cxg makes every request the kit asks for.
+//!
+//! Off unless `CXG_KIT_RUNTIME=native`. It writes the same `report.json` and
+//! `audit.jsonl` the Python engine writes, so `scan_probes` and Bravos read a native
+//! run exactly as they read a Python one. The verdict checks are ports of
+//! `pentest/mutator.py` and `pentest/js_engine.py`; a check not yet ported leaves its
+//! findings ambiguous, never confirmed or refuted.
+//!
+//! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
+
+pub mod kit;
+pub mod policy;
+pub mod triage;
+
+use crate::auth::AuthStore;
+use crate::error::{Error, Result};
+use kit::{Kit, ANONYMOUS_IDENTITY, BRIDGE_NAMESPACES, NATIVE_CAPABILITIES};
+use policy::{budget_path, ResponseClassifier};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const RUNNER: &str = include_str!("runner.mjs");
+
+/// The switch that selects this runtime.
+pub const SWITCH: &str = "CXG_KIT_RUNTIME";
+
+/// Whether `CXG_KIT_RUNTIME=native` is set.
+pub fn enabled() -> bool {
+    std::env::var(SWITCH).is_ok_and(|v| v == "native")
+}
+
+const PRIVESC_LIKE_CLASSES: &[&str] = &[
+    "idor",
+    "privilege_escalation",
+    "rate_limit_bypass",
+    "users_api",
+    "records_api",
+    "transactions_api",
+    "sensitive_data_exposure",
+    "security_events_api",
+    "service_health_api",
+    "stats_api",
+    "metrics_info_disclosure",
+    "csrf",
+    "session_replay",
+];
+
+const TITLE_MAX: usize = 240;
+const BODY_CAP: usize = 8 * 1024 * 1024;
+
+/// One native run against one target.
+#[derive(Debug, Clone)]
+pub struct NativeRun {
+    /// The HTTP(S) target.
+    pub target: String,
+    /// Staged kit files.
+    pub kits: Vec<PathBuf>,
+    /// Saved profile names (`--auth`).
+    pub auth: Vec<String>,
+    /// Profile store (`--auth-dir`).
+    pub auth_dir: Option<PathBuf>,
+    /// Where `report.json` and `audit.jsonl` go.
+    pub session: PathBuf,
+    /// The scope route, or the operator's proxy.
+    pub proxy: Option<String>,
+    /// Per-kit ceiling.
+    pub template_timeout: Duration,
+}
+
+struct Member {
+    name: String,
+    label: Option<String>,
+    tier: Option<i64>,
+    persona: Option<String>,
+    cohort: Option<String>,
+    anonymous: bool,
+    store: Option<crate::auth::Profile>,
+    dead: Option<String>,
+}
+
+impl Member {
+    fn descriptor(&self, index: usize) -> Value {
+        json!({"name": self.name, "label": self.label, "index": index, "tier": self.tier,
+            "tierSource": self.tier.map(|_| "operator"), "persona": self.persona, "cohort": self.cohort})
+    }
+
+    fn headers(&self, url: &str) -> BTreeMap<String, String> {
+        let Some(profile) = &self.store else {
+            return BTreeMap::new();
+        };
+        let parsed = url::Url::parse(url).ok();
+        let identity = profile.identity(parsed.as_ref());
+        identity
+            .get("headers")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+struct Audit(std::fs::File);
+
+impl Audit {
+    #[allow(clippy::too_many_arguments)]
+    fn request(
+        &mut self,
+        identity: &str,
+        template: &str,
+        method: &str,
+        url: &str,
+        status: u16,
+        ms: f64,
+        blocked: &str,
+        failure: &str,
+        actor: &str,
+        purpose: &str,
+    ) {
+        let mut row = json!({"_event": if blocked.is_empty() { "request" } else { "blocked" },
+            "ts": now(), "identity": identity, "template_id": template,
+            "method": method.to_uppercase(), "url": url, "status": status,
+            "duration_ms": (ms * 10.0).round() / 10.0,
+            "blocked_reason": if blocked.is_empty() { Value::Null } else { json!(blocked) },
+            "actor": actor, "purpose": purpose});
+        if !failure.is_empty() {
+            row["failure_reason"] = json!(failure);
+        }
+        self.write(row);
+    }
+
+    fn write(&mut self, row: Value) {
+        let _ = writeln!(self.0, "{row}");
+    }
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// `bridge.resolve_http_url`: a relative path keeps the target's prefix, and dot
+/// segments (percent-encoded ones included) are resolved before scope is checked.
+pub fn resolve_http_url(target: &str, value: &str) -> String {
+    let value = value.trim().replace('\\', "/");
+    let absolute = value.starts_with("//") || url::Url::parse(&value).is_ok();
+    let resolved = if absolute {
+        match url::Url::parse(target).and_then(|t| t.join(&value)) {
+            Ok(u) => u.to_string(),
+            Err(_) => return value,
+        }
+    } else {
+        format!(
+            "{}{}",
+            target.trim_end_matches('/'),
+            if value.starts_with('/') {
+                value.clone()
+            } else {
+                format!("/{value}")
+            }
+        )
+    };
+    let Ok(mut url) = url::Url::parse(&resolved) else {
+        return resolved;
+    };
+    url.set_fragment(None);
+    url.to_string()
+}
+
+fn origin(url: &str) -> Option<(String, String, u16)> {
+    let u = url::Url::parse(url).ok()?;
+    Some((
+        u.scheme().to_lowercase(),
+        u.host_str()?.to_lowercase(),
+        u.port_or_known_default()?,
+    ))
+}
+
+/// `JsEngine._request_observation`'s request key.
+fn request_key(
+    transport: &str,
+    method: &str,
+    url: &str,
+    body: &Value,
+    headers: &Map<String, Value>,
+) -> String {
+    let body = match body {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| body.clone()),
+        other => other.clone(),
+    };
+    let comparable: Map<String, Value> = headers
+        .iter()
+        .map(|(k, v)| (k.to_lowercase(), v.clone()))
+        .filter(|(k, _)| k != "authorization" && k != "cookie")
+        .collect();
+    let material = py_json(&json!([
+        transport,
+        method.to_uppercase(),
+        url,
+        body,
+        comparable,
+        Value::Null
+    ]));
+    hex::encode(Sha256::digest(material.as_bytes()))
+}
+
+/// `json.dumps(value, sort_keys=True)`: `", "` and `": "` separators, ASCII-escaped.
+fn py_json(value: &Value) -> String {
+    let mut out = String::new();
+    write_py(value, &mut out);
+    out
+}
+
+fn write_py(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            out.push('{');
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py(&Value::String((*k).clone()), out);
+                out.push_str(": ");
+                write_py(&map[*k], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py(v, out);
+            }
+            out.push(']');
+        }
+        Value::String(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    '\u{8}' => out.push_str("\\b"),
+                    '\u{c}' => out.push_str("\\f"),
+                    c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                        let mut buf = [0u16; 2];
+                        for unit in c.encode_utf16(&mut buf) {
+                            out.push_str(&format!("\\u{unit:04x}"));
+                        }
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+fn discard_template_stamps(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| {
+                !(k.starts_with("_cxg_") || k == "oracle_routed_from" || k == "original_claim")
+            });
+            for v in map.values_mut() {
+                discard_template_stamps(v);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(discard_template_stamps),
+        _ => {}
+    }
+}
+
+/// `JsEngine._stamp_reserved`.
+fn stamp_reserved(f: &mut Map<String, Value>, key: &str, value: Value) {
+    if let Some(Value::Object(ev)) = f.get_mut("evidence") {
+        ev.remove(key);
+    }
+    if !triage::truthy(&value) {
+        return;
+    }
+    let ev_raw = f.get("evidence").cloned().unwrap_or(Value::Null);
+    let mut ev = if !triage::truthy(&ev_raw) {
+        if f.get("confirmed") == Some(&Value::Bool(true)) {
+            return;
+        }
+        Map::new()
+    } else if let Value::Object(o) = ev_raw {
+        o
+    } else {
+        let mut m = Map::new();
+        m.insert("_raw_evidence".into(), json!(py_str(&ev_raw)));
+        m
+    };
+    ev.insert(key.into(), value);
+    f.insert("evidence".into(), Value::Object(ev));
+}
+
+fn py_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+struct Engine<'a> {
+    run: &'a NativeRun,
+    roster: Vec<Member>,
+    client: reqwest::Client,
+    audit: Audit,
+    classifier: ResponseClassifier,
+    observations: Vec<Value>,
+    actors: Vec<String>,
+    failures: Vec<Value>,
+    liveness: HashMap<String, Value>,
+    total_requests: u64,
+}
+
+impl Engine<'_> {
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.roster.iter().position(|m| m.name == name)
+    }
+
+    fn actor_entry(&self, name: &str) -> Option<Value> {
+        let index = self.index_of(name)?;
+        let m = &self.roster[index];
+        Some(
+            json!({"profile": m.name, "label": m.label.clone().unwrap_or_default(), "tier": m.tier, "index": index}),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch(
+        &mut self,
+        template: &str,
+        idx: usize,
+        transport: &str,
+        method: &str,
+        path: &str,
+        body: Value,
+        headers: Map<String, Value>,
+    ) -> Value {
+        let url = resolve_http_url(&self.run.target, path);
+        let profile = self.roster[idx].name.clone();
+        let blocked = |reason: &str| {
+            json!({"status": 0, "headers": {}, "body_text": "", "body_json": null,
+                "blocked": true, "blocked_reason": reason})
+        };
+        if self.run.proxy.is_none() && origin(&url) != origin(&self.run.target) {
+            let reason = "scope: the URL is outside the target origin";
+            self.audit.request(
+                &profile, template, method, &url, 0, 0.0, reason, "", "template", "probe",
+            );
+            return blocked(reason);
+        }
+        self.actors.push(profile.clone());
+        let mut send_headers = self.roster[idx].headers(&url);
+        for (k, v) in &headers {
+            send_headers.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
+            let v = py_str(v);
+            if !v.is_empty() {
+                send_headers.insert(k.clone(), v);
+            }
+        }
+        let body_text = match &body {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            other => {
+                if !send_headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("content-type"))
+                {
+                    send_headers.insert("Content-Type".into(), "application/json".into());
+                }
+                Some(other.to_string())
+            }
+        };
+        let Ok(verb) = reqwest::Method::from_bytes(method.as_bytes()) else {
+            return blocked("invalid HTTP method");
+        };
+        let mut request = self.client.request(verb, &url);
+        for (k, v) in &send_headers {
+            request = request.header(k.as_str(), v.as_str());
+        }
+        if let Some(text) = body_text {
+            request = request.body(text);
+        }
+        let started = Instant::now();
+        self.total_requests += 1;
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let reason = format!("request failed: {e}");
+                self.audit.request(
+                    &profile, template, method, &url, 0, ms, "", &reason, "template", "probe",
+                );
+                self.failures.push(
+                    json!({"template": template, "method": method, "url": url, "reason": reason}),
+                );
+                return json!({"status": 0, "headers": {}, "body_text": "", "body_json": null,
+                    "error": reason});
+            }
+        };
+        let status = response.status().as_u16();
+        let final_url = response.url().to_string();
+        let mut response_headers = BTreeMap::new();
+        for (k, v) in response.headers() {
+            response_headers.insert(
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            );
+        }
+        let refused = response_headers
+            .get("x-cxg-scope")
+            .is_some_and(|v| v.eq_ignore_ascii_case("refused"));
+        let bytes = response.bytes().await.unwrap_or_default();
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if refused {
+            let reason = format!(
+                "scope: {}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).trim()
+            );
+            self.audit.request(
+                &profile, template, method, &url, 0, ms, &reason, "", "template", "probe",
+            );
+            return blocked(&reason);
+        }
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(BODY_CAP)]).into_owned();
+        self.audit.request(
+            &profile, template, method, &url, status, ms, "", "", "template", "probe",
+        );
+        let class = self
+            .classifier
+            .classify(status, &response_headers, &text, &url);
+        let path_only = url.split('?').next().unwrap_or_default().to_string();
+        self.observations.push(json!({
+            "profile": profile, "url": url, "status": status, "transport": transport,
+            "method": method.to_uppercase(),
+            "request_key": request_key(transport, method, &url, &body, &headers),
+            "redirected": final_url != url,
+            "response_class": class.response_class, "response_reason": class.response_reason,
+            "rate_limited": class.rate_limited, "path": path_only, "bytes": text.len(),
+        }));
+        let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        json!({"status": status, "headers": response_headers, "body_text": text,
+            "body_json": body_json, "url": url, "final_url": final_url,
+            "response_class": class.response_class, "response_reason": class.response_reason,
+            "rate_limited": class.rate_limited})
+    }
+
+    /// `JsEngine._http_endpoint`.
+    fn http_endpoint(&self, finding: &Map<String, Value>) -> (Option<String>, String) {
+        let endpoint = finding
+            .get("endpoint")
+            .map(py_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let mut method = None;
+        let mut endpoint_part = endpoint.clone();
+        let mut parts = endpoint.splitn(2, char::is_whitespace);
+        if let (Some(m), Some(rest)) = (parts.next(), parts.next()) {
+            let upper = m.to_uppercase();
+            if [
+                "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT",
+            ]
+            .contains(&upper.as_str())
+            {
+                method = Some(upper);
+                endpoint_part = rest.trim_start().to_string();
+            }
+        }
+        if !endpoint_part.is_empty() && !endpoint_part.starts_with("http") {
+            endpoint_part = resolve_http_url(&self.run.target, &endpoint_part);
+        }
+        (method, endpoint_part)
+    }
+
+    fn interference_for(&self, finding: &Map<String, Value>, seen: &[Value]) -> Vec<Value> {
+        let (method, endpoint) = self.http_endpoint(finding);
+        seen.iter()
+            .filter(|o| {
+                (endpoint.is_empty()
+                    || budget_path(o["url"].as_str().unwrap_or_default())
+                        == budget_path(&endpoint))
+                    && method
+                        .as_deref()
+                        .is_none_or(|m| o["method"].as_str() == Some(m))
+                    && (o["response_class"] == "edge" || o["rate_limited"] == true)
+            })
+            .map(|o| {
+                json!({"url": o["url"], "status": o["status"], "response_class": o["response_class"],
+                    "response_reason": o["response_reason"], "rate_limited": o["rate_limited"]})
+            })
+            .collect()
+    }
+
+    fn refusal_control_for(&self, finding: &Map<String, Value>, seen: &[Value]) -> Value {
+        let (method, url) = self.http_endpoint(finding);
+        if url.is_empty() {
+            return Value::Null;
+        }
+        let relevant: Vec<&Value> = seen
+            .iter()
+            .filter(|o| {
+                o["url"].as_str() == Some(url.as_str())
+                    && method
+                        .as_deref()
+                        .is_none_or(|m| o["method"].as_str() == Some(m))
+                    && o["request_key"].as_str().is_some_and(|k| !k.is_empty())
+                    && o["redirected"] != true
+                    && o["transport"] != "page_fetch"
+                    && o["response_class"] != "edge"
+                    && o["rate_limited"] != true
+            })
+            .collect();
+        for attacker in &relevant {
+            if !matches!(attacker["status"].as_u64(), Some(401 | 403 | 404)) {
+                continue;
+            }
+            for control in &relevant {
+                let status = control["status"].as_u64().unwrap_or(0);
+                if control["request_key"] != attacker["request_key"]
+                    || control["profile"] == attacker["profile"]
+                    || !(200..300).contains(&status)
+                {
+                    continue;
+                }
+                let attacker_name = attacker["profile"].as_str().unwrap_or_default();
+                let control_name = control["profile"].as_str().unwrap_or_default();
+                let (Some(actor), Some(entitled)) = (
+                    self.actor_entry(attacker_name),
+                    self.actor_entry(control_name),
+                ) else {
+                    continue;
+                };
+                if self
+                    .index_of(control_name)
+                    .is_none_or(|i| self.roster[i].anonymous)
+                {
+                    continue;
+                }
+                if let (Some(a), Some(e)) = (actor["tier"].as_i64(), entitled["tier"].as_i64()) {
+                    if e < a {
+                        continue;
+                    }
+                }
+                return json!({"control": control_name, "attacker": attacker_name,
+                    "control_status": control["status"], "attacker_status": attacker["status"],
+                    "method": control["method"], "url": url, "request_key": control["request_key"]});
+            }
+        }
+        Value::Null
+    }
+
+    fn denial_liveness(&self, control: &Value, seen: &[Value]) -> Vec<String> {
+        let names: HashSet<String> = if control.is_object() {
+            [&control["control"], &control["attacker"]]
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        } else {
+            seen.iter()
+                .filter(|o| matches!(o["status"].as_u64(), Some(401 | 403)))
+                .filter_map(|o| o["profile"].as_str().map(str::to_string))
+                .collect()
+        };
+        let mut names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
+        names.sort();
+        let mut unavailable = Vec::new();
+        for name in names {
+            if self
+                .index_of(&name)
+                .is_some_and(|i| self.roster[i].anonymous)
+            {
+                continue;
+            }
+            let state = self.liveness.get(&name);
+            let alive = state.is_some_and(|s| s["alive"] == true);
+            let state_origin = state.and_then(|s| origin(s["origin"].as_str().unwrap_or_default()));
+            let mismatched = seen
+                .iter()
+                .filter(|o| o["profile"].as_str() == Some(name.as_str()))
+                .any(|o| origin(o["url"].as_str().unwrap_or_default()) != state_origin);
+            if !alive || mismatched {
+                unavailable.push(name);
+            }
+        }
+        unavailable
+    }
+
+    fn attach_actor_evidence(
+        &self,
+        f: &mut Map<String, Value>,
+        runner: &str,
+        exercised: &[String],
+    ) {
+        let mut records: Vec<Value> = Vec::new();
+        let mut seen = HashSet::new();
+        for name in exercised {
+            if seen.insert(name.clone()) {
+                if let Some(entry) = self.actor_entry(name) {
+                    records.push(entry);
+                }
+            }
+        }
+        records.sort_by_key(|e| e["index"].as_u64());
+        if records.is_empty() {
+            match self.actor_entry(runner) {
+                Some(entry) => records.push(entry),
+                None => return,
+            }
+        }
+        let actor = if records.len() == 1 {
+            records[0].clone()
+        } else {
+            let mut a = json!({"attribution": "multi-identity",
+                "profiles": records.iter().map(|r| r["profile"].clone()).collect::<Vec<_>>()});
+            if self.index_of(runner).is_some() {
+                a["runner"] = json!(runner);
+            }
+            a
+        };
+        let ev_raw = f.get("evidence").cloned().unwrap_or(Value::Null);
+        let mut ev = if !triage::truthy(&ev_raw) {
+            if f.get("confirmed") == Some(&Value::Bool(true)) {
+                return;
+            }
+            Map::new()
+        } else if let Value::Object(o) = ev_raw {
+            o
+        } else {
+            let mut m = Map::new();
+            m.insert("_raw_evidence".into(), json!(py_str(&ev_raw)));
+            m
+        };
+        ev.insert("_cxg_actor".into(), actor);
+        ev.insert("_cxg_actors".into(), Value::Array(records));
+        f.insert("evidence".into(), Value::Object(ev));
+    }
+
+    async fn check_liveness(&mut self) {
+        for i in 0..self.roster.len() {
+            let member = &self.roster[i];
+            if member.anonymous || member.dead.is_some() {
+                continue;
+            }
+            let Some(path) = member.store.as_ref().and_then(|p| p.liveness_path.clone()) else {
+                continue;
+            };
+            let expected = member
+                .store
+                .as_ref()
+                .and_then(|p| p.liveness_expected_status.clone());
+            let name = member.name.clone();
+            let url = resolve_http_url(&self.run.target, &path);
+            let mut request = self.client.get(&url);
+            for (k, v) in member.headers(&url) {
+                request = request.header(k, v);
+            }
+            let started = Instant::now();
+            self.total_requests += 1;
+            let (status, failure) = match request.send().await {
+                Ok(r) => (r.status().as_u16(), String::new()),
+                Err(e) => (0, format!("request failed: {e}")),
+            };
+            self.audit.request(
+                &name,
+                "",
+                "GET",
+                &url,
+                status,
+                started.elapsed().as_secs_f64() * 1000.0,
+                "",
+                &failure,
+                "engine",
+                "liveness",
+            );
+            let alive = match &expected {
+                Some(codes) if !codes.is_empty() => codes.contains(&status),
+                _ => (200..300).contains(&status),
+            };
+            let reason = if alive {
+                format!("{url} answered {status}")
+            } else if failure.is_empty() {
+                format!("{url} answered {status}, not the status a live session gets")
+            } else {
+                failure
+            };
+            self.liveness.insert(
+                name.clone(),
+                json!({"profile": name, "alive": alive, "origin": url, "status": status, "reason": reason}),
+            );
+            if !alive {
+                self.roster[i].dead = Some(reason);
+            }
+        }
+    }
+}
+
+fn load_roster(run: &NativeRun, anonymous: bool) -> Vec<Member> {
+    let store = AuthStore::new(run.auth_dir.clone());
+    let mut roster: Vec<Member> = run
+        .auth
+        .iter()
+        .map(|name| {
+            let meta = run
+                .auth_dir
+                .clone()
+                .unwrap_or_else(AuthStore::default_dir)
+                .join(format!("{name}.meta.json"));
+            let meta: Value = std::fs::read_to_string(meta)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
+            let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_string);
+            let tier = meta
+                .get("tier")
+                .filter(|v| !v.is_boolean())
+                .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()));
+            match store.load(name) {
+                Ok(profile) => Member {
+                    name: name.clone(),
+                    label: text("label"),
+                    tier,
+                    persona: text("persona"),
+                    cohort: text("cohort"),
+                    anonymous: false,
+                    store: Some(profile),
+                    dead: None,
+                },
+                Err(e) => Member {
+                    name: name.clone(),
+                    label: text("label"),
+                    tier,
+                    persona: None,
+                    cohort: None,
+                    anonymous: false,
+                    store: None,
+                    dead: Some(e.to_string()),
+                },
+            }
+        })
+        .collect();
+    if anonymous {
+        let taken: HashSet<String> = roster.iter().map(|m| m.name.clone()).collect();
+        let mut name = ANONYMOUS_IDENTITY.to_string();
+        let mut n = 2;
+        while taken.contains(&name) {
+            name = format!("{ANONYMOUS_IDENTITY}-{n}");
+            n += 1;
+        }
+        roster.push(Member {
+            name,
+            label: Some("anonymous".into()),
+            tier: None,
+            persona: None,
+            cohort: None,
+            anonymous: true,
+            store: None,
+            dead: None,
+        });
+    }
+    roster
+}
+
+#[derive(Default)]
+struct Ledgers {
+    executions: Vec<Value>,
+    confirmed: Vec<Value>,
+    mitigations: Vec<Value>,
+    inconclusive: Vec<Value>,
+    ambiguous: Vec<Value>,
+    auth_skipped: Vec<Value>,
+    dispatch_skipped: Vec<Value>,
+    template_errors: Vec<Value>,
+    executed: u64,
+}
+
+fn not_run(cause: &str, template: &str, reason: &str) -> Value {
+    json!({"cause": cause, "template": template, "reason": reason})
+}
+
+/// Run every kit against the target and write `report.json` and `audit.jsonl`.
+/// Returns the Python engine's exit code for the same outcome.
+pub async fn run(run: &NativeRun) -> Result<i32> {
+    std::fs::create_dir_all(&run.session)?;
+    let started = Instant::now();
+    let audit = Audit(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(run.session.join("audit.jsonl"))?,
+    );
+    let runner_path = run.session.join("cxg-kit-runner.mjs");
+    std::fs::write(&runner_path, RUNNER)?;
+
+    let mut kits = Vec::new();
+    let mut ledgers = Ledgers::default();
+    for path in &run.kits {
+        match Kit::parse(path) {
+            Ok(k) => kits.push(k),
+            Err(e) => ledgers.template_errors.push(json!({"template": path.file_stem().map(|s| s.to_string_lossy().into_owned()), "path": path, "reason": e.to_string()})),
+        }
+    }
+    let anonymous = run.auth.is_empty() || kits.iter().any(Kit::requires_anonymous);
+    let mut builder = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(60));
+    builder = match &run.proxy {
+        Some(proxy) => builder
+            .proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::config(e.to_string()))?)
+            .redirect(reqwest::redirect::Policy::limited(10)),
+        None => {
+            let target = origin(&run.target);
+            builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= 10 || origin(attempt.url().as_str()) != target {
+                        attempt.stop()
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+        }
+    };
+    let client = builder
+        .build()
+        .map_err(|e| Error::config(format!("native kit runtime HTTP client: {e}")))?;
+    let mut engine = Engine {
+        run,
+        roster: load_roster(run, anonymous),
+        client,
+        audit,
+        classifier: ResponseClassifier::default(),
+        observations: Vec::new(),
+        actors: Vec::new(),
+        failures: Vec::new(),
+        liveness: HashMap::new(),
+        total_requests: 0,
+    };
+    engine.check_liveness().await;
+    let mut seen_ids = HashSet::new();
+
+    for kit in &kits {
+        dispatch(&mut engine, kit, &mut ledgers, &runner_path, &mut seen_ids).await;
+    }
+
+    let mut not_run_rows = ledgers.dispatch_skipped.clone();
+    for row in &ledgers.auth_skipped {
+        let mut entry = row.clone();
+        entry["cause"] = json!("auth_shortfall");
+        not_run_rows.push(entry);
+    }
+    let mut oracle_seen = HashSet::new();
+    for f in &ledgers.ambiguous {
+        if f["proof_status"] != "unsupported" {
+            continue;
+        }
+        let key = (f["template_id"].clone(), f["vuln_class"].clone());
+        if !oracle_seen.insert(key.clone().0.to_string() + &key.1.to_string()) {
+            continue;
+        }
+        let mut row = not_run(
+            "no_oracle_for_class",
+            key.0.as_str().unwrap_or_default(),
+            f["triage_reason"].as_str().unwrap_or_default(),
+        );
+        row["vuln_class"] = key.1;
+        not_run_rows.push(row);
+    }
+    let profile_liveness: Vec<Value> = engine
+        .roster
+        .iter()
+        .filter_map(|m| engine.liveness.get(&m.name).cloned())
+        .collect();
+    let dead: Vec<String> = engine
+        .roster
+        .iter()
+        .filter(|m| m.dead.is_some())
+        .map(|m| m.name.clone())
+        .collect();
+    let auth_mode = if run.auth.is_empty() {
+        "anonymous"
+    } else if anonymous {
+        "mixed"
+    } else {
+        "authenticated"
+    };
+    let report = json!({
+        "target": run.target,
+        "runtime": "native",
+        "auth_profiles": run.auth.join(","),
+        "auth_mode": auth_mode,
+        "authoring": {"mode": "no_author", "model_calls": 0, "ranking": false, "generation": false, "mutation_retries": 0},
+        "templates_total": run.kits.len(),
+        "templates_executed": ledgers.executed,
+        "probe_executions": ledgers.executions,
+        "confirmed_findings": ledgers.confirmed,
+        "mitigation_verifications": ledgers.mitigations,
+        "inconclusive_refusal": ledgers.inconclusive,
+        "ambiguous": ledgers.ambiguous,
+        "auth_skipped": ledgers.auth_skipped,
+        "not_run": not_run_rows,
+        "probe_refusals": [],
+        "rejected_templates": [],
+        "chain_skipped": [],
+        "identity_withdrawn": [],
+        "template_errors": ledgers.template_errors,
+        "request_failures": engine.failures,
+        "dead_profiles": dead,
+        "profile_liveness": profile_liveness,
+        "hard_killed": false,
+        "hard_kill_reason": null,
+        "scope_stats": {"total_requests": engine.total_requests},
+        "session_dir": run.session,
+        "audit_log": run.session.join("audit.jsonl"),
+        "duration_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+    });
+    std::fs::write(
+        run.session.join("report.json"),
+        serde_json::to_string_pretty(&report)?,
+    )?;
+    let _ = std::fs::remove_file(&runner_path);
+    Ok(
+        if report["profile_liveness"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["alive"] != true))
+        {
+            5
+        } else if report["confirmed_findings"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            2
+        } else {
+            0
+        },
+    )
+}
+
+async fn dispatch(
+    engine: &mut Engine<'_>,
+    kit: &Kit,
+    ledgers: &mut Ledgers,
+    runner_path: &Path,
+    seen_ids: &mut HashSet<String>,
+) {
+    let id = kit.id();
+    let vuln_class = kit.vuln_class();
+    let path = kit.path.to_string_lossy().into_owned();
+    let missing: Vec<String> = kit
+        .capabilities()
+        .into_iter()
+        .filter(|c| !NATIVE_CAPABILITIES.contains(&c.as_str()))
+        .collect();
+    if !missing.is_empty() {
+        ledgers.dispatch_skipped.push(not_run(
+            "capability_missing",
+            &id,
+            &format!(
+                "requires {} which the native kit runtime does not offer yet",
+                missing.join(", ")
+            ),
+        ));
+        return;
+    }
+    if triage::SANDBOX_GATED_CLASSES.contains(&vuln_class.trim().to_lowercase().as_str()) {
+        ledgers.dispatch_skipped.push(not_run(
+            "sandbox_gate",
+            &id,
+            "destructive class: runs only on an operator-authorized disposable sandbox, which the native kit runtime does not offer",
+        ));
+        return;
+    }
+    let roles = match kit.identity_requirements() {
+        Ok(r) => r,
+        Err(e) => {
+            ledgers
+                .template_errors
+                .push(json!({"template": id, "path": path, "reason": e}));
+            ledgers.executions.push(json!({"template": id, "path": path, "status": "errored", "findings": 0, "reason": e, "duration_ms": 0}));
+            return;
+        }
+    };
+    let need = kit.requires_auth_count();
+    let authed: Vec<usize> = (0..engine.roster.len())
+        .filter(|&i| !engine.roster[i].anonymous)
+        .collect();
+    let guest = (0..engine.roster.len()).find(|&i| engine.roster[i].anonymous);
+    let bindings: Vec<(String, usize)>;
+    let pool: Vec<usize>;
+    let window: Vec<usize>;
+    if let Some(roles) = &roles {
+        let by_name = |name: &str| -> Option<usize> {
+            if name == ANONYMOUS_IDENTITY {
+                guest
+            } else {
+                authed
+                    .iter()
+                    .copied()
+                    .find(|&i| engine.roster[i].name == name)
+            }
+        };
+        let missing: Vec<String> = roles
+            .iter()
+            .filter(|(_, n)| by_name(n).is_none())
+            .map(|(r, _)| r.clone())
+            .collect();
+        if !missing.is_empty() {
+            let anon_only = missing.iter().all(|r| {
+                roles
+                    .iter()
+                    .any(|(role, n)| role == r && n == ANONYMOUS_IDENTITY)
+            });
+            let kind = if missing.iter().any(|r| {
+                roles
+                    .iter()
+                    .any(|(role, n)| role == r && n == ANONYMOUS_IDENTITY)
+            }) {
+                "identity"
+            } else {
+                "authenticated identity"
+            };
+            let required: Map<String, Value> =
+                roles.iter().map(|(r, n)| (r.clone(), json!(n))).collect();
+            ledgers.auth_skipped.push(json!({"template": id,
+                "reason_kind": if anon_only { "no_anonymous_surface" } else { "missing_authenticated_context" },
+                "required_auth_count": need, "available_auth_count": authed.len(),
+                "required_identities": required, "missing_roles": missing,
+                "reason": format!("missing {kind} roles: {}", missing.join(", "))}));
+            return;
+        }
+        bindings = roles
+            .iter()
+            .map(|(r, n)| (r.clone(), by_name(n).unwrap()))
+            .collect();
+        window = bindings.iter().map(|(_, i)| *i).collect();
+        pool = window
+            .iter()
+            .copied()
+            .filter(|&i| !engine.roster[i].anonymous)
+            .collect();
+    } else {
+        bindings = authed
+            .iter()
+            .take(need.max(0) as usize)
+            .enumerate()
+            .map(|(n, &i)| (format!("identity_{}", n + 1), i))
+            .collect();
+        window = authed.iter().take(need.max(0) as usize).copied().collect();
+        pool = authed.clone();
+    }
+    let pool = if need <= 0 {
+        let Some(guest) = guest else {
+            let reason = "declares requires_auth_count=0 (anonymous-capable) but this run opened no anonymous surface to dispatch it on";
+            ledgers.auth_skipped.push(
+                json!({"template": id, "reason_kind": "no_anonymous_surface",
+                "required_auth_count": 0, "available_auth_count": authed.len(), "reason": reason}),
+            );
+            return;
+        };
+        vec![guest]
+    } else {
+        if need as usize > authed.len() {
+            let reason = format!(
+                "requires {need} authenticated identit{}; this run has {} (anonymous surfaces do not count)",
+                if need == 1 { "y" } else { "ies" },
+                authed.len()
+            );
+            ledgers.auth_skipped.push(json!({"template": id, "reason_kind": "missing_authenticated_context",
+                "required_auth_count": need, "available_auth_count": authed.len(), "reason": reason}));
+            return;
+        }
+        pool
+    };
+    let dead: Vec<String> = window
+        .iter()
+        .filter(|&&i| engine.roster[i].dead.is_some())
+        .map(|&i| engine.roster[i].name.clone())
+        .collect();
+    if !dead.is_empty() {
+        let reason = format!("unavailable profile(s): {}", dead.join(", "));
+        ledgers.auth_skipped.push(json!({"template": id, "reason_kind": "dead_profile", "profiles": dead, "reason": reason}));
+        ledgers.executions.push(json!({"template": id, "path": path, "status": "incomplete", "reason": reason, "findings": 0}));
+        return;
+    }
+    let pool: Vec<usize> = pool
+        .into_iter()
+        .filter(|&i| engine.roster[i].dead.is_none())
+        .collect();
+    let Some(&first) = pool.first() else {
+        let reason = "no live identity to run it as";
+        ledgers.auth_skipped.push(json!({"template": id, "reason_kind": "dead_profile", "profiles": [], "reason": reason}));
+        ledgers.executions.push(json!({"template": id, "path": path, "status": "incomplete", "reason": reason, "findings": 0}));
+        return;
+    };
+    let mut runner = first;
+    if PRIVESC_LIKE_CLASSES.contains(&vuln_class.as_str())
+        && engine.roster.iter().any(|m| m.tier.is_some())
+    {
+        if let Some(&lowest) = pool
+            .iter()
+            .min_by_key(|&&i| engine.roster[i].tier.unwrap_or(50))
+        {
+            runner = lowest;
+        }
+    }
+
+    let descriptors: Vec<Value> = engine
+        .roster
+        .iter()
+        .enumerate()
+        .map(|(i, m)| m.descriptor(i))
+        .collect();
+    let named: Vec<&Value> = descriptors
+        .iter()
+        .zip(&engine.roster)
+        .filter(|(_, m)| !m.anonymous)
+        .map(|(d, _)| d)
+        .collect();
+    let (lowest, highest) = rank(&named);
+    let init = json!({
+        "source": kit.source,
+        "target": engine.run.target,
+        "profile": descriptors[runner],
+        "profiles": descriptors,
+        "lowest_privilege": lowest,
+        "highest_privilege": highest,
+        "bindings": bindings.iter().map(|(r, i)| (r.clone(), json!(i))).collect::<Map<String, Value>>(),
+        "unsupported": BRIDGE_NAMESPACES,
+    });
+    let init_path = engine
+        .run
+        .session
+        .join(format!("kit-init-{}.json", ledgers.executions.len()));
+    let dispatch_started = Instant::now();
+    let failure_mark = engine.failures.len();
+    let http_mark = engine.observations.len();
+    let actor_mark = engine.actors.len();
+    engine.audit.request(
+        "engine",
+        &id,
+        "TEMPLATE_START",
+        "",
+        0,
+        0.0,
+        "",
+        "",
+        "engine",
+        "template_start",
+    );
+    let outcome = match std::fs::write(&init_path, init.to_string()) {
+        Ok(()) => execute(engine, &id, runner, runner_path, &init_path).await,
+        Err(e) => Err(e.to_string()),
+    };
+    let _ = std::fs::remove_file(&init_path);
+    ledgers.executed += 1;
+    let marks = (
+        ledgers.confirmed.len(),
+        ledgers.mitigations.len(),
+        ledgers.template_errors.len(),
+        ledgers.inconclusive.len(),
+        ledgers.ambiguous.len(),
+    );
+    match outcome {
+        Err(reason) => ledgers
+            .template_errors
+            .push(json!({"template": id, "path": path, "reason": reason})),
+        Ok(findings) => {
+            let http_seen: Vec<Value> = engine.observations[http_mark..].to_vec();
+            let actor_seen: Vec<String> = engine.actors[actor_mark..].to_vec();
+            let runner_name = engine.roster[runner].name.clone();
+            for raw in findings {
+                let Value::Object(mut f) = raw else {
+                    ledgers
+                        .template_errors
+                        .push(json!({"template": id, "path": path,
+                        "reason": "cxgProbe returned a finding that is not an object"}));
+                    continue;
+                };
+                let fid = f
+                    .get("id")
+                    .filter(|v| triage::truthy(v))
+                    .map(py_str)
+                    .unwrap_or_else(|| format!("{vuln_class}-finding"));
+                if !seen_ids.insert(fid.clone()) {
+                    continue;
+                }
+                let mut whole = Value::Object(f);
+                discard_template_stamps(&mut whole);
+                let Value::Object(stripped) = whole else {
+                    unreachable!()
+                };
+                f = stripped;
+                let identity_roles: Map<String, Value> = if roles.is_some() {
+                    bindings
+                        .iter()
+                        .filter(|(_, i)| actor_seen.contains(&engine.roster[*i].name))
+                        .map(|(r, i)| (r.clone(), json!(engine.roster[*i].name)))
+                        .collect()
+                } else {
+                    Map::new()
+                };
+                stamp_reserved(&mut f, "_cxg_identity_roles", Value::Object(identity_roles));
+                engine.attach_actor_evidence(&mut f, &runner_name, &actor_seen);
+                stamp_reserved(&mut f, "_cxg_missing_authn", Value::Null);
+                let control = engine.refusal_control_for(&f, &http_seen);
+                let interference = engine.interference_for(&f, &http_seen);
+                stamp_reserved(
+                    &mut f,
+                    "_cxg_http_interference",
+                    Value::Array(interference.clone()),
+                );
+                stamp_reserved(&mut f, "_cxg_refusal_control", control.clone());
+                let liveness = engine.denial_liveness(&control, &http_seen);
+                let model_class = f.get("vuln_class").cloned();
+                let model_vuln_class = match &model_class {
+                    Some(v) if triage::truthy(v) && py_str(v) != vuln_class => v.clone(),
+                    _ => kit.header("model_vuln_class"),
+                };
+                f.insert("model_vuln_class".into(), model_vuln_class.clone());
+                f.insert("vuln_class".into(), json!(vuln_class));
+                let ctx = triage::Context {
+                    route_access: kit.route_access(),
+                    refusal_control: Some(control).filter(|c| !c.is_null()),
+                    session_liveness: liveness,
+                    http_interference: interference,
+                };
+                let verdict = triage::classify(&f, &ctx);
+                let description = f.get("description").map(py_str).unwrap_or_default();
+                let row = json!({
+                    "id": fid,
+                    "vuln_class": vuln_class,
+                    "severity": f.get("severity").filter(|v| triage::truthy(v)).map(py_str).unwrap_or_else(|| kit.severity()),
+                    "confirmed": f.get("confirmed").is_some_and(triage::truthy),
+                    "target": engine.run.target,
+                    "endpoint": f.get("endpoint").cloned().unwrap_or(json!("")),
+                    "description": description,
+                    "evidence": f.get("evidence").filter(|v| triage::truthy(v)).cloned().unwrap_or(json!({})),
+                    "payload": f.get("payload").filter(|v| !v.is_null()).map(|v| json!(py_str(v))).unwrap_or(Value::Null),
+                    "hypothesis_id": id,
+                    "threat_id": kit.header("threat_id"),
+                    "annotation": kit.exposure_annotation(),
+                    "asset": kit.header("exposure_asset"),
+                    "threat": kit.header("exposure_threat"),
+                    "claim_key": kit.header("exposure_claim_key"),
+                    "boundary_claim_key": kit.header("boundary_claim_key"),
+                    "template_id": id,
+                    "model_vuln_class": model_vuln_class,
+                    "oracle_routed_from": null,
+                    "original_claim": null,
+                    "triage": verdict.kind,
+                    "triage_reason": verdict.reason,
+                    "reason_kind": verdict.reason_kind,
+                    "proof_status": verdict.proof_status.as_str(),
+                    "title": description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_MAX).collect::<String>(),
+                });
+                let mut audit_row = row.clone();
+                audit_row["_event"] = json!("finding");
+                audit_row["ts"] = json!(now());
+                engine.audit.write(audit_row);
+                match verdict.kind {
+                    "confirmed" => ledgers.confirmed.push(row),
+                    "refuted" => ledgers.mitigations.push(row),
+                    "inconclusive_refusal" => ledgers.inconclusive.push(row),
+                    _ => ledgers.ambiguous.push(row),
+                }
+            }
+        }
+    }
+    let confirmed = ledgers.confirmed.len() - marks.0;
+    let status = if confirmed > 0 {
+        "confirmed"
+    } else if ledgers.mitigations.len() > marks.1 {
+        "refuted"
+    } else {
+        "errored"
+    };
+    let failures = &engine.failures[failure_mark..];
+    let reason = match status {
+        "confirmed" => "engine-confirmed finding".to_string(),
+        "refuted" => "engine verified mitigation/control".to_string(),
+        _ if !failures.is_empty() => failures
+            .iter()
+            .map(|f| py_str(&f["reason"]))
+            .collect::<Vec<_>>()
+            .join("; "),
+        _ if ledgers.template_errors.len() > marks.2 => {
+            py_str(&ledgers.template_errors.last().unwrap()["reason"])
+        }
+        _ if ledgers.inconclusive.len() > marks.3 => {
+            py_str(&ledgers.inconclusive.last().unwrap()["triage_reason"])
+        }
+        _ if ledgers.ambiguous.len() > marks.4 => {
+            py_str(&ledgers.ambiguous.last().unwrap()["triage_reason"])
+        }
+        _ => "no conclusive engine verdict (silence is not refutation)".to_string(),
+    };
+    ledgers
+        .executions
+        .push(json!({"template": id, "path": path, "status": status,
+        "findings": confirmed, "reason": reason,
+        "duration_ms": dispatch_started.elapsed().as_millis() as u64}));
+}
+
+/// `targets.bridge.rank_identities`.
+fn rank(identities: &[&Value]) -> (Value, Value) {
+    if identities.is_empty() || identities.iter().any(|i| i["tier"].is_null()) {
+        return (Value::Null, Value::Null);
+    }
+    let tiers: Vec<i64> = identities
+        .iter()
+        .map(|i| i["tier"].as_i64().unwrap_or(0))
+        .collect();
+    let (lo, hi) = (*tiers.iter().min().unwrap(), *tiers.iter().max().unwrap());
+    let pick = |t: i64| {
+        if tiers.iter().filter(|&&x| x == t).count() > 1 {
+            Value::Null
+        } else {
+            identities[tiers.iter().position(|&x| x == t).unwrap()].clone()
+        }
+    };
+    (pick(lo), pick(hi))
+}
+
+/// Run one kit in Node and answer its requests. Returns its findings, or why it failed.
+async fn execute(
+    engine: &mut Engine<'_>,
+    id: &str,
+    runner: usize,
+    runner_path: &Path,
+    init_path: &Path,
+) -> std::result::Result<Vec<Value>, String> {
+    let node = std::env::var("CXG_NODE").unwrap_or_else(|_| "node".into());
+    let mut child = tokio::process::Command::new(&node)
+        .arg(runner_path)
+        .arg(init_path)
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("NODE_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("the native kit runtime needs Node.js ({node}): {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let log = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut buf).await;
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let deadline = tokio::time::Instant::now() + engine.run.template_timeout;
+    let result = loop {
+        let line = match tokio::time::timeout_at(deadline, lines.next_line()).await {
+            Err(_) => {
+                break Err(format!(
+                    "template exceeded the {}s dispatch ceiling",
+                    engine.run.template_timeout.as_secs_f64()
+                ))
+            }
+            Ok(Err(e)) => break Err(format!("reading the kit runner: {e}")),
+            Ok(Ok(None)) => break Err("the kit runner exited without a result".into()),
+            Ok(Ok(Some(line))) => line,
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if msg["done"] == true {
+            if let Some(error) = msg.get("error").filter(|e| !e.is_null()) {
+                break Err(py_str(error));
+            }
+            break Ok(msg["findings"].as_array().cloned().unwrap_or_default());
+        }
+        let Some(rpc) = msg.get("rpc").cloned() else {
+            continue;
+        };
+        let reply = if msg["op"] == "fetch" {
+            let idx = match &msg["idx"] {
+                Value::Null => Some(runner),
+                v => v
+                    .as_u64()
+                    .map(|i| i as usize)
+                    .filter(|&i| i < engine.roster.len()),
+            };
+            match idx {
+                None => {
+                    json!({"rpc": rpc, "error": format!("cxg.fetchAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+                }
+                Some(idx) => {
+                    let transport = if msg["idx"].is_null() {
+                        "page_fetch"
+                    } else {
+                        "fetch"
+                    };
+                    let headers = msg["headers"].as_object().cloned().unwrap_or_default();
+                    let result = engine
+                        .fetch(
+                            id,
+                            idx,
+                            transport,
+                            msg["method"].as_str().unwrap_or("GET"),
+                            msg["path"].as_str().unwrap_or_default(),
+                            msg["body"].clone(),
+                            headers,
+                        )
+                        .await;
+                    json!({"rpc": rpc, "result": result})
+                }
+            }
+        } else {
+            json!({"rpc": rpc, "error": format!("unknown operation {}", msg["op"])})
+        };
+        let mut text = reply.to_string();
+        text.push('\n');
+        if stdin.write_all(text.as_bytes()).await.is_err() {
+            break Err("the kit runner closed its input".into());
+        }
+    };
+    drop(stdin);
+    let _ = child.kill().await;
+    let log = log.await.unwrap_or_default();
+    result.map_err(|e| {
+        let tail: String = log
+            .chars()
+            .rev()
+            .take(2000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if tail.trim().is_empty() || e.contains(tail.trim()) {
+            e
+        } else {
+            format!("{e}\n{}", tail.trim())
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_resolve_like_the_bridge() {
+        assert_eq!(
+            resolve_http_url("http://h:1/app/", "api/x"),
+            "http://h:1/app/api/x"
+        );
+        assert_eq!(
+            resolve_http_url("http://h:1/app", "/a/../b"),
+            "http://h:1/app/b"
+        );
+        assert_eq!(
+            resolve_http_url("http://h:1/app", "http://other/x"),
+            "http://other/x"
+        );
+    }
+
+    #[test]
+    fn request_key_matches_python_json_dumps() {
+        // python3 -c 'import json,hashlib;print(hashlib.sha256(json.dumps(["fetch","GET","http://h/x",{"a":1},{"x-y":"z"},None],sort_keys=True).encode()).hexdigest())'
+        let mut headers = Map::new();
+        headers.insert("X-Y".into(), json!("z"));
+        headers.insert("Authorization".into(), json!("secret"));
+        assert_eq!(
+            py_json(&json!(["fetch", "GET", "http://h/x", {"a": 1}, {"x-y": "z"}, null])),
+            r#"["fetch", "GET", "http://h/x", {"a": 1}, {"x-y": "z"}, null]"#
+        );
+        let key = request_key("fetch", "get", "http://h/x", &json!("{\"a\": 1}"), &headers);
+        assert_eq!(key.len(), 64);
+    }
+
+    #[test]
+    fn rank_withholds_ties_and_missing_tiers() {
+        let a = json!({"tier": 1});
+        let b = json!({"tier": 5});
+        let c = json!({"tier": 5});
+        assert_eq!(rank(&[&a, &b]), (a.clone(), b.clone()));
+        assert_eq!(rank(&[&a, &b, &c]).1, Value::Null);
+        assert_eq!(rank(&[&a, &json!({"tier": null})]).0, Value::Null);
+    }
+}

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Native JS kit runtime, behind `CXG_KIT_RUNTIME=native` (D15). An existing Bravos JS kit
+  runs in Node with no browser and no Python. Every request the kit makes is sent by cxg,
+  through the scope route, as the identity the kit names, and is written to `audit.jsonl`.
+  The verdict checks are ported from `pentest/mutator.py` and held to its answers by
+  `tests/kit_triage_parity.rs`. A refutation needs the same request to succeed for an
+  entitled identity and both sessions proven live. Kits that use browser namespaces
+  (`cxg.page`, `cxg.frame`, `cxg.attacker`) or namespaces not yet ported are skipped with
+  a named reason, and a confirmed claim stays ambiguous until its proof is ported.
+
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
   mean "could not test", target kinds, oracles, template headers, template environment

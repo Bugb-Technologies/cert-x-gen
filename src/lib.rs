@@ -26,6 +26,7 @@ pub mod engine;
 pub mod error;
 pub mod executor;
 pub mod flows;
+pub mod kit_runtime;
 pub mod matcher;
 pub mod mcp;
 pub mod network;

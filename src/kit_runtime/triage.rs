@@ -1,0 +1,678 @@
+//! Deterministic triage for native kit findings.
+//!
+//! A port of `pentest/mutator.py` (`_classify_core`, `classify`, `proof_of` and their
+//! helpers). The Python code is the reference: `tests/kit_triage_parity.rs` replays vectors
+//! captured from it. A template's own claim never promotes a finding by itself: `confirmed`
+//! needs an engine proof for the class, and `refuted` needs an engine-observed control.
+
+use serde_json::{Map, Value};
+
+/// How sure the engine is of a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofStatus {
+    /// The engine observed a class-appropriate signal.
+    Proven,
+    /// The probe ran but produced no such signal.
+    Unverified,
+    /// The engine has no oracle for the class.
+    Unsupported,
+}
+
+impl ProofStatus {
+    /// The report spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proven => "proven",
+            Self::Unverified => "unverified",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// One triage verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    /// confirmed | refuted | inconclusive_refusal | ambiguous
+    pub kind: &'static str,
+    /// Why, in words.
+    pub reason: String,
+    /// payload | environment | unknown
+    pub reason_kind: &'static str,
+    /// Proof status.
+    pub proof_status: ProofStatus,
+}
+
+impl Verdict {
+    fn new(kind: &'static str, reason: impl Into<String>, reason_kind: &'static str) -> Self {
+        Self {
+            kind,
+            reason: reason.into(),
+            reason_kind,
+            proof_status: ProofStatus::Unverified,
+        }
+    }
+
+    fn proven(mut self) -> Self {
+        self.proof_status = ProofStatus::Proven;
+        self
+    }
+}
+
+/// Engine observations handed to `classify` beside the finding.
+#[derive(Debug, Default, Clone)]
+pub struct Context {
+    /// Code-graph access level for the probed route, `{level, basis}`.
+    pub route_access: Option<Value>,
+    /// The engine-observed control for a refusal.
+    pub refusal_control: Option<Value>,
+    /// Profiles whose session liveness was not proven.
+    pub session_liveness: Vec<String>,
+    /// Edge or rate-limit responses on the probed endpoint.
+    pub http_interference: Vec<Value>,
+}
+
+const ENV_BOUND_SIGNALS: &[&str] = &[
+    "re-run with",
+    "needs a low",
+    "unprivileged",
+    "needs an unprivileged",
+    "no low-privilege",
+    "needs a different role",
+    "requires admin",
+    "requires low-priv",
+    "all probed identities have",
+    "only one identity",
+    "not exposed by",
+    "not exposed to",
+    "could not be captured",
+    "not visible to",
+    "browser security model",
+    "httponly",
+    "not exposed in the response",
+    "response headers not exposed",
+    "raw token value",
+    "raw cookie value",
+    "set-cookie response header",
+    "out-of-band",
+    "blind",
+    "no callback url",
+    "no oob",
+    "cross-origin",
+    "scoped to a different",
+];
+
+const ENVELOPE_KEYS: &[&str] = &["raw", "result"];
+
+const CROSS_IDENTITY_CLASSES: &[&str] = &[
+    "idor",
+    "privilege_escalation",
+    "cross_tenant",
+    "broken_access_control",
+    "session_replay",
+    "cross_server_confusion",
+];
+
+const TWO_ARM_MARKERS: &[&str] = &[
+    "attacker",
+    "victim",
+    "cross_identity",
+    "cross_server",
+    "other_identity",
+    "foreign",
+    "member_",
+    "admin_",
+    "identity_0",
+    "identity_1",
+    "as_a",
+    "as_b",
+];
+
+/// Classes the Python engine runs only with an operator-signed disposable sandbox.
+pub const SANDBOX_GATED_CLASSES: &[&str] = &[
+    "unrestricted_upload",
+    "graphql_abuse",
+    "rate_limit_bypass",
+    "credential_stuffing",
+];
+
+/// The canonical class for a name: trimmed, lower-cased, de-aliased (`vuln_classes.py`).
+pub fn canonical(name: &str) -> String {
+    let n = name.trim().to_lowercase();
+    let alias = match n.as_str() {
+        "records_api" | "transactions_api" => "idor",
+        "users_api" => "privilege_escalation",
+        "stats_api" | "security_events_api" | "service_health_api" | "audit_log" => {
+            "sensitive_data_exposure"
+        }
+        "missing-authn" => "missing_authentication",
+        "absence_missing_rate_limiting" => "rate_limit_bypass",
+        "metrics_endpoint" => "metrics_info_disclosure",
+        "frontend" | "xss_reflected" | "reflected_xss" | "xss_stored" | "stored_xss" | "xss_r"
+        | "xss_s" => "xss",
+        "sqli" | "sql_injection_blind" | "blind_sqli" | "sqli_blind" => "sql_injection",
+        "cmd_injection" | "command_inj" | "os_command_injection" | "rce" => "command_injection",
+        "file_inclusion"
+        | "lfi"
+        | "local_file_inclusion"
+        | "remote_file_inclusion"
+        | "directory_traversal" => "path_traversal",
+        _ => return n,
+    };
+    alias.to_string()
+}
+
+/// Python truthiness for a JSON value.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// A Python `int` that is not a `bool`.
+fn as_int(v: Option<&Value>) -> Option<i64> {
+    v.and_then(|v| v.as_i64())
+}
+
+fn evidence_flag(ev: &Map<String, Value>, key: &str) -> bool {
+    if ev.get(key).is_some_and(truthy) {
+        return true;
+    }
+    ENVELOPE_KEYS.iter().any(|k| {
+        ev.get(*k)
+            .and_then(Value::as_object)
+            .and_then(|n| n.get(key))
+            .is_some_and(truthy)
+    })
+}
+
+fn evidence_value<'a>(ev: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    if let Some(v) = ev.get(key).filter(|v| !v.is_null()) {
+        return Some(v);
+    }
+    ENVELOPE_KEYS.iter().find_map(|k| {
+        ev.get(*k)
+            .and_then(Value::as_object)
+            .and_then(|n| n.get(key))
+            .filter(|v| !v.is_null())
+    })
+}
+
+fn looks_cross_identity(ev: &Map<String, Value>) -> bool {
+    let hit = |d: Option<&Value>| {
+        d.and_then(Value::as_object).is_some_and(|d| {
+            d.keys().any(|k| {
+                let k = k.to_lowercase();
+                TWO_ARM_MARKERS.iter().any(|m| k.contains(m))
+            })
+        })
+    };
+    if ev.keys().any(|k| {
+        let k = k.to_lowercase();
+        TWO_ARM_MARKERS.iter().any(|m| k.contains(m))
+    }) {
+        return true;
+    }
+    ENVELOPE_KEYS.iter().any(|k| hit(ev.get(*k)))
+}
+
+fn has_probe_evidence(raw: &Value) -> bool {
+    match raw.as_object() {
+        None => truthy(raw),
+        Some(o) => o
+            .iter()
+            .any(|(k, v)| truthy(v) && (!k.starts_with('_') || k == "_raw_evidence")),
+    }
+}
+
+/// The evidence dict as triage reads it: a non-dict becomes `{_raw_evidence: str}`.
+fn evidence_of(finding: &Map<String, Value>) -> Map<String, Value> {
+    match finding.get("evidence") {
+        Some(Value::Object(o)) => o.clone(),
+        Some(v) if truthy(v) => {
+            let mut m = Map::new();
+            m.insert("_raw_evidence".into(), Value::String(py_str(v)));
+            m
+        }
+        _ => Map::new(),
+    }
+}
+
+/// Python `str()` of a JSON scalar, close enough for the raw-evidence wrapper.
+fn py_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The engine's proof for one finding. The native runtime has no class oracles yet,
+/// so every class reads as unsupported until its predicate is ported.
+fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    let raw = finding
+        .get("vuln_class")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let vc = canonical(&raw);
+    (
+        ProofStatus::Unsupported,
+        format!(
+            "the native kit runtime has no engine oracle for vuln_class '{vc}' yet, so a template's own evidence cannot confirm it"
+        ),
+        "environment",
+    )
+}
+
+fn promote_or_hold(
+    finding: &Map<String, Value>,
+    confirmed_reason: &str,
+    confirmed_kind: &'static str,
+) -> Verdict {
+    let (status, reason, reason_kind) = proof_of(finding);
+    if status == ProofStatus::Proven {
+        return Verdict::new("confirmed", confirmed_reason, confirmed_kind).proven();
+    }
+    Verdict {
+        kind: "ambiguous",
+        reason: format!(
+            "ran but not promoted to confirmed ({}): {reason}",
+            status.as_str()
+        ),
+        reason_kind,
+        proof_status: status,
+    }
+}
+
+fn outcome_verdict(normalised: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match normalised {
+        "confirmed" => Some((
+            "confirmed",
+            "template reported an explicit confirmed outcome",
+            "payload",
+        )),
+        "refuted" => Some((
+            "refuted",
+            "template reported an explicit refuted outcome",
+            "payload",
+        )),
+        "unevaluated" => Some((
+            "ambiguous",
+            "template could not evaluate this probe; no retry will fix it",
+            "environment",
+        )),
+        _ => None,
+    }
+}
+
+fn normalised_outcome(ev: &Map<String, Value>) -> Option<String> {
+    ev.get("outcome")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+}
+
+fn classify_core(finding: &Map<String, Value>) -> Verdict {
+    let ev = evidence_of(finding);
+    if evidence_flag(&ev, "unreachable") {
+        return Verdict::new(
+            "ambiguous",
+            "probe never reached the target; this is not a mitigation verification",
+            "environment",
+        );
+    }
+    if evidence_flag(&ev, "dispatch_failed") {
+        return Verdict::new(
+            "ambiguous",
+            "cxg's own IPC dispatch failed before the application answered; nothing was established either way",
+            "environment",
+        );
+    }
+    if evidence_flag(&ev, "blocked") {
+        let why = evidence_value(&ev, "blocked_reason")
+            .filter(|v| truthy(v))
+            .map(py_str)
+            .unwrap_or_else(|| "scope".into());
+        return Verdict::new(
+            "ambiguous",
+            format!("call was blocked before dispatch: {why}"),
+            "environment",
+        );
+    }
+    let confirmed = finding.get("confirmed") == Some(&Value::Bool(true));
+    if let Some(normalised) = normalised_outcome(&ev) {
+        if let Some((kind, reason, reason_kind)) = outcome_verdict(&normalised) {
+            if confirmed != (kind == "confirmed") {
+                let flag = match finding.get("confirmed") {
+                    Some(Value::Bool(true)) => "True",
+                    Some(Value::Bool(false)) => "False",
+                    None | Some(Value::Null) => "None",
+                    Some(other) => return contradiction(&normalised, &other.to_string()),
+                };
+                return contradiction(&normalised, flag);
+            }
+            if kind == "confirmed" {
+                return promote_or_hold(finding, reason, reason_kind);
+            }
+            return Verdict::new(kind, reason, reason_kind);
+        }
+    }
+    if confirmed {
+        let raw = finding.get("evidence").cloned().unwrap_or(Value::Null);
+        if !has_probe_evidence(&raw) {
+            return Verdict::new(
+                "ambiguous",
+                "marked confirmed but no evidence provided",
+                "payload",
+            );
+        }
+        return promote_or_hold(
+            finding,
+            "template marked confirmed; engine proof verified",
+            "payload",
+        );
+    }
+    let status = ["status", "benign_status", "escalate_status"]
+        .iter()
+        .find_map(|k| ev.get(*k).filter(|v| truthy(v)));
+    let desc = finding
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    if ENV_BOUND_SIGNALS.iter().any(|s| desc.contains(s)) {
+        return Verdict::new(
+            "ambiguous",
+            "environment-bound: retrying the probe cannot resolve this (missing role tier, missing runtime primitive, OOB needed)",
+            "environment",
+        );
+    }
+    if let Some(status) = as_int(status) {
+        match status {
+            401 | 403 => {
+                return Verdict::new(
+                    "refuted",
+                    format!("server returned refusal {status}"),
+                    "payload",
+                )
+            }
+            404 => return Verdict::new("refuted", "server returned refusal 404", "payload"),
+            422 => {
+                return Verdict::new(
+                    "ambiguous",
+                    "422 schema reject — payload was rejected before reaching the vulnerable code path; mutate to fix request shape",
+                    "payload",
+                )
+            }
+            200..=299 => {
+                return Verdict::new(
+                    "ambiguous",
+                    format!(
+                        "received {status} but the probe did not establish exploitation from the response"
+                    ),
+                    "payload",
+                )
+            }
+            _ => {}
+        }
+    }
+    if let Some(grpc) = as_int(evidence_value(&ev, "grpc_status")) {
+        if matches!(grpc, 7 | 16) {
+            let name = if grpc == 7 {
+                "PERMISSION_DENIED"
+            } else {
+                "UNAUTHENTICATED"
+            };
+            return Verdict::new(
+                "refuted",
+                format!("gRPC status {grpc} {name} (authz enforced on the RPC)"),
+                "payload",
+            );
+        }
+        if grpc == 14 || evidence_flag(&ev, "transport_error") {
+            return Verdict::new(
+                "ambiguous",
+                "gRPC UNAVAILABLE — cxg did not reach the service, so nothing was observed about its authorization",
+                "environment",
+            );
+        }
+        if grpc == 0 {
+            return Verdict::new(
+                "ambiguous",
+                "gRPC status 0 OK but the probe did not establish exploitation from the response",
+                "payload",
+            );
+        }
+    }
+    Verdict::new(
+        "ambiguous",
+        "template returned confirmed=false without clear refutation signal",
+        "unknown",
+    )
+}
+
+fn contradiction(normalised: &str, flag: &str) -> Verdict {
+    Verdict::new(
+        "ambiguous",
+        format!(
+            "evidence.outcome='{normalised}' contradicts confirmed={flag}; neither is trusted over the other"
+        ),
+        "payload",
+    )
+}
+
+fn refusal_status(finding: &Map<String, Value>, include_not_found: bool) -> Option<String> {
+    let ev = match finding.get("evidence") {
+        Some(Value::Object(o)) => o.clone(),
+        _ => Map::new(),
+    };
+    let status = ["status", "benign_status", "escalate_status"]
+        .iter()
+        .find_map(|k| ev.get(*k).filter(|v| truthy(v)));
+    if let Some(s) = as_int(status) {
+        let refusing = if include_not_found {
+            matches!(s, 401 | 403 | 404)
+        } else {
+            matches!(s, 401 | 403)
+        };
+        if refusing {
+            return Some(format!("HTTP {s}"));
+        }
+    }
+    if let Some(g) = as_int(evidence_value(&ev, "grpc_status")) {
+        if matches!(g, 7 | 16) {
+            return Some(format!("gRPC status {g}"));
+        }
+    }
+    None
+}
+
+fn apply_route_access(
+    verdict: Verdict,
+    finding: &Map<String, Value>,
+    route_access: Option<&Value>,
+) -> Verdict {
+    let Some(access) = route_access.and_then(Value::as_object) else {
+        return verdict;
+    };
+    if access.get("level").and_then(Value::as_str) != Some("public") {
+        return verdict;
+    }
+    let basis = access
+        .get("basis")
+        .filter(|v| truthy(v))
+        .map(py_str)
+        .unwrap_or_else(|| "unstated".into());
+    if matches!(verdict.kind, "refuted" | "inconclusive_refusal") {
+        let Some(refusal) = refusal_status(finding, false) else {
+            return verdict;
+        };
+        return Verdict::new(
+            "inconclusive_refusal",
+            format!(
+                "route contradicts the code graph: the graph classifies this route PUBLIC (basis: {basis}) — it found no guard — yet the probe was refused with {refusal}. A refusal verifies a control only where the route requires login; here either a guard exists that the graph cannot see, or the request lacked something the server requires. Prior assessment: {}",
+                verdict.reason
+            ),
+            "unknown",
+        );
+    }
+    let class = finding
+        .get("vuln_class")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if verdict.kind == "confirmed"
+        && basis == "explicit_public"
+        && CROSS_IDENTITY_CLASSES.contains(&class.as_str())
+    {
+        let ev = match finding.get("evidence") {
+            Some(Value::Object(o)) => o.clone(),
+            _ => Map::new(),
+        };
+        if looks_cross_identity(&ev) {
+            return Verdict::new(
+                "ambiguous",
+                format!(
+                    "cross-identity claim on a route the code graph classifies as DECLARED public (basis: explicit_public): the route answers every caller the same way, so a difference between identities is not meaningful there and the attacker reading this object is not an access-control bypass. If the object should not be public, that is a missing-authentication finding on this route, not {}. Degraded from confirmed ({})",
+                    finding.get("vuln_class").map(py_str).unwrap_or_default(),
+                    verdict.reason
+                ),
+                "environment",
+            );
+        }
+    }
+    verdict
+}
+
+/// Classify one finding (`mutator.classify`, without the oracles not yet ported:
+/// missing-authentication, excluded records, oracle binding and crash restarts).
+pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
+    if !ctx.http_interference.is_empty() {
+        let mut reasons: Vec<String> = ctx
+            .http_interference
+            .iter()
+            .map(|o| {
+                o.get("response_reason")
+                    .filter(|v| truthy(v))
+                    .map(py_str)
+                    .unwrap_or_else(|| "HTTP rate limit (429)".into())
+            })
+            .collect();
+        reasons.sort();
+        reasons.dedup();
+        return Verdict::new(
+            "inconclusive_refusal",
+            format!(
+                "HTTP interference: {}; the application control was not evaluated",
+                reasons.join("; ")
+            ),
+            "environment",
+        );
+    }
+    let mut verdict = classify_core(finding);
+    let ev = match finding.get("evidence") {
+        Some(Value::Object(o)) => o.clone(),
+        _ => Map::new(),
+    };
+    let explicit_outcome = normalised_outcome(&ev).is_some_and(|o| outcome_verdict(&o).is_some());
+    if verdict.kind == "ambiguous"
+        && finding.get("confirmed") != Some(&Value::Bool(true))
+        && !explicit_outcome
+        && refusal_status(finding, true).is_some()
+        && !["unreachable", "dispatch_failed", "blocked"]
+            .iter()
+            .any(|f| evidence_flag(&ev, f))
+    {
+        verdict = Verdict {
+            kind: "inconclusive_refusal",
+            ..verdict
+        };
+    }
+    if verdict.kind == "refuted" && !ctx.session_liveness.is_empty() {
+        return Verdict::new(
+            "inconclusive_refusal",
+            format!(
+                "denial is inconclusive: session liveness was not proven in this run for profile(s): {}",
+                ctx.session_liveness.join(", ")
+            ),
+            "environment",
+        );
+    }
+    if verdict.kind == "refuted" {
+        verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
+            None => Verdict::new(
+                "inconclusive_refusal",
+                "refusal without an engine-observed successful entitled control for the same request in this template; the control was not verified",
+                "unknown",
+            ),
+            Some(control) => Verdict::new(
+                "refuted",
+                format!(
+                    "engine observed the same request succeed as {} and be refused as {}",
+                    control.get("control").map(py_str).unwrap_or_default(),
+                    control.get("attacker").map(py_str).unwrap_or_default()
+                ),
+                "payload",
+            )
+            .proven(),
+        };
+    }
+    apply_route_access(verdict, finding, ctx.route_access.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_self_attested_confirmation_is_never_promoted_without_an_oracle() {
+        let f = obj(
+            json!({"vuln_class":"idor","confirmed":true,"evidence":{"outcome":"confirmed","status":200}}),
+        );
+        let v = classify(&f, &Context::default());
+        assert_eq!(v.kind, "ambiguous");
+        assert_eq!(v.proof_status, ProofStatus::Unsupported);
+    }
+
+    #[test]
+    fn a_refusal_needs_an_engine_observed_control_and_live_sessions() {
+        let f = obj(json!({"vuln_class":"idor","confirmed":false,"evidence":{"status":403}}));
+        assert_eq!(
+            classify(&f, &Context::default()).kind,
+            "inconclusive_refusal"
+        );
+        let control = json!({"control":"alice","attacker":"bob"});
+        let ctx = Context {
+            refusal_control: Some(control.clone()),
+            ..Default::default()
+        };
+        let v = classify(&f, &ctx);
+        assert_eq!((v.kind, v.proof_status), ("refuted", ProofStatus::Proven));
+        let ctx = Context {
+            refusal_control: Some(control),
+            session_liveness: vec!["alice".into()],
+            ..Default::default()
+        };
+        assert_eq!(classify(&f, &ctx).kind, "inconclusive_refusal");
+    }
+
+    #[test]
+    fn structural_signals_come_before_any_claim() {
+        for flag in ["unreachable", "blocked", "dispatch_failed"] {
+            let f = obj(
+                json!({"vuln_class":"xss","confirmed":true,"evidence":{"outcome":"confirmed", flag: true}}),
+            );
+            assert_eq!(classify(&f, &Context::default()).kind, "ambiguous");
+        }
+    }
+}
