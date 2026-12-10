@@ -269,6 +269,101 @@ fn records_a_template_declared_skip_with_its_own_reason() {
     );
 }
 
+/// Python templates use the same metadata status contract as shell templates.
+/// In particular, a template that could not run must not be inferred as a
+/// refutation merely because it emitted no findings.
+#[test]
+fn python_templates_keep_declared_skipped_and_errored_statuses() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let skipped = scan(
+        dir.path(),
+        "python-skipped.py",
+        &[],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+    let row = skipped.single();
+    assert_eq!(row.status, "skipped");
+    assert!(row.declared_by_template);
+    assert_eq!(row.detail, "python declared skipped");
+
+    let errored = scan(
+        dir.path(),
+        "python-errored.py",
+        &[],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+    let row = errored.single();
+    assert_eq!(row.status, "errored");
+    assert!(row.declared_by_template);
+    assert_eq!(row.detail, "python declared errored");
+}
+
+/// Every code engine, not only shell and Python, keeps a status the template
+/// declared. Before this, the other nine engines dropped `metadata.status`, so
+/// a template that said it could not run and printed no findings was recorded
+/// as `refuted`, which reads as "tested and not exploitable".
+#[test]
+fn every_code_engine_keeps_a_declared_errored_status() {
+    let cases = [
+        ("javascript-errored.js", "javascript", &["node"][..]),
+        ("ruby-errored.rb", "ruby", &["ruby"][..]),
+        ("perl-errored.pl", "perl", &["perl"][..]),
+        ("php-errored.php", "php", &["php"][..]),
+        ("go-errored.go", "go", &["go"][..]),
+        ("rust-errored.rs", "rust", &["rustc"][..]),
+        ("JavaErrored.java", "java", &["javac", "java"][..]),
+        ("c-errored.c", "c", &["gcc"][..]),
+        ("cpp-errored.cpp", "cpp", &["g++"][..]),
+    ];
+    let mut ran = 0;
+    for (fixture, lang, needs) in cases {
+        if let Some(missing) = needs.iter().find(|p| which(p).is_none()) {
+            eprintln!("skipping {lang}: {missing} is not installed here");
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = scan(dir.path(), fixture, &[], &cli_scope(Path::new("/bin/echo")));
+        let row = out.single();
+        assert_eq!(row.status, "errored", "{lang}: {}", row.detail);
+        assert!(row.declared_by_template, "{lang}");
+        assert_eq!(row.detail, format!("{lang} declared errored"));
+        ran += 1;
+    }
+    assert!(ran > 0, "no language runtime was installed to test with");
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(program))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// `--context` preserves JSON values while keeping JSON strings as strings,
+/// which is the backwards-compatible representation for existing templates.
+#[test]
+fn context_reaches_python_templates_with_json_types() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let out = scan(
+        dir.path(),
+        "python-context-echo.py",
+        &[
+            "--context",
+            r#"{"list":["a","b"],"n":3,"obj":{"k":1},"s":"x"}"#,
+        ],
+        &cli_scope(Path::new("/bin/echo")),
+    );
+
+    assert_eq!(out.single().status, "refuted");
+    assert_eq!(
+        out.single().detail,
+        r#"{"list":["a","b"],"n":3,"obj":{"k":1},"s":"x"}"#
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Feature B -- structured probe input delivery
 // ---------------------------------------------------------------------------

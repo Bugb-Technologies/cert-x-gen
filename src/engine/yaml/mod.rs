@@ -268,9 +268,19 @@ fn render_http_text(
             "Scheme" => target.protocol.to_string(),
             "Path" => "/".into(),
             _ => match context {
-                Some(context) => context.variables.get(name).cloned().ok_or_else(|| {
-                    Error::Execution(format!("Missing HTTP template context variable: {name}"))
-                })?,
+                Some(context) => match context.variables.get(name) {
+                    Some(serde_json::Value::String(value)) => value.clone(),
+                    Some(value) => serde_json::to_string(value).map_err(|e| {
+                        Error::Serialization(format!(
+                            "Failed to render HTTP template context variable {name}: {e}"
+                        ))
+                    })?,
+                    None => {
+                        return Err(Error::Execution(format!(
+                            "Missing HTTP template context variable: {name}"
+                        )))
+                    }
+                },
                 None => {
                     dynamic = true;
                     "cxg".into()
