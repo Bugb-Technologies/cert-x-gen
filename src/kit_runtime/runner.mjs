@@ -119,4 +119,5 @@ try {
     unsupported: !!(e && e.name === 'CxgUnsupported'),
   });
 }
-process.exit(0);
+// Exit only once the result is flushed: a pipe is asynchronous on some platforms.
+process.stdout.write('', () => process.exit(0));
