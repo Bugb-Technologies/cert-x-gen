@@ -30,7 +30,7 @@ fn cxg_command() -> String {
     if let Ok(exe) = std::env::current_exe() {
         exe.to_string_lossy().to_string()
     } else {
-        "cxg".to_string()
+        crate::BINARY.to_string()
     }
 }
 
@@ -578,7 +578,7 @@ pub async fn run_status() -> Result<()> {
             "  {} {} client(s) can be configured — run {}",
             style("→").cyan(),
             installed,
-            style("cxg mcp install").bold()
+            style("bravos-cxg mcp install").bold()
         );
     }
     if configured == 0 && installed == 0 {

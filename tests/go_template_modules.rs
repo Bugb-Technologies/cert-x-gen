@@ -82,7 +82,7 @@ struct Row {
 fn scan(dir: &Path, template_path: &Path, go_env: &[(&str, &str)]) -> (Row, String) {
     let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cxg"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"));
     cmd.current_dir(dir)
         .env("CXG_NO_BANNER", "1")
         .env("HOME", &home)

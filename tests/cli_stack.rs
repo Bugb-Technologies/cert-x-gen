@@ -45,7 +45,7 @@ fn cli_with_stack(home: &Path, args: &[&str], stack_kib: u32) -> Output {
             &format!("ulimit -c 0; ulimit -s {stack_kib}; exec \"$@\""),
             "cxg-stack-test",
         ])
-        .arg(env!("CARGO_BIN_EXE_cxg"))
+        .arg(env!("CARGO_BIN_EXE_bravos-cxg"))
         .args(args)
         .current_dir(home)
         .env("CERT_X_GEN_HOME", home)

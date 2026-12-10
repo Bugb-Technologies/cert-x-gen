@@ -2,7 +2,7 @@
 use std::process::Command;
 
 fn help(args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .args(args)
         .env("NO_COLOR", "1")
         .output()
@@ -151,7 +151,7 @@ fn removed_commands_are_gone() {
         vec!["template", "search", "--help"],
         vec!["template", "update", "--help"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
             .args(&args)
             .env("NO_COLOR", "1")
             .output()
@@ -164,14 +164,14 @@ fn removed_commands_are_gone() {
 #[test]
 fn legacy_update_flags_still_parse() {
     for flag in ["--disable-update-check", "--ut", "--auto-update-templates"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
             .args([flag, "--version"])
             .output()
             .expect("run cxg");
         assert!(output.status.success(), "{flag}: {output:?}");
     }
     // The form Bravos actually runs: the flag before a subcommand.
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .args(["--disable-update-check", "scan", "--help"])
         .output()
         .expect("run cxg");
@@ -181,7 +181,7 @@ fn legacy_update_flags_still_parse() {
 /// `cxg capabilities --json` is the contract callers read instead of help text.
 #[test]
 fn capabilities_json_reports_the_contract() {
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .args(["capabilities", "--json"])
         .output()
         .expect("run cxg");
@@ -205,4 +205,18 @@ fn capabilities_json_reports_the_contract() {
         assert!(flags.contains(&flag), "missing {flag}: {flags:?}");
     }
     assert!(!flags.contains(&"--disable-update-check"));
+}
+
+#[test]
+fn the_bravos_edition_names_itself_in_version_help_and_capabilities() {
+    contains_all(&["--version"], &["bravos-cxg", "(Bravos edition)"]);
+    contains_all(
+        &["--help"],
+        &["Bravos edition", "bravos-cxg <command> --help"],
+    );
+    let report: serde_json::Value = serde_json::from_str(&help(&["capabilities", "--json"]))
+        .expect("capabilities --json is JSON");
+    assert_eq!(report["binary"], "bravos-cxg");
+    assert_eq!(report["edition"], "Bravos edition");
+    assert_eq!(report["engine"], "cxg", "the engine keeps its name");
 }

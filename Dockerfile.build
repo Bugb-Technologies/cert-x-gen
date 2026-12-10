@@ -38,8 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd -m -s /bin/bash cxg
 
 # Copy binary from builder stage
-COPY --from=builder /app/target/release/cxg /usr/local/bin/cxg
-RUN chmod +x /usr/local/bin/cxg
+COPY --from=builder /app/target/release/bravos-cxg /usr/local/bin/bravos-cxg
+RUN chmod +x /usr/local/bin/bravos-cxg
 
 # Set up directories
 RUN mkdir -p /home/cxg/.cert-x-gen/templates && \
@@ -50,5 +50,5 @@ WORKDIR /home/cxg
 
 # The engine never downloads templates: mount them and pass --template-dir.
 
-ENTRYPOINT ["cxg"]
+ENTRYPOINT ["bravos-cxg"]
 CMD ["--help"]

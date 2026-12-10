@@ -8,7 +8,7 @@ SHAREDIR = $(PREFIX)/share/cert-x-gen
 TEMPLATEDIR = $(SHAREDIR)/templates
 
 # Binary name
-BINARY = cxg
+BINARY = bravos-cxg
 
 # Detect OS
 UNAME_S := $(shell uname -s)
@@ -37,7 +37,7 @@ TARGET_DIR := target
 RELEASE_DIR := $(TARGET_DIR)/release
 
 # Binary paths
-BINARY_NAME := cxg
+BINARY_NAME := bravos-cxg
 CERT_X_GEN := $(RELEASE_DIR)/$(BINARY_NAME)
 INSTALL_BIN_DIR := $(DESTDIR)$(PREFIX)/bin
 TEST_SCRIPT := test-all-templates.sh

@@ -171,6 +171,8 @@ pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
     }
     json!({
         "engine": "cxg",
+        "binary": crate::BINARY,
+        "edition": crate::EDITION,
         "version": env!("CARGO_PKG_VERSION"),
         "contract_version": CONTRACT_VERSION,
         "languages": languages,
@@ -189,8 +191,10 @@ pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
 /// A short human-readable rendering of the same report.
 pub fn render_text(report: &Value) -> String {
     let mut out = format!(
-        "cxg {} (template contract v{})\n\nLanguages:\n",
+        "{} {}, {} (template contract v{})\n\nLanguages:\n",
+        report["binary"].as_str().unwrap_or("cxg"),
         report["version"].as_str().unwrap_or("?"),
+        report["edition"].as_str().unwrap_or("?"),
         report["contract_version"]
     );
     for lang in report["languages"].as_array().into_iter().flatten() {

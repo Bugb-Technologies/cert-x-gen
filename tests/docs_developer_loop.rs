@@ -53,7 +53,7 @@ print(json.dumps([]))
         let output = Command::new("sh")
             .args(["-eu", "-c", script])
             .current_dir(&root)
-            .env("CXG_DOCS_BINARY", env!("CARGO_BIN_EXE_cxg"))
+            .env("CXG_DOCS_BINARY", env!("CARGO_BIN_EXE_bravos-cxg"))
             .env("CERT_X_GEN_HOME", &root)
             .env("HOME", &root)
             .env("CXG_NO_BANNER", "1")
@@ -82,7 +82,7 @@ print(json.dumps([]))
     );
 
     let mcp = include_str!("../src/mcp/server.rs");
-    let prefix = "`cxg scan --scope <target> --templates ";
+    let prefix = "`bravos-cxg scan --scope <target> --templates ";
     let selected = mcp.split(prefix).nth(1).unwrap().split('`').next().unwrap();
     run(&format!(
         "\"$CXG_DOCS_BINARY\" scan --scope http://127.0.0.1:8080 --templates {selected}"
