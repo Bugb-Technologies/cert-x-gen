@@ -53,6 +53,8 @@ const PRIVESC_LIKE_CLASSES: &[&str] = &[
 
 const TITLE_MAX: usize = 240;
 const BODY_CAP: usize = 8 * 1024 * 1024;
+/// `JsEngine._BODY_OBS_MAX_CHARS`: characters kept from one body for overlap matching.
+const BODY_OBS_MAX_CHARS: usize = 1_000_000;
 
 /// One native run against one target.
 #[derive(Debug, Clone)]
@@ -327,6 +329,8 @@ struct Engine<'a> {
     classifier: ResponseClassifier,
     observations: Vec<Value>,
     actors: Vec<String>,
+    /// `JsEngine._body_observations`: (identity, body) per response a routed identity received.
+    bodies: Vec<(String, String)>,
     failures: Vec<Value>,
     liveness: HashMap<String, Value>,
     total_requests: u64,
@@ -458,6 +462,10 @@ impl Engine<'_> {
             "response_class": class.response_class, "response_reason": class.response_reason,
             "rate_limited": class.rate_limited, "path": path_only, "bytes": text.len(),
         }));
+        if !text.is_empty() {
+            let kept: String = text.chars().take(BODY_OBS_MAX_CHARS).collect();
+            self.bodies.push((profile.clone(), kept));
+        }
         let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         json!({"status": status, "headers": response_headers, "body_text": text,
             "body_json": body_json, "url": url, "final_url": final_url,
@@ -852,6 +860,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         classifier: ResponseClassifier::default(),
         observations: Vec::new(),
         actors: Vec::new(),
+        bodies: Vec::new(),
         failures: Vec::new(),
         liveness: HashMap::new(),
         total_requests: 0,
@@ -954,6 +963,68 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
             0
         },
     )
+}
+
+// @comment -- "The overlap stamp is written only from bodies cxg itself received during this dispatch; a kit's own copy of the key is discarded, so a kit cannot supply the evidence that confirms its cross-identity claim."
+/// `JsEngine._attach_overlap_observation`: for a finding judged by the overlap proof, stamps
+/// which of the identifiers it claims each identity's received bodies held. Decided on the
+/// class triage judges the finding by, so the set that stamps and the set that reads cannot
+/// drift apart. Any template copy of the key is discarded either way.
+fn attach_overlap_observation(
+    f: &mut Map<String, Value>,
+    vuln_class: &str,
+    body_seen: &[(String, String)],
+) {
+    if !triage::overlap_proof_applies(vuln_class) {
+        return;
+    }
+    let claimed = match f.get("evidence") {
+        Some(Value::Object(ev)) => triage::overlap_identifiers(overlap_claim(ev)),
+        _ => Vec::new(),
+    };
+    let mut by_identity = Map::new();
+    if !claimed.is_empty() {
+        let mut names: Vec<&str> = Vec::new();
+        for (name, _) in body_seen {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+        for name in names {
+            let found: Vec<Value> = claimed
+                .iter()
+                .filter(|ident| {
+                    body_seen
+                        .iter()
+                        .any(|(n, body)| n == name && triage::identifier_in_body(ident, body, None))
+                })
+                .map(|ident| json!(ident))
+                .collect();
+            if !found.is_empty() {
+                by_identity.insert(name.to_string(), Value::Array(found));
+            }
+        }
+    }
+    let stamp = if by_identity.is_empty() {
+        Value::Null
+    } else {
+        json!({"by_identity": by_identity})
+    };
+    stamp_reserved(f, triage::OBSERVED_OVERLAP_KEY, stamp);
+}
+
+/// `mutator._evidence_value(ev, "cross_identity_overlap")`: top level, then one envelope deep.
+fn overlap_claim(ev: &Map<String, Value>) -> Option<&Value> {
+    let key = triage::OVERLAP_KEY;
+    if let Some(v) = ev.get(key).filter(|v| !v.is_null()) {
+        return Some(v);
+    }
+    ["raw", "result"].iter().find_map(|k| {
+        ev.get(*k)
+            .and_then(Value::as_object)
+            .and_then(|n| n.get(key))
+            .filter(|v| !v.is_null())
+    })
 }
 
 async fn dispatch(
@@ -1155,6 +1226,7 @@ async fn dispatch(
     let failure_mark = engine.failures.len();
     let http_mark = engine.observations.len();
     let actor_mark = engine.actors.len();
+    let body_mark = engine.bodies.len();
     engine.audit.request(
         "engine",
         &id,
@@ -1187,6 +1259,7 @@ async fn dispatch(
         Ok(findings) => {
             let http_seen: Vec<Value> = engine.observations[http_mark..].to_vec();
             let actor_seen: Vec<String> = engine.actors[actor_mark..].to_vec();
+            let body_seen: Vec<(String, String)> = engine.bodies[body_mark..].to_vec();
             let runner_name = engine.roster[runner].name.clone();
             for raw in findings {
                 let Value::Object(mut f) = raw else {
@@ -1221,6 +1294,7 @@ async fn dispatch(
                 };
                 stamp_reserved(&mut f, "_cxg_identity_roles", Value::Object(identity_roles));
                 engine.attach_actor_evidence(&mut f, &runner_name, &actor_seen);
+                attach_overlap_observation(&mut f, &vuln_class, &body_seen);
                 stamp_reserved(&mut f, "_cxg_missing_authn", Value::Null);
                 let control = engine.refusal_control_for(&f, &http_seen);
                 let interference = engine.interference_for(&f, &http_seen);

@@ -9,7 +9,8 @@ use std::net::TcpListener;
 use std::process::Command;
 use tempfile::TempDir;
 
-/// `/me` is 200 for any bearer; `/api/doc/1` is alice's (200), refused to others.
+/// `/me` is 200 for any bearer; `/api/doc/1` is alice's (200), refused to others;
+/// `/api/order/7781` is alice's order and is served to any bearer (an IDOR).
 fn serve() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -37,7 +38,16 @@ fn serve() -> u16 {
                 "/api/doc/1" => 401,
                 _ => 404,
             };
-            let body = format!("{{\"path\":\"{path}\"}}");
+            let code = if path == "/api/order/7781" && !auth.is_empty() {
+                200
+            } else {
+                code
+            };
+            let body = if code == 200 && path == "/api/order/7781" {
+                r#"{"order":{"id":"order-7781","owner":"alice"}}"#.to_string()
+            } else {
+                format!("{{\"path\":\"{path}\"}}")
+            };
             let mut stream = stream;
             let _ = write!(
                 stream,
@@ -85,6 +95,26 @@ async function cxgProbe(cxg) {
     evidence: {outcome: r.status === 200 ? 'confirmed' : 'refuted', status: r.status}}];
 }
 "#).unwrap();
+    let order_kit = |id: &str, claim: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  await cxg.fetchAs(cxg.identities.owner.index, '/api/order/7781');
+  const r = await cxg.fetchAs(cxg.identities.attacker.index, '/api/order/7781');
+  return [{{id: '{id}', confirmed: true, endpoint: 'GET /api/order/7781', description: 'bob reads alice order',
+    evidence: {{outcome: 'confirmed', status: r.status, cross_identity_overlap: ['{claim}']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("order.js"), order_kit("order-idor", "order-7781")).unwrap();
+    fs::write(
+        kits.join("invented.js"),
+        order_kit("order-invented", "order-9999"),
+    )
+    .unwrap();
     fs::write(kits.join("dom.js"), "// @id: needs-dom\n// @vuln_class: xss\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.page.goto('/'); return []; }\n").unwrap();
     fs::write(kits.join("direct.js"), "// @id: direct-fetch\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await fetch('http://example.com/'); return []; }\n").unwrap();
     fs::write(kits.join("node.js"), "// @id: node-net\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await import('node:http'); return []; }\n").unwrap();
@@ -139,6 +169,32 @@ async function cxgProbe(cxg) {
         mitigation["evidence"]["_cxg_refusal_control"]["control"],
         "alice"
     );
+    // Both identities received alice's order, so cxg's own record proves the overlap.
+    assert_eq!(
+        status("order-idor").as_deref(),
+        Some("confirmed"),
+        "{report:#}"
+    );
+    let confirmed = report["confirmed_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "order-idor")
+        .expect("order-idor is confirmed");
+    assert_eq!(confirmed["proof_status"], "proven");
+    assert_eq!(
+        confirmed["evidence"]["_cxg_overlap_observed"]["by_identity"]["bob"][0],
+        "order-7781"
+    );
+    // An identifier no response carried is the kit's assertion, not proof.
+    let held = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "order-invented")
+        .unwrap_or_else(|| panic!("order-invented is held: {report:#}"));
+    assert_eq!(held["proof_status"], "unverified");
+    assert!(held["evidence"].get("_cxg_overlap_observed").is_none());
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]

@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entitled identity and both sessions proven live. Kits that use browser namespaces
   (`cxg.page`, `cxg.frame`, `cxg.attacker`) or namespaces not yet ported are skipped with
   a named reason, and a confirmed claim stays ambiguous until its proof is ported.
+- Native kit runtime: cross-identity findings (idor, privilege_escalation, cross_tenant,
+  broken_access_control, session_replay, cross_server_confusion and their aliases) can now be
+  confirmed. cxg records the response bodies each identity received and confirms only when an
+  identifier the kit names in `cross_identity_overlap` appeared in bodies for two distinct
+  identities cxg routed, as `pentest/mutator.py` does.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
