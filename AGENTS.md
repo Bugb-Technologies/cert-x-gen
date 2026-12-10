@@ -388,14 +388,18 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - `bravos-cxg template validate` gates `bravos-cxg template add`, but
   **not** `bravos-cxg scan` — a template can run fine and still fail validation.
 
-## Measuring the pentest orchestrator end to end
+## Measuring the probe engine end to end
 
-- `bravos-cxg pentest run` shells out to `~/.cert-x-gen/pentest/cxg_pentest.py`, which is a COPY
+- **bravos-cxg writes no probe.** `pentest run`, AI generation, deterministic templates,
+  mutation retries, `--goal`, `--threat-id`, the route allowlist, Tauri and the legacy py path
+  were removed (2026-12). Probes run only through `bravos-cxg scan --templates DIR`; do not
+  reintroduce a generation path. `pentest` keeps auth, scope-init and install.
+- `bravos-cxg scan` shells out to `~/.cert-x-gen/pentest/cxg_pentest.py`, which is a COPY
   installed by `bravos-cxg pentest install` — it can be older than the checkout. To measure your
   own changes, run the checkout's script directly; the Rust side only forwards argv.
-- The Python entry point's subcommand is `pentest`, not `run`
-  (`python3 pentest/cxg_pentest.py pentest --target … --codebase …`). `run` is the Rust
-  spelling and argparse rejects it.
+- The Python entry point is `python3 pentest/cxg_pentest.py pentest --scan-dispatch --target …
+  --codebase … --template-dir …`. Without `--scan-dispatch` it refuses (exit 4), because
+  only scan may dispatch it.
 - `main()` runs a profile-kind pre-flight that exits 4 before `run_pentest` is ever called,
   so a measurement needs a real profile in `~/.cert-x-gen/auth/<name>.json` or it will exit
   on that instead of on the thing being measured.
@@ -405,8 +409,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   refused — see `pentest/README.md` § `bravos-cxg pentest scope-init`.
 - `--scope-file` fails CLOSED: an unreadable file refuses the run with exit 4 and never
   degrades to defaults, while omitting the flag is a normal run on defaults. Absent is not
-  unreadable, and the two must not be conflated. It is refused on `--template-lang py` too,
-  which enforces no scope at all. The load runs twice on purpose — once in `main()`'s
+  unreadable, and the two must not be conflated. The load runs twice on purpose — once in `main()`'s
   pre-flight, so the refusal beats `--interactive-auth` and `--creds-file`, and once in
   `run_pentest`, which is the config the scan enforces and keeps direct invocation correct.
   `pentest/docs/ARCHITECTURE.md` § `scope.py` is the authority;
@@ -462,8 +465,8 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 ## The code graph (`pentest/code_graph.py`)
 
-- **Optional, detected, never required.** `bravos-cxg pentest run` reads routes and the reachable-sink
-  ranking from `codegraph-mcp` / `bravos graph` when a graph exists for the codebase; every
+- **Optional, detected, never required.** The probe engine reads routes and the reachable-sink
+  answers from `codegraph-mcp` / `bravos graph` when a graph exists for the codebase; every
   failure is a `GraphView.status`, never an exception. `pentest/docs/ARCHITECTURE.md`
   § `code_graph.py` is the authority. The released bravos wheel may bundle a `codegraph-mcp` too
   old to publish `codegraph_routes`/`codegraph_attack_surface` (status `unsupported`); point

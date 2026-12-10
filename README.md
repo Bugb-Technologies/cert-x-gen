@@ -68,12 +68,13 @@ CERT-X-GEN ships two distinct workflows:
 | Surface | Command | What it does |
 |---------|---------|--------------|
 | **Template scanning** | `bravos-cxg scan` | Runs polyglot detection templates against network/host targets (single host, file, CIDR, URL) or local CLI binaries (`cli://`). |
-| **AI-driven whitebox pentest** | `bravos-cxg scan --pentest` / `bravos-cxg pentest run` | Ranks guardlink source-code hypotheses against an operator goal, has a local AI CLI write JavaScript probe templates that read the target's source, and executes them in parallel **authenticated** Chromium contexts against a running web app or Electron desktop app. Also maps Tauri IPC and capabilities from source, with optional in-process command proof. |
+| **Reviewed probe replay** | `bravos-cxg scan --templates DIR --no-author` | Runs JavaScript `cxgProbe` templates that a person or coding agent wrote and reviewed, in **authenticated** Chromium contexts against a running web app or Electron desktop app. bravos-cxg writes no probe itself: no AI generation, no deterministic templates, no mutation retries. |
 
 Whitebox browser runs support both anonymous and captured authenticated identities.
 Supplied JavaScript `cxgProbe` templates also use the browser/runtime engine when selected
 by ordinary `bravos-cxg scan`; their contract remains distinct from a scanner script's JSON output.
-The explicit engine routes are `bravos-cxg scan --pentest` and `bravos-cxg pentest run`.
+`bravos-cxg scan` is the only way to run probes. `bravos-cxg pentest` holds the auth profiles,
+the scope file and the probe engine's install; it runs nothing itself.
 
 ### Session liveness and proven fixes (1.9.2)
 
@@ -100,7 +101,7 @@ The full command set:
 |---------|---------|
 | `bravos-cxg scan` | Run a polyglot template security scan |
 | `bravos-cxg build` | Build a compiled target with sanitizer instrumentation, so a scan can earn its verdict |
-| `bravos-cxg pentest` | Whitebox pentest pipeline (web, Electron, or Tauri) |
+| `bravos-cxg pentest` | Auth profiles, scope file and probe-engine install for `scan` |
 | `bravos-cxg template` | Manage local templates (list, info, validate, create, add) |
 | `bravos-cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
 | `bravos-cxg config` | Generate / validate / show configuration |
@@ -246,18 +247,17 @@ absent suite explicitly. Check execution coverage and evidence as well as the ex
 An independent result does not create a Bravos ledger verdict or approval record.
 
 Plain `bravos-cxg scan` routes supplied JavaScript `cxgProbe` templates to the browser/runtime
-engine automatically, with ranking, generation and mutation disabled; ordinary scanner
+engine automatically; ordinary scanner
 scripts still run in their language engines. Probe execution can require a browser,
 captured identities, source context and scope inputs even though translation does not.
-Use `--no-author` with explicit engine replay (`bravos-cxg scan --pentest` or `bravos-cxg pentest run`)
-to require supplied probes and forbid all authoring. These commands use the probe contract;
-they do not turn scanner scripts into browser probes.
+`--no-author` makes the zero-model guarantee explicit and is recorded in the report. Scan
+uses the probe contract; it does not turn scanner scripts into browser probes.
 
 For scanner CI, `--fail-on confirmed,errored,timed-out` opts into exit 2 for matching
 execution statuses after reports are written. Completed scanner findings do not fail the
 process by default; engine-confirmed probe findings and probe refusals have their own exit
 codes. Inspect the execution and probe results, including declared versus inferred verdicts.
-The [whitebox pentest](#whitebox-pentest-cxg-pentest) remains the deeper source-aware route.
+Auth profiles for probes are set up with [`bravos-cxg pentest auth`](#auth-profiles-bravos-cxg-pentest).
 
 ### Scanning (`bravos-cxg scan`)
 
@@ -279,8 +279,7 @@ bravos-cxg scan --scope targets.txt --templates redis*.py
 
 Plain `bravos-cxg scan` recognises JS probe contracts (`function cxgProbe` or probe
 headers such as `// @attach_scheme:`) during template discovery. It runs those
-probes through the pentest engine automatically, with ranking, generation and
-mutation disabled. Ordinary scanner templates keep their existing language
+probes through the probe engine automatically. Ordinary scanner templates keep their existing language
 runners. A directory may contain both kinds of template.
 
 ```bash
@@ -302,9 +301,8 @@ report and a non-zero exit. Other runnable templates continue. A refusal is
 never a refuted security hypothesis. JS probes require HTTP(S) targets; CLI and
 CIDR scopes cannot be replayed by the probe engine.
 
-All non-authoring pentest inputs use the same definitions and values as
-`pentest run`: CI/session health, containment and attestation, protocol controls,
-chaining, capture, desktop inputs and timeouts. For example:
+The probe engine's inputs are scan options: CI/session health, containment and
+attestation, protocol controls, chaining, capture, desktop inputs and timeouts. For example:
 
 ```bash
 bravos-cxg scan --scope https://app.example.com --template-dir ./probes --no-author \
@@ -317,12 +315,10 @@ This includes `--destructive-ok`, `--allow-grpc`, `--grpc-descriptor-set`,
 `--host-scan-path` and the target-specific proof controls. Inputs apply to the
 probe engine; they do not change native scanner contracts. On scanner-only runs, controls
 that apply only to probes have no effect; profile/scope inputs still require a
-selected probe. Authoring switches such as
-`--ai` and `--mutation-retries` require the explicit `--pentest` front door.
-Automatic replay always forces no-author, AI/deterministic generation off and
-mutation retries to zero. Unsupported combinations (including supplied JS replay
-on the legacy Python or Tauri mapping/proof paths, or host paths on a web target)
-refuse clearly rather than ignoring the input. CI permission checks run before
+selected probe. There are no authoring switches: bravos-cxg has no AI generation,
+deterministic templates, mutation retries, `--goal`, `--threat-id` or route allowlist.
+Unsupported combinations (such as host paths on a web target) refuse clearly rather
+than ignoring the input. CI permission checks run before
 saved profiles are read.
 
 One combined JSON report includes scanner findings with
@@ -345,21 +341,7 @@ including engine liveness and identity requests when audited. Each engine sessio
 separately names `request_counts.audited_http_attempts` and
 `request_counts.probe_budget_requests`. Budget use is not the total traffic.
 
-### Pentest engine through scan
-
-`bravos-cxg scan --pentest` accepts every `bravos-cxg pentest run` option and runs the same
-pentest engine. `bravos-cxg pentest run` remains available. Use `--scope` as an alias
-for one HTTP(S) `--target`, and `--templates DIR` or `--template-dir DIR` for a
-supplied JS probe directory. Ports, CIDR, `cli://` scopes, scan filters and other
-scan-only options are refused. See `bravos-cxg scan --pentest --help` for all options.
-
-```bash
-bravos-cxg scan --pentest --codebase ./repo --scope https://app.example.com --auth admin
-
-# Execute supplied probes with zero model calls
-bravos-cxg scan --pentest --codebase ./repo --scope https://app.example.com \
-  --template-dir ./probes --no-author
-```
+### Probe directories
 
 Probe directories are searched recursively, so the parent directory of a
 converted pack can be supplied directly. As with scan's directory walk, nested
@@ -367,44 +349,26 @@ converted pack can be supplied directly. As with scan's directory walk, nested
 directories are excluded. A replay with no `.js` files reports an empty search;
 an entirely unstamped pack reports attachment withholding separately.
 
-`--no-author` requires supplied JS probes, skips ranking and all template
-generation (including deterministic generation), and forces mutation retries to
-zero. Missing, empty, entirely withheld or entirely invalid probe directories
-refuse the run; cxg never falls back to generation. Reports record
-`authoring.mode: "no_author"` and `authoring.model_calls: 0`.
+Missing, empty, entirely withheld or entirely invalid probe directories refuse the
+run; bravos-cxg never falls back to generation. Reports record
+`authoring.mode: "no_author"` and `authoring.model_calls: 0`. JavaScript scanner
+scripts need the probe contract (`@id`, `@vuln_class`, `async function cxgProbe(cxg)`).
+Convert scanner templates in a separate authoring step with
+`guardlink translate --from <template> --contract probe`, then supply the resulting
+JS probes. bravos-cxg never runs that conversion itself.
 
-With `--pentest`, supplied Python, YAML and other scanner templates are refused,
-including in mixed directories containing valid JS probes. Use plain `scan` to
-run a mixed directory through its appropriate engines. JavaScript scanner scripts also need the
-probe contract (`@id`, `@vuln_class`, `async function cxgProbe(cxg)`). Convert
-scanner templates in a separate authoring step with
-`guardlink translate --from <template> --contract probe`, using a GuardLink version
-that supports probe translation, then supply the resulting JS probes. cxg never
-runs that conversion automatically; `--no-author` still makes zero model calls.
+### Auth profiles (`bravos-cxg pentest`)
 
-Pentest uses JS probes; any-language probes are not yet supported. The legacy
-`--template-lang py` path remains available, but cannot replay supplied JS probes
-or use `--no-author`. Engine-confirmed pentest verdicts remain distinct from
-ordinary scan's template-reported findings. Browser frontend inspection, DOM/XSS
-oracles, captured authentication, Electron/Tauri support, audit logs and other
-pentest capabilities use the existing engine through either command.
-
-### Whitebox Pentest (`bravos-cxg pentest`)
-
-The web/Electron pentest pipeline uses a running target and GuardLink source-code analysis
-(`whitebox/findings.sarif`) in the codebase. Omit `--auth` for a first-class anonymous run;
-authenticated checks require captured identities. Missing required identities are recorded
-as not run, not as refuted. Tauri source mapping needs no captured session or live target;
-see the [Tauri guide](pentest/README.md#tauri-source-map-and-in-process-proof).
+Probes can run anonymously or as captured identities. Missing required identities
+are recorded as not run, not as refuted.
 
 ```bash
-# 1. Capture an authenticated session interactively (opens a real browser to log in)
+# Capture an authenticated session interactively (opens a real browser to log in)
 bravos-cxg pentest auth --target https://app.example.com --profile admin
 
-# 2. Run the pipeline: rank hypotheses, generate probes with your local AI CLI, execute them
-bravos-cxg pentest run --codebase ./repo --target https://app.example.com \
-  --auth admin --ai --ai-provider claude \
-  --goal "test for IDOR in the records and transactions APIs"
+# Run reviewed probes as that identity
+bravos-cxg scan --scope https://app.example.com --templates ./probes --codebase ./repo \
+  --auth admin --no-author
 ```
 
 For authenticated web checks in CI, capture the session once and export it as Playwright
@@ -415,14 +379,15 @@ browser contexts:
 bravos-cxg pentest auth import --profile pentest --target https://staging.app \
   --storage-state ./pentest.storage.json
 bravos-cxg pentest auth verify --profile pentest           # exit 0 = alive, non-zero = expired
-bravos-cxg pentest run --codebase ./repo --target https://staging.app --auth pentest --ci
+bravos-cxg scan --scope https://staging.app --templates ./probes --codebase ./repo \
+  --auth pentest --ci --no-author
 ```
 
 `--ci` (or `CXG_CI=1`) makes a dead/expired session a hard failure (**exit code 5**) at
 pre-flight, so a pipeline never silently probes unauthenticated. A profile bundle can also be
 materialised from the base64 env var `CXG_AUTH_STATE_<NAME>` and pointed at with `--auth-dir`.
-See the [pentest docs](#documentation) for the full pipeline, Electron target support, OAST
-modes, and the `report.json` schema.
+See the [pentest docs](#documentation) for Electron target support, OAST modes, and the
+`report.json` schema.
 
 ### Template Operations
 
@@ -529,7 +494,7 @@ cxg never downloads templates. Clone the library yourself and point a scan at it
 Templates cover multiple languages — Python, Go, C, Rust, Shell, YAML and more — with the exact
 inventory maintained in the template repository.
 
-### Testing CLI binaries and Tauri apps
+### Testing CLI binaries
 
 For a **local CLI binary**, clone the detection library and select the CLI Security
 Baseline pack explicitly:
@@ -548,22 +513,6 @@ and target environment. The instrumentation preflight records unsupported checks
 skipped; templates with build-independent oracles can still run on interpreted CLIs.
 See the [CLI usage guide](docs/USAGE_GUIDE.md#testing-a-local-cli-binary) for inputs,
 oracles and build options.
-
-For a **Tauri app**, map the Rust IPC surface and correlate it with the GuardLink
-threat model, without launching the app:
-
-```bash
-bravos-cxg pentest run --target-type tauri --codebase /path/to/app-repo
-# Opt in to building and exercising commands in process:
-bravos-cxg pentest run --target-type tauri --codebase /path/to/app-repo --tauri-prove
-```
-
-The default report carries `enumerated_not_live_probed`: commands and capability
-grants are source facts, and empty findings do not mean the app is safe. The optional
-proof uses Tauri's test runtime to exercise command dispatch and handler logic; it
-does not drive a live webview. See the [Tauri usage guide](docs/USAGE_GUIDE.md#testing-a-tauri-app)
-for prerequisites and the [pentest guide](pentest/README.md#tauri-source-map-and-in-process-proof)
-for evidence and coverage limits.
 
 ### Writing Templates
 
@@ -684,28 +633,12 @@ bravos-cxg scan --scope 127.0.0.1:6379 --templates ./redis-unauth.py
 - Configurable via CLI flags and a config file (`--config`)
 - MCP server (`bravos-cxg mcp`) for AI-agent integration
 
-### AI providers (pentest)
-
-The Rust CLI advertises `--ai-provider` in this order:
-`auto | bridge | claude | codex | gemini | crush | anthropic | openai`; its default is
-`claude`. For the default JavaScript pentest path, select an installed `claude`, `codex`,
-`gemini`, or `crush` CLI explicitly. The current JS generator does not resolve `auto` or
-use HTTP/bridge providers, and the bundled Python argument parser rejects explicit
-`bridge`. The direct Python entry point defaults to `auto`, so pass a supported CLI there
-too for JS generation.
-
-The legacy Python provider selector's `auto` order is bridge → Claude → Codex → Gemini →
-Anthropic API → OpenAI API; `crush` is never auto-picked. Its bridge posts prompts to
-`$BUGB_BRIDGE_URL`, using `Authorization: Bearer $BUGB_BRIDGE_TOKEN` when set. See the
-[pentest provider reference](pentest/README.md#ai-provider) for the Crush configuration
-trust boundary and the distinction between advertised options and execution paths.
-
 Pentest findings in `report.json` carry the identity of the exposure they tested — the annotation's
 `{file, line}`, its `asset` and `threat`, and guardlink's `threat_id` — so
 `guardlink hypothesis confirm --from-scan report.json` joins each confirmation straight back to
 the claim it settles. A probe with no originating guardlink exposure carries none and is left
-unmatched (an AI-synthesised template, or one generated for a hypothesis cxg minted itself from
-Electron IPC or `--discover-routes`); a mutated retry inherits its parent's. See
+unmatched (for example a probe written for a hypothesis cxg minted itself from Electron IPC
+or `--discover-routes`). See
 [pentest architecture](pentest/docs/ARCHITECTURE.md) § "The exposure identity a finding carries"
 for the join, its measured bounds, and the `identity_withdrawn` record. This is not a
 promise that arbitrary scanner templates carry those identities. Review import results:
@@ -726,7 +659,7 @@ binary, and every command it shows was run and its real output pasted in.
 | [Run your first scan](https://docs.bugb.io/cxg/get-started/first-scan/) | A real finding on a target you control |
 | [Scan a target](https://docs.bugb.io/cxg/guides/scanning-a-target/) | Scope, template selection, output formats, exit codes |
 | [Write your first template](https://docs.bugb.io/cxg/guides/write-your-first-template/) | A detection that follows one response to choose its next request |
-| [Run a pentest](https://docs.bugb.io/cxg/guides/pentest/) | The whitebox pipeline, auth, OAST, Electron, CI |
+| [Run a pentest](https://docs.bugb.io/cxg/guides/pentest/) | Probe replay, auth, OAST, Electron, CI (written for the public cxg) |
 | [CLI reference](https://docs.bugb.io/cxg/reference/cli/) | Every command, flag, and default, generated from `--help` |
 | [Why polyglot templates](https://docs.bugb.io/cxg/concepts/why-polyglot-templates/) | When a check should be code, and what that costs |
 | [Template trust model](https://docs.bugb.io/cxg/concepts/template-trust-model/) | What running a template actually grants it |
@@ -745,7 +678,7 @@ the product.
 | [Contributing](CONTRIBUTING.md) | How to contribute code and templates |
 
 `pentest/docs/TEMPLATES.md` and `pentest/docs/ARCHITECTURE.md` are referenced by
-`bravos-cxg pentest run --help` and by the pipeline's own code, so they live with the
+`bravos-cxg scan --help` and by the pipeline's own code, so they live with the
 code they describe.
 
 ---
