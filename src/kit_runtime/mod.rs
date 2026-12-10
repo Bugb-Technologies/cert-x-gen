@@ -16,7 +16,7 @@ pub mod triage;
 
 use crate::auth::AuthStore;
 use crate::error::{Error, Result};
-use kit::{Kit, ANONYMOUS_IDENTITY, BRIDGE_NAMESPACES, NATIVE_CAPABILITIES};
+use kit::{Kit, ANONYMOUS_IDENTITY, NATIVE_CAPABILITIES};
 use policy::{budget_path, ResponseClassifier};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -322,6 +322,99 @@ fn py_str(v: &Value) -> String {
     }
 }
 
+/// One `cxg.raw` / `cxg.rawAs` call, as the runner sent it.
+struct RawRequest<'a> {
+    template: &'a str,
+    idx: usize,
+    method: &'a str,
+    path: &'a str,
+    body: Value,
+    headers: Map<String, Value>,
+    max_redirects: i64,
+    multipart: Value,
+}
+
+/// `js_engine._normalise_multipart` plus the framing Playwright does: a string is a form
+/// field, `{name, mimeType, buffer}` is a file whose buffer is base64.
+fn multipart_body(multipart: &Value) -> std::result::Result<(String, Vec<u8>), String> {
+    use base64::Engine as _;
+    let Value::Object(fields) = multipart else {
+        return Err(format!(
+            "invalid multipart: expected an object of field -> value, got {}",
+            py_type(multipart)
+        ));
+    };
+    let boundary = format!("----cxg{}", uuid::Uuid::new_v4().simple());
+    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out: Vec<u8> = Vec::new();
+    for (name, value) in fields {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match value {
+            Value::String(text) => {
+                out.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{}\"\r\n\r\n",
+                        quote(name)
+                    )
+                    .as_bytes(),
+                );
+                out.extend_from_slice(text.as_bytes());
+            }
+            Value::Object(file) => {
+                let missing: Vec<&str> = ["name", "mimeType", "buffer"]
+                    .into_iter()
+                    .filter(|k| !file.contains_key(*k))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "invalid multipart field '{name}': a file part needs name, mimeType and buffer (missing: {})",
+                        missing.join(", ")
+                    ));
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(py_str(&file["buffer"]))
+                    .map_err(|e| {
+                        format!(
+                            "invalid multipart field '{name}': buffer must be a base64 string (JS cannot pass raw bytes across the binding, so use btoa(...)); could not decode: {e}"
+                        )
+                    })?;
+                out.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                        quote(name),
+                        quote(&py_str(&file["name"])),
+                        py_str(&file["mimeType"])
+                    )
+                    .as_bytes(),
+                );
+                out.extend_from_slice(&bytes);
+            }
+            other => {
+                return Err(format!(
+                    "invalid multipart field '{name}': expected a string or {{name, mimeType, buffer}}, got {}",
+                    py_type(other)
+                ))
+            }
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok((format!("multipart/form-data; boundary={boundary}"), out))
+}
+
+/// Python's `type(v).__name__` for a JSON value, for the messages that name one.
+fn py_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
 struct Engine<'a> {
     run: &'a NativeRun,
     roster: Vec<Member>,
@@ -333,7 +426,7 @@ struct Engine<'a> {
     observations: Vec<Value>,
     actors: Vec<String>,
     /// `JsEngine._body_observations`: (identity, body) per response a routed identity received.
-    bodies: Vec<(String, String)>,
+    bodies: Vec<(String, String, Option<String>)>,
     failures: Vec<Value>,
     liveness: HashMap<String, Value>,
     total_requests: u64,
@@ -467,7 +560,7 @@ impl Engine<'_> {
         }));
         if !text.is_empty() {
             let kept: String = text.chars().take(BODY_OBS_MAX_CHARS).collect();
-            self.bodies.push((profile.clone(), kept));
+            self.bodies.push((profile.clone(), kept, None));
         }
         let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         json!({"status": status, "headers": response_headers, "body_text": text,
@@ -925,6 +1018,257 @@ impl Engine<'_> {
             .collect()
     }
 
+    /// `JsEngine._build_raw_router`: HTTP outside the page, as identity `idx`. Headers reach
+    /// the wire as given; redirects are followed here, hop by hop, so every hop is checked
+    /// against scope, audited and observed.
+    // @comment -- "A template header of the same name overrides the identity's own credential header, so a forged or absent Authorization stays expressible. A redirect to another origin drops the identity's credentials and any userinfo, and is still scope-checked."
+    async fn raw(&mut self, req: RawRequest<'_>) -> Value {
+        use base64::Engine as _;
+        let profile = self.roster[req.idx].name.clone();
+        self.actors.push(profile.clone());
+        let mut url = resolve_http_url(&self.run.target, req.path);
+        let mut method = req.method.to_uppercase();
+        let problem = |cause: String, blocked: bool| {
+            json!({"status": 0, "blocked": blocked, "blocked_reason": if blocked { cause.clone() } else { String::new() },
+                "error": cause, "headers": {}, "body_text": "", "body_json": null})
+        };
+        let template_headers: BTreeMap<String, String> = req
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), py_str(v)))
+            .collect();
+        let overridden: HashSet<String> =
+            template_headers.keys().map(|k| k.to_lowercase()).collect();
+        let mut merged: BTreeMap<String, String> = self.roster[req.idx]
+            .headers(&url)
+            .into_iter()
+            .filter(|(k, _)| !overridden.contains(&k.to_lowercase()))
+            .collect();
+        merged.extend(template_headers);
+        let mut body: Option<Vec<u8>> = match &req.body {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone().into_bytes()),
+            other => {
+                if !merged
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("content-type"))
+                {
+                    merged.insert("Content-Type".into(), "application/json".into());
+                }
+                Some(other.to_string().into_bytes())
+            }
+        };
+        if !req.multipart.is_null() {
+            if !req.body.is_null() {
+                return json!({"status": 0, "headers": {}, "body_text": "", "body_json": null,
+                    "error": "multipart and body are mutually exclusive on cxg.raw \u{2014} a request has one body; pass the ordinary form fields as multipart entries instead"});
+            }
+            match multipart_body(&req.multipart) {
+                Ok((content_type, bytes)) => {
+                    merged.retain(|k, _| !k.eq_ignore_ascii_case("content-type"));
+                    merged.insert("Content-Type".into(), content_type);
+                    body = Some(bytes);
+                }
+                Err(reason) => {
+                    return json!({"status": 0, "headers": {}, "body_text": "", "body_json": null, "error": reason})
+                }
+            }
+        }
+        let limit = if req.max_redirects < 0 {
+            20
+        } else {
+            req.max_redirects
+        };
+        let mut hop = 0;
+        loop {
+            if self.run.proxy.is_none() && origin(&url) != origin(&self.run.target) {
+                let reason = "scope: the URL is outside the target origin";
+                self.audit.request(
+                    &profile,
+                    req.template,
+                    &method,
+                    &url,
+                    0,
+                    0.0,
+                    reason,
+                    "",
+                    "template",
+                    "probe",
+                );
+                return problem(reason.into(), true);
+            }
+            let Ok(verb) = reqwest::Method::from_bytes(method.as_bytes()) else {
+                return problem("invalid HTTP method".into(), false);
+            };
+            let mut request = self.oracle_client.request(verb, &url);
+            for (k, v) in &merged {
+                request = request.header(k.as_str(), v.as_str());
+            }
+            if let Some(b) = &body {
+                request = request.body(b.clone());
+            }
+            let started = Instant::now();
+            self.total_requests += 1;
+            let response = match request.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let failure = format!("raw transport failure: {e}");
+                    self.audit.request(
+                        &profile,
+                        req.template,
+                        &method,
+                        &url,
+                        0,
+                        ms,
+                        "",
+                        &failure,
+                        "template",
+                        "probe",
+                    );
+                    let cause = format!("transport unavailable for {profile}: {e}");
+                    self.failures.push(
+                        json!({"template": req.template, "profile": profile, "reason": cause}),
+                    );
+                    return problem(cause, false);
+                }
+            };
+            let status = response.status().as_u16();
+            let mut response_headers = BTreeMap::new();
+            for (k, v) in response.headers() {
+                response_headers.insert(
+                    k.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                );
+            }
+            let refused = response_headers
+                .get("x-cxg-scope")
+                .is_some_and(|v| v.eq_ignore_ascii_case("refused"));
+            let bytes = response.bytes().await.unwrap_or_default();
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            if refused {
+                let reason = format!(
+                    "scope: {}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).trim()
+                );
+                self.audit.request(
+                    &profile,
+                    req.template,
+                    &method,
+                    &url,
+                    0,
+                    ms,
+                    &reason,
+                    "",
+                    "template",
+                    "probe",
+                );
+                return problem(reason, true);
+            }
+            let bytes = &bytes[..bytes.len().min(BODY_CAP)];
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let sha = hex::encode(Sha256::digest(bytes));
+            self.audit.request(
+                &profile,
+                req.template,
+                &method,
+                &url,
+                status,
+                ms,
+                "",
+                "",
+                "template",
+                "probe",
+            );
+            let class = self
+                .classifier
+                .classify(status, &response_headers, &text, &url);
+            let key_headers: Map<String, Value> =
+                merged.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            let body_value = match (&body, &req.body) {
+                (Some(_), Value::Null) => Value::Null,
+                (Some(_), b) => b.clone(),
+                (None, _) => Value::Null,
+            };
+            self.observations.push(json!({
+                "profile": profile, "url": url, "status": status, "transport": "raw",
+                "method": method,
+                "request_key": request_key("raw", &method, &url, &body_value, &key_headers),
+                "redirected": false,
+                "response_class": class.response_class, "response_reason": class.response_reason,
+                "rate_limited": class.rate_limited,
+                "path": url.split('?').next().unwrap_or_default(), "bytes": bytes.len(),
+            }));
+            if !text.is_empty() {
+                let kept: String = text.chars().take(BODY_OBS_MAX_CHARS).collect();
+                self.bodies.push((profile.clone(), kept, Some(sha.clone())));
+            }
+            let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let result = json!({"status": status, "headers": response_headers,
+                "body_text": text, "body_json": body_json, "url": url,
+                "body_b64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "body_sha256": sha, "content_length": bytes.len()});
+            let location = response_headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.clone());
+            let Some(location) = location.filter(|_| [301, 302, 303, 307, 308].contains(&status))
+            else {
+                return result;
+            };
+            if limit == 0 {
+                return result;
+            }
+            if hop == limit {
+                let reason = format!("max_redirects={limit} exhausted");
+                self.audit.request(
+                    &profile,
+                    req.template,
+                    &method,
+                    &url,
+                    0,
+                    0.0,
+                    &reason,
+                    "",
+                    "template",
+                    "probe",
+                );
+                return problem(format!("scope: {reason}"), true);
+            }
+            let Some(mut next) = url::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.join(&location).ok())
+            else {
+                return result;
+            };
+            if ((status == 301 || status == 302) && method == "POST")
+                || (status == 303 && method != "GET" && method != "HEAD")
+            {
+                method = "GET".into();
+                body = None;
+                merged.retain(|k, _| {
+                    ![
+                        "content-type",
+                        "content-length",
+                        "content-encoding",
+                        "transfer-encoding",
+                    ]
+                    .contains(&k.to_lowercase().as_str())
+                });
+            }
+            if origin(next.as_str()) != origin(&url) {
+                let _ = next.set_username("");
+                let _ = next.set_password(None);
+                merged.retain(|k, _| {
+                    ["accept", "accept-language", "content-type"]
+                        .contains(&k.to_lowercase().as_str())
+                });
+            }
+            url = next.to_string();
+            hop += 1;
+        }
+    }
+
     async fn check_liveness(&mut self) {
         for i in 0..self.roster.len() {
             let member = &self.roster[i];
@@ -1297,7 +1641,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
 fn attach_overlap_observation(
     f: &mut Map<String, Value>,
     vuln_class: &str,
-    body_seen: &[(String, String)],
+    body_seen: &[(String, String, Option<String>)],
 ) {
     if !triage::overlap_proof_applies(vuln_class) {
         return;
@@ -1309,7 +1653,7 @@ fn attach_overlap_observation(
     let mut by_identity = Map::new();
     if !claimed.is_empty() {
         let mut names: Vec<&str> = Vec::new();
-        for (name, _) in body_seen {
+        for (name, _, _) in body_seen {
             if !names.contains(&name.as_str()) {
                 names.push(name);
             }
@@ -1318,9 +1662,9 @@ fn attach_overlap_observation(
             let found: Vec<Value> = claimed
                 .iter()
                 .filter(|ident| {
-                    body_seen
-                        .iter()
-                        .any(|(n, body)| n == name && triage::identifier_in_body(ident, body, None))
+                    body_seen.iter().any(|(n, body, sha)| {
+                        n == name && triage::identifier_in_body(ident, body, sha.as_deref())
+                    })
                 })
                 .map(|ident| json!(ident))
                 .collect();
@@ -1373,6 +1717,19 @@ async fn dispatch(
             &format!(
                 "requires {} which the native kit runtime does not offer yet",
                 missing.join(", ")
+            ),
+        ));
+        return;
+    }
+    let unported = kit.unported_namespace_uses();
+    if !unported.is_empty() {
+        let names: Vec<String> = unported.iter().map(|ns| format!("cxg.{ns}")).collect();
+        ledgers.dispatch_skipped.push(not_run(
+            "capability_missing",
+            &id,
+            &format!(
+                "calls {} which the native kit runtime does not offer yet",
+                names.join(", ")
             ),
         ));
         return;
@@ -1540,7 +1897,7 @@ async fn dispatch(
         "lowest_privilege": lowest,
         "highest_privilege": highest,
         "bindings": bindings.iter().map(|(r, i)| (r.clone(), json!(i))).collect::<Map<String, Value>>(),
-        "unsupported": BRIDGE_NAMESPACES,
+        "unsupported": kit::unported_namespaces(),
     });
     let init_path = engine
         .run
@@ -1583,7 +1940,8 @@ async fn dispatch(
         Ok(findings) => {
             let http_seen: Vec<Value> = engine.observations[http_mark..].to_vec();
             let actor_seen: Vec<String> = engine.actors[actor_mark..].to_vec();
-            let body_seen: Vec<(String, String)> = engine.bodies[body_mark..].to_vec();
+            let body_seen: Vec<(String, String, Option<String>)> =
+                engine.bodies[body_mark..].to_vec();
             let runner_name = engine.roster[runner].name.clone();
             for raw in findings {
                 let Value::Object(mut f) = raw else {
@@ -1832,6 +2190,35 @@ async fn execute(
                             msg["body"].clone(),
                             headers,
                         )
+                        .await;
+                    json!({"rpc": rpc, "result": result})
+                }
+            }
+        } else if msg["op"] == "raw" {
+            let idx = match &msg["idx"] {
+                Value::Null => Some(runner),
+                v => v
+                    .as_u64()
+                    .map(|i| i as usize)
+                    .filter(|&i| i < engine.roster.len()),
+            };
+            match idx {
+                None => {
+                    json!({"rpc": rpc, "error": format!("cxg.rawAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+                }
+                Some(idx) => {
+                    let headers = msg["headers"].as_object().cloned().unwrap_or_default();
+                    let result = engine
+                        .raw(RawRequest {
+                            template: id,
+                            idx,
+                            method: msg["method"].as_str().unwrap_or("GET"),
+                            path: msg["path"].as_str().unwrap_or_default(),
+                            body: msg["body"].clone(),
+                            headers,
+                            max_redirects: msg["max_redirects"].as_i64().unwrap_or(-1),
+                            multipart: msg["multipart"].clone(),
+                        })
                         .await;
                     json!({"rpc": rpc, "result": result})
                 }

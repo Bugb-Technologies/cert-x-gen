@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   authenticated identity, follows no redirect, and confirms only when the guest received the
   same protected content (`pentest/missing_authn_oracle.py`). `auth_api` also accepts an
   overlap tied to a credential cxg decoded from another identity's own bearer token.
+- Native kit runtime: `cxg.raw` and `cxg.rawAs` (`http_raw`). Headers reach the wire as
+  given, redirects are followed hop by hop by cxg (each hop scope-checked and audited,
+  credentials dropped on a cross-origin hop, `maxRedirects: 0` to observe a 3xx), `multipart`
+  uploads are framed by cxg, and responses carry `body_b64`, `body_sha256` and
+  `content_length`. A `sha256:` overlap claim matches the engine's own byte digest. A kit that
+  calls a namespace the native runtime does not implement yet is skipped by name.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them

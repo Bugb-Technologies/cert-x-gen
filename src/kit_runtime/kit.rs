@@ -80,7 +80,28 @@ pub const BRIDGE_NAMESPACES: &[&str] = &[
 ];
 
 /// The capabilities the native runtime offers today.
-pub const NATIVE_CAPABILITIES: &[&str] = &["http"];
+pub const NATIVE_CAPABILITIES: &[&str] = &["http", "http_raw"];
+
+/// The bridge namespaces the native runner implements. Every other one in
+/// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
+pub const NATIVE_NAMESPACES: &[&str] = &["raw", "rawAs"];
+
+/// One matcher per bridge namespace, built the way the capability matchers are.
+static BRIDGE_USES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    BRIDGE_NAMESPACES
+        .iter()
+        .map(|ns| (*ns, namespace(&[ns])))
+        .collect()
+});
+
+/// The bridge namespaces the native runner does not implement yet.
+pub fn unported_namespaces() -> Vec<&'static str> {
+    BRIDGE_NAMESPACES
+        .iter()
+        .copied()
+        .filter(|ns| !NATIVE_NAMESPACES.contains(ns))
+        .collect()
+}
 
 /// One kit file.
 #[derive(Debug, Clone)]
@@ -260,6 +281,15 @@ impl Kit {
             }
         }
         caps
+    }
+
+    /// The unported bridge namespaces this kit calls, in `BRIDGE_NAMESPACES` order.
+    pub fn unported_namespace_uses(&self) -> Vec<&'static str> {
+        BRIDGE_USES
+            .iter()
+            .filter(|(ns, re)| !NATIVE_NAMESPACES.contains(ns) && re.is_match(&self.source))
+            .map(|(ns, _)| *ns)
+            .collect()
     }
 
     /// `{file, line}` from the exposure headers, when both are present and the line is an int.
