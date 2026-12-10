@@ -9,10 +9,13 @@
 //!
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
+pub mod class_oracle;
+pub mod excluded_records;
 pub mod kit;
 pub mod missing_authn;
 pub mod oracle_bind;
 pub mod policy;
+pub mod pyfmt;
 pub mod sqli_oracle;
 pub mod triage;
 
@@ -188,6 +191,19 @@ fn origin(url: &str) -> Option<(String, String, u16)> {
         u.host_str()?.to_lowercase(),
         u.port_or_known_default()?,
     ))
+}
+
+/// The readback's `field`, read from its JSON body as `JsEngine._extract_field` does
+/// (`None` when the body is not JSON or no field was named).
+fn readback_field(response: &Value, field: &str) -> Value {
+    if field.is_empty() {
+        return Value::Null;
+    }
+    let body: Value = response["body_text"]
+        .as_str()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or(Value::Null);
+    class_oracle::extract_field(&body, field)
 }
 
 /// `JsEngine._request_observation`'s request key.
@@ -434,6 +450,9 @@ struct Engine<'a> {
     total_requests: u64,
     /// `JsEngine._sqli_observations`: every SQL-injection oracle record, with its request.
     sqli_observations: Vec<Value>,
+    /// `JsEngine._class_oracle_observations`: every `cxg.oracle` record as
+    /// `{reserved_key, record, request}`.
+    class_oracle_observations: Vec<Value>,
 }
 
 impl Engine<'_> {
@@ -1510,6 +1529,486 @@ impl Engine<'_> {
         record
     }
 
+    /// One class-oracle request over the identity's raw transport: the response, with the
+    /// request fingerprint the marker and content oracles test for reflection, or why the
+    /// request did not complete (`_why`: the scope refusal or the transport error).
+    async fn oracle_issue(
+        &mut self,
+        template: &str,
+        idx: usize,
+        concrete: (String, String, Option<String>, Map<String, Value>),
+        max_redirects: i64,
+    ) -> std::result::Result<Value, String> {
+        let (method, full, body, headers) = concrete;
+        let fingerprint = format!(
+            "{method} {full} {} {}",
+            py_json(&Value::Object(headers.clone())),
+            body.clone().unwrap_or_default()
+        );
+        let mut result = self
+            .raw(RawRequest {
+                template,
+                idx,
+                method: &method,
+                path: &full,
+                body: body.map(Value::String).unwrap_or(Value::Null),
+                headers,
+                max_redirects,
+                multipart: Value::Null,
+            })
+            .await;
+        if result.get("error").is_some_and(triage::truthy) {
+            let why = ["blocked_reason", "reason", "error"]
+                .iter()
+                .find_map(|k| result.get(*k).filter(|v| triage::truthy(v)).map(py_str))
+                .unwrap_or_else(|| "unknown".into());
+            return Err(why);
+        }
+        result["fingerprint"] = json!(fingerprint);
+        Ok(result)
+    }
+
+    /// `JsEngine._build_class_oracle_router`: the engine-owned class oracles (`cxg.oracle`).
+    /// Every request is issued here with the engine's own nonce substituted for the kit's
+    /// placeholder token; the decision is `class_oracle`'s (or `excluded_records`'), and every
+    /// record is kept with the request it binds to. `Err` is where the Python router raises.
+    // @comment -- "The kit supplies request shapes only. The nonce, marker, redirect host, attacker Origin and absent account are the engine's choice, substituted at send time, so a response carrying one is attributable to the application rather than to the kit; and excludedRecords reads each arm with that identity's own credentials, stripping any Authorization or Cookie the kit wrote."
+    async fn oracle(
+        &mut self,
+        template: &str,
+        idx: usize,
+        op: &str,
+        args: &Value,
+    ) -> std::result::Result<Value, String> {
+        use class_oracle as co;
+        let name = self.roster[idx].name.clone();
+        self.actors.push(name);
+        let spec = |k: &str| {
+            args.get(k)
+                .filter(|v| triage::truthy(v))
+                .cloned()
+                .unwrap_or(json!({}))
+        };
+        let text = |k: &str| {
+            args.get(k)
+                .filter(|v| triage::truthy(v))
+                .map(py_str)
+                .unwrap_or_default()
+        };
+        let mut proof_request = json!({});
+        let (key, record) = match op {
+            "marker" => {
+                let channel = Some(text("channel"))
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| "marker_echo".into());
+                let a = Self::operand(co::MARKER_OPERAND_MIN, co::MARKER_OPERAND_MAX);
+                let b = Self::operand(co::MARKER_OPERAND_MIN, co::MARKER_OPERAND_MAX);
+                let marker = co::marker_value(a, b);
+                let inject = spec("inject");
+                let concrete = self.sqli_concrete(
+                    &inject,
+                    &[
+                        (co::TOKEN_OPERAND_A, a.to_string()),
+                        (co::TOKEN_OPERAND_B, b.to_string()),
+                    ],
+                );
+                proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
+                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                    Err(why) => json!({"oracle": channel, "observed": false, "unsupported": true,
+                        "reason": format!("the marker-echo oracle could not send the injection request: {why}")}),
+                    Ok(rinj) => {
+                        let concrete = self.sqli_concrete(&spec("control"), &[]);
+                        match self.oracle_issue(template, idx, concrete, -1).await {
+                            Err(why) => {
+                                json!({"oracle": channel, "observed": false, "unsupported": true,
+                                "reason": format!("the marker-echo oracle could not send the control request: {why}")})
+                            }
+                            Ok(rctl) => co::evaluate_marker_echo(
+                                rinj["body_text"].as_str().unwrap_or_default(),
+                                rctl["body_text"].as_str().unwrap_or_default(),
+                                &marker,
+                                &channel,
+                                rinj["fingerprint"].as_str().unwrap_or_default(),
+                            ),
+                        }
+                    }
+                };
+                (co::MARKER_KEY, record)
+            }
+            "content" => {
+                let concrete = self.sqli_concrete(&spec("control"), &[]);
+                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                    Err(why) => {
+                        json!({"oracle": "content_readback", "observed": false, "unsupported": true,
+                        "reason": format!("the content-readback oracle could not send the control request: {why}")})
+                    }
+                    Ok(rctl) => {
+                        let control_body =
+                            rctl["body_text"].as_str().unwrap_or_default().to_string();
+                        let inject = spec("inject");
+                        let mut last = None;
+                        for (path, signature, label) in co::CONTENT_CANARIES {
+                            let concrete =
+                                self.sqli_concrete(&inject, &[(co::TOKEN_FILE, path.to_string())]);
+                            proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
+                            match self.oracle_issue(template, idx, concrete, -1).await {
+                                Err(why) => {
+                                    last = Some(
+                                        json!({"oracle": "content_readback", "observed": false,
+                                        "unsupported": true, "file": path, "label": label,
+                                        "reason": format!("the content-readback oracle could not send the injection for {}: {why}", triage::py_repr(path))}),
+                                    );
+                                }
+                                Ok(rinj) => {
+                                    let obs = co::evaluate_content_readback(
+                                        rinj["body_text"].as_str().unwrap_or_default(),
+                                        &control_body,
+                                        signature,
+                                        path,
+                                        label,
+                                        rinj["fingerprint"].as_str().unwrap_or_default(),
+                                    );
+                                    let observed = obs["observed"] == json!(true);
+                                    last = Some(obs);
+                                    if observed {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        last.unwrap_or_else(|| json!({"oracle": "content_readback", "observed": false,
+                            "unsupported": true, "reason": "no content canaries were available to the oracle"}))
+                    }
+                };
+                (co::CONTENT_KEY, record)
+            }
+            "redirect" => {
+                let host = format!(
+                    "cxg{}.redirect.example",
+                    Self::operand(1_000_000_000, 9_999_999_999)
+                );
+                let request = spec("request");
+                let concrete = self.sqli_concrete(&request, &[(co::TOKEN_REDIR, host.clone())]);
+                proof_request = self.sqli_request(&request, &concrete.0, &concrete.1);
+                let record = match self.oracle_issue(template, idx, concrete, 0).await {
+                    Err(why) => {
+                        json!({"oracle": "open_redirect", "observed": false, "unsupported": true,
+                        "expected_host": host,
+                        "reason": format!("the open-redirect oracle could not send its request: {why}")})
+                    }
+                    Ok(r) => co::evaluate_open_redirect(
+                        r["headers"]["location"].as_str().unwrap_or_default(),
+                        &host,
+                        &r["status"],
+                    ),
+                };
+                (co::REDIRECT_KEY, record)
+            }
+            "cors" => {
+                let origin = format!(
+                    "https://cxg{}.attacker.example",
+                    Self::operand(1_000_000_000, 9_999_999_999)
+                );
+                let request = spec("request");
+                let (method, full, body, _) = self.sqli_concrete(&request, &[]);
+                proof_request = self.sqli_request(&request, &method, &full);
+                // The identity's own credentials (merged by the raw transport) and the
+                // engine's OWN attacker Origin, overriding any the kit wrote.
+                let mut headers: Map<String, Value> = request
+                    .get("headers")
+                    .and_then(Value::as_object)
+                    .map(|h| {
+                        h.iter()
+                            .filter(|(k, _)| !k.eq_ignore_ascii_case("origin"))
+                            .map(|(k, v)| (k.clone(), json!(py_str(v))))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                headers.insert("origin".into(), json!(origin));
+                let record = match self
+                    .oracle_issue(template, idx, (method, full, body, headers), -1)
+                    .await
+                {
+                    Err(why) => json!({"oracle": "cors", "observed": false, "unsupported": true,
+                        "attacker_origin": origin,
+                        "reason": format!("the CORS oracle could not send its request: {why}")}),
+                    Ok(r) => co::evaluate_cors(
+                        r["headers"]["access-control-allow-origin"].as_str(),
+                        r["headers"]["access-control-allow-credentials"].as_str(),
+                        &origin,
+                    ),
+                };
+                (co::CORS_KEY, record)
+            }
+            "massAssign" => {
+                let field = text("field");
+                let nonce = format!("cxg-ma-{}", Self::operand(100_000_000_000, 999_999_999_999));
+                let write = spec("write");
+                let concrete = self.sqli_concrete(&write, &[(co::TOKEN_VALUE, nonce.clone())]);
+                proof_request = self.sqli_request(&write, &concrete.0, &concrete.1);
+                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                    Err(why) => {
+                        json!({"oracle": "mass_assignment", "observed": false, "unsupported": true,
+                        "field": field, "expected_value": nonce,
+                        "reason": format!("the mass-assignment oracle could not send the write: {why}")})
+                    }
+                    Ok(_) => {
+                        let concrete = self.sqli_concrete(&spec("readback"), &[]);
+                        match self.oracle_issue(template, idx, concrete, -1).await {
+                            Err(why) => co::evaluate_mass_assignment(Err(&why), &nonce, &field),
+                            Ok(rr) => {
+                                let value = readback_field(&rr, &field);
+                                co::evaluate_mass_assignment(Ok(&value), &nonce, &field)
+                            }
+                        }
+                    }
+                };
+                (co::MASSASSIGN_KEY, record)
+            }
+            "userEnum" => {
+                let present = spec("present");
+                let concrete = self.sqli_concrete(&present, &[]);
+                proof_request = self.sqli_request(&present, &concrete.0, &concrete.1);
+                let present_account = text("present_account");
+                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                    Err(why) => {
+                        json!({"oracle": "user_enumeration", "observed": false, "unsupported": true,
+                        "reason": format!("the user-enumeration oracle could not send the present-account request: {why}")})
+                    }
+                    Ok(rp) => {
+                        let absent = format!(
+                            "cxg-absent-{}@enum.example",
+                            Self::operand(100_000_000_000, 999_999_999_999)
+                        );
+                        let absent_spec = args
+                            .get("absent")
+                            .filter(|v| triage::truthy(v))
+                            .cloned()
+                            .unwrap_or_else(|| present.clone());
+                        let concrete =
+                            self.sqli_concrete(&absent_spec, &[(co::TOKEN_ABSENT, absent.clone())]);
+                        match self.oracle_issue(template, idx, concrete, -1).await {
+                            Err(why) => {
+                                json!({"oracle": "user_enumeration", "observed": false, "unsupported": true,
+                                "reason": format!("the user-enumeration oracle could not send the absent-account request: {why}")})
+                            }
+                            Ok(ra) => co::evaluate_user_enumeration(
+                                rp["body_text"].as_str().unwrap_or_default(),
+                                &rp["status"],
+                                ra["body_text"].as_str().unwrap_or_default(),
+                                &ra["status"],
+                                &present_account,
+                                &absent,
+                            ),
+                        }
+                    }
+                };
+                (co::USERENUM_KEY, record)
+            }
+            "ipHeader" => {
+                let request = spec("request");
+                let headers_to_try: Vec<String> = match args.get("headers") {
+                    Some(Value::Array(h)) if !h.is_empty() => h.iter().map(py_str).collect(),
+                    _ => co::IP_TRUST_HEADERS.iter().map(|h| h.to_string()).collect(),
+                };
+                let spoof = Some(text("spoof_value"))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| co::SPOOF_IP_VALUE.into());
+                let concrete = self.sqli_concrete(&request, &[]);
+                proof_request = self.sqli_request(&request, &concrete.0, &concrete.1);
+                let record = match self.oracle_issue(template, idx, concrete.clone(), -1).await {
+                    Err(why) => {
+                        json!({"oracle": "ip_header_bypass", "observed": false, "unsupported": true,
+                        "reason": format!("the IP-header-bypass oracle could not send the baseline request: {why}")})
+                    }
+                    Ok(rbase) => {
+                        let mut last = None;
+                        for header in &headers_to_try {
+                            let mut spoofed = concrete.clone();
+                            spoofed.3.insert(header.clone(), json!(spoof));
+                            match self.oracle_issue(template, idx, spoofed, -1).await {
+                                Err(why) => {
+                                    last = Some(
+                                        json!({"oracle": "ip_header_bypass", "observed": false,
+                                        "unsupported": true, "header": header, "spoof_value": spoof,
+                                        "reason": format!("the IP-header-bypass oracle could not send the spoofed request for {}: {why}", triage::py_repr(header))}),
+                                    );
+                                }
+                                Ok(rspoof) => {
+                                    let obs = co::evaluate_ip_header_bypass(
+                                        &rbase["status"],
+                                        &rspoof["status"],
+                                        header,
+                                        &spoof,
+                                    );
+                                    let observed = obs["observed"] == json!(true);
+                                    last = Some(obs);
+                                    if observed {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        last.unwrap_or_else(|| json!({"oracle": "ip_header_bypass", "observed": false,
+                            "unsupported": true, "reason": "no forwarding headers were available to the oracle"}))
+                    }
+                };
+                (co::IPHDR_KEY, record)
+            }
+            "bizLogic" => {
+                let field = text("field");
+                let invariant = match args.get("invariant") {
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    _ => json!({}),
+                };
+                let action = spec("action");
+                let concrete = self.sqli_concrete(&action, &[]);
+                proof_request = self.sqli_request(&action, &concrete.0, &concrete.1);
+                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                    Err(why) => co::evaluate_business_logic(
+                        Err(&format!("the action request failed: {why}")),
+                        &field,
+                        &invariant,
+                    )?,
+                    Ok(_) => {
+                        let concrete = self.sqli_concrete(&spec("readback"), &[]);
+                        match self.oracle_issue(template, idx, concrete, -1).await {
+                            Err(why) => co::evaluate_business_logic(Err(&why), &field, &invariant)?,
+                            Ok(rr) => {
+                                let value = readback_field(&rr, &field);
+                                co::evaluate_business_logic(Ok(&value), &field, &invariant)?
+                            }
+                        }
+                    }
+                };
+                (co::BIZLOGIC_KEY, record)
+            }
+            "excludedRecords" => {
+                let record = self
+                    .excluded_records(template, idx, args, &mut proof_request)
+                    .await;
+                (excluded_records::EVIDENCE_KEY, record)
+            }
+            other => {
+                return Ok(
+                    json!({"error": format!("unknown oracle operation {} (expected marker, content, redirect, cors, massAssign, userEnum, ipHeader, bizLogic or excludedRecords)", triage::py_repr(other))}),
+                )
+            }
+        };
+        self.class_oracle_observations
+            .push(json!({"reserved_key": key, "record": record.clone(), "request": proof_request}));
+        Ok(record)
+    }
+
+    /// The excluded-records oracle: three read-only GETs at the service origin, each as the
+    /// named identity, decided by `excluded_records::evaluate`.
+    async fn excluded_records(
+        &mut self,
+        template: &str,
+        runner: usize,
+        args: &Value,
+        proof_request: &mut Value,
+    ) -> Value {
+        let arms = ["subject", "entitled", "reference"];
+        let spec: Map<String, Value> = arms
+            .iter()
+            .map(|arm| {
+                let v = match args.get(*arm) {
+                    Some(Value::Object(o)) => Value::Object(o.clone()),
+                    _ => json!({}),
+                };
+                (arm.to_string(), v)
+            })
+            .collect();
+        let attacker_raw = args.get("attacker").cloned().unwrap_or(json!(runner));
+        let reference_raw = spec["reference"].get("as").cloned().unwrap_or(Value::Null);
+        let index = |v: &Value| {
+            v.as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < self.roster.len())
+        };
+        let (attacker, reference) = (index(&attacker_raw), index(&reference_raw));
+        let mut plan = Vec::new();
+        for (arm, idx) in [
+            ("subject", attacker),
+            ("entitled", attacker),
+            ("reference", reference),
+        ] {
+            let request = match spec[arm].get("request") {
+                Some(Value::Object(o)) => o.clone(),
+                _ => Map::new(),
+            };
+            let method = request
+                .get("method")
+                .filter(|v| triage::truthy(v))
+                .map(py_str)
+                .unwrap_or_else(|| "GET".into())
+                .to_uppercase();
+            let path = request
+                .get("path")
+                .filter(|v| triage::truthy(v))
+                .map(py_str)
+                .unwrap_or_else(|| "/".into());
+            let full = oracle_bind::resolve_at_origin(&self.run.target, &path);
+            plan.push((idx.unwrap_or(runner), method, full, request));
+        }
+        *proof_request = json!({"method": plan[0].1, "url": plan[0].2, "spec_url": plan[0].2,
+            "resolution": "service_origin"});
+        let refuse = |reason: String| json!({"oracle": excluded_records::ORACLE, "verdict": "inconclusive", "reason": reason});
+        let Some(attacker) = attacker else {
+            return refuse(format!(
+                "attacker index {} names no loaded identity",
+                pyfmt::repr_of(&attacker_raw)
+            ));
+        };
+        let Some(reference) = reference else {
+            return refuse(format!(
+                "reference.as {} names no loaded identity",
+                pyfmt::repr_of(&reference_raw)
+            ));
+        };
+        if self.roster[attacker].name == self.roster[reference].name {
+            return refuse("the reference must be read as a different identity than the attacker, or it proves nothing about another identity's records".into());
+        }
+        if plan.iter().any(|(_, method, _, _)| method != "GET") {
+            return refuse("this oracle issues read-only GET requests only; a write can change the records it is comparing".into());
+        }
+        let mut responses = Vec::new();
+        for (owner, method, full, request) in plan {
+            let headers: Map<String, Value> = request
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|h| {
+                    h.iter()
+                        .filter(|(k, _)| {
+                            !k.eq_ignore_ascii_case("authorization")
+                                && !k.eq_ignore_ascii_case("cookie")
+                        })
+                        .map(|(k, v)| (k.clone(), json!(py_str(v))))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let name = self.roster[owner].name.clone();
+            let response = match self
+                .oracle_issue(template, owner, (method, full.clone(), None, headers), -1)
+                .await
+            {
+                Ok(r) => r,
+                Err(why) => json!({"problem": format!("{name} at {full}: {why}")}),
+            };
+            responses.push(response);
+        }
+        let mut obs = excluded_records::evaluate(
+            &responses[0],
+            &responses[1],
+            &responses[2],
+            &Value::Object(spec),
+        );
+        obs["attacker"] = json!(self.roster[attacker].name);
+        obs["reference_profile"] = json!(self.roster[reference].name);
+        obs
+    }
+
     async fn check_liveness(&mut self) {
         for i in 0..self.roster.len() {
             let member = &self.roster[i];
@@ -1774,6 +2273,7 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         liveness: HashMap::new(),
         total_requests: 0,
         sqli_observations: Vec::new(),
+        class_oracle_observations: Vec::new(),
     };
     engine.check_liveness().await;
     let mut seen_ids = HashSet::new();
@@ -2213,6 +2713,7 @@ async fn dispatch(
     let actor_mark = engine.actors.len();
     let body_mark = engine.bodies.len();
     let sqli_mark = engine.sqli_observations.len();
+    let class_mark = engine.class_oracle_observations.len();
     engine.audit.request(
         "engine",
         &id,
@@ -2248,6 +2749,9 @@ async fn dispatch(
             let body_seen: Vec<(String, String, Option<String>)> =
                 engine.bodies[body_mark..].to_vec();
             let sqli_seen: Vec<Value> = engine.sqli_observations[sqli_mark..].to_vec();
+            let class_seen: Vec<Value> = engine.class_oracle_observations[class_mark..].to_vec();
+            let mut oracle_seen = sqli_seen.clone();
+            oracle_seen.extend(class_seen.iter().cloned());
             let siblings: Vec<Map<String, Value>> = findings
                 .iter()
                 .filter_map(|f| f.as_object().cloned())
@@ -2287,7 +2791,7 @@ async fn dispatch(
                     &engine.run.target,
                     &f,
                     &vuln_class,
-                    &sqli_seen,
+                    &oracle_seen,
                     &siblings,
                 );
                 let identity_roles: Map<String, Value> = if roles.is_some() {
@@ -2306,11 +2810,31 @@ async fn dispatch(
                     let creds = engine.credential_ids();
                     stamp_reserved(&mut f, triage::CREDENTIAL_IDS_KEY, Value::Object(creds));
                 }
+                // `_attach_class_oracles`: every class-oracle record bound to this finding,
+                // under its reserved key whatever class the kit declared, so a mislabelled
+                // finding still reaches the proof registry.
+                let class_bound = oracle_bind::observations_for_finding(
+                    &engine.run.target,
+                    &f,
+                    &class_seen,
+                    &siblings,
+                );
+                for key in class_oracle::keys() {
+                    let records: Vec<Value> = class_bound
+                        .iter()
+                        .filter(|o| o.get("reserved_key").and_then(Value::as_str) == Some(key))
+                        .filter_map(|o| o.get("record").filter(|r| r.is_object()).cloned())
+                        .collect();
+                    stamp_reserved(&mut f, key, Value::Array(records));
+                }
                 let missing_authn = engine
                     .missing_authn_for(&f, kit, &vuln_class, &bindings, &http_seen)
-                    .await
-                    .unwrap_or(Value::Null);
-                stamp_reserved(&mut f, missing_authn::EVIDENCE_KEY, missing_authn);
+                    .await;
+                stamp_reserved(
+                    &mut f,
+                    missing_authn::EVIDENCE_KEY,
+                    missing_authn.clone().unwrap_or(Value::Null),
+                );
                 let control = engine.refusal_control_for(&f, &http_seen);
                 let interference = engine.interference_for(&f, &http_seen);
                 stamp_reserved(
@@ -2319,7 +2843,55 @@ async fn dispatch(
                     Value::Array(interference.clone()),
                 );
                 stamp_reserved(&mut f, "_cxg_refusal_control", control.clone());
-                let liveness = engine.denial_liveness(&control, &http_seen);
+                // `_excluded_records_for`: only for a cross-identity class as the kit's own
+                // finding names it, and only records bound uniquely to its endpoint.
+                let raw_class = f
+                    .get("vuln_class")
+                    .filter(|v| triage::truthy(v))
+                    .map(py_str)
+                    .unwrap_or_default();
+                let excluded = if triage::is_cross_identity(&triage::canonical(&raw_class)) {
+                    let seen: Vec<Value> = class_seen
+                        .iter()
+                        .filter(|o| {
+                            o.get("reserved_key").and_then(Value::as_str)
+                                == Some(excluded_records::EVIDENCE_KEY)
+                        })
+                        .cloned()
+                        .collect();
+                    let bound: Vec<Value> = oracle_bind::observations_for_finding(
+                        &engine.run.target,
+                        &f,
+                        &seen,
+                        &siblings,
+                    )
+                    .into_iter()
+                    .map(|o| match o.get("record") {
+                        Some(r @ Value::Object(_)) => r.clone(),
+                        _ => json!({}),
+                    })
+                    .collect();
+                    excluded_records::combine(&bound)
+                } else {
+                    None
+                };
+                stamp_reserved(
+                    &mut f,
+                    excluded_records::EVIDENCE_KEY,
+                    excluded.clone().unwrap_or(Value::Null),
+                );
+                let mut liveness = engine.denial_liveness(&control, &http_seen);
+                if let Some(record) = excluded
+                    .as_ref()
+                    .filter(|r| r.get("verdict").and_then(Value::as_str) == Some("refuted"))
+                {
+                    // A filtered-list refutation rests on both sessions it read through.
+                    let pair = json!({"control": record.get("reference_profile").cloned().unwrap_or(Value::Null),
+                        "attacker": record.get("attacker").cloned().unwrap_or(Value::Null)});
+                    liveness.extend(engine.denial_liveness(&pair, &http_seen));
+                    liveness.sort();
+                    liveness.dedup();
+                }
                 let model_class = f.get("vuln_class").cloned();
                 let model_vuln_class = match &model_class {
                     Some(v) if triage::truthy(v) && py_str(v) != vuln_class => v.clone(),
@@ -2333,6 +2905,8 @@ async fn dispatch(
                     session_liveness: liveness,
                     http_interference: interference,
                     oracle_binding_failure: binding_failure,
+                    missing_authn,
+                    excluded_records: excluded,
                 };
                 let verdict = triage::classify(&f, &ctx);
                 let description = f.get("description").map(py_str).unwrap_or_default();
@@ -2584,6 +3158,19 @@ async fn execute(
                         .await;
                     json!({"rpc": rpc, "result": result})
                 }
+            }
+        } else if msg["op"] == "oracle" {
+            match engine
+                .oracle(
+                    id,
+                    runner,
+                    msg["oracle_op"].as_str().unwrap_or_default(),
+                    &msg["args"],
+                )
+                .await
+            {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
             }
         } else if msg["op"] == "sqli" {
             let result = engine

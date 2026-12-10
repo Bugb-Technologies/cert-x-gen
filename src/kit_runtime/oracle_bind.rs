@@ -161,8 +161,13 @@ pub fn matches_finding(
     if !method.is_empty() && method.to_uppercase() != text(request.get("method")) {
         return false;
     }
+    // A claim is resolved the way its measured request was: target-prefixed for the
+    // oracles that build requests from the target, at the service origin for one that
+    // resolves like cxg.fetchAs (excludedRecords).
     let full = if endpoint.starts_with("http") {
         endpoint
+    } else if text(request.get("resolution")) == "service_origin" {
+        resolve_at_origin(target, &endpoint)
     } else if endpoint.starts_with('/') {
         format!("{target}{endpoint}")
     } else {
@@ -200,6 +205,26 @@ pub fn matches_finding(
         }
     }
     false
+}
+
+/// `bridge.resolve_http_url(target, value, at_origin=True)`: a relative path resolved at
+/// the target's origin rather than beneath its path prefix.
+pub fn resolve_at_origin(target: &str, value: &str) -> String {
+    let value = value.trim().replace('\\', "/");
+    if value.starts_with("//") || !urlsplit(&value).scheme.is_empty() {
+        return super::resolve_http_url(target, &value);
+    }
+    let Ok(base) = url::Url::parse(target) else {
+        return value;
+    };
+    let origin = format!("{}/", base.origin().ascii_serialization());
+    match url::Url::parse(&origin).and_then(|o| o.join(&value)) {
+        Ok(mut u) => {
+            u.set_fragment(None);
+            u.to_string()
+        }
+        Err(_) => value,
+    }
 }
 
 fn request_of(obs: &Value) -> Map<String, Value> {
@@ -240,8 +265,10 @@ pub fn observations_for_finding(
         .collect()
 }
 
-/// `_oracle_binding_failure`, for the SQL-injection oracles (the only class oracle the native
-/// runtime runs): why recorded observations of the declared class bound to nothing.
+/// `_oracle_binding_failure`: why recorded observations of the declared class bound to
+/// nothing. SQL-injection records are flat and named by their `oracle`; class-oracle
+/// entries are `{reserved_key, record, request}`, and the marker key is shared by two
+/// classes, so its records count only for the class their channel names.
 pub fn binding_failure(
     target: &str,
     finding: &Map<String, Value>,
@@ -249,17 +276,29 @@ pub fn binding_failure(
     observations: &[Value],
     siblings: &[Map<String, Value>],
 ) -> Option<String> {
+    use super::class_oracle as co;
     let vc = super::triage::canonical(declared_class);
-    if vc != "sql_injection" {
-        return None;
-    }
+    let key = co::key_for_class(&vc);
     let relevant: Vec<Value> = observations
         .iter()
         .filter(|o| {
-            matches!(
-                o.get("oracle").and_then(Value::as_str),
-                Some("time_blind" | "error_based_extraction" | "boolean_blind")
-            )
+            (vc == "sql_injection"
+                && matches!(
+                    o.get("oracle").and_then(Value::as_str),
+                    Some("time_blind" | "error_based_extraction" | "boolean_blind")
+                ))
+                || key.is_some_and(|k| o.get("reserved_key").and_then(Value::as_str) == Some(k))
+        })
+        .filter(|o| {
+            key != Some(co::MARKER_KEY) || {
+                let oracle = o
+                    .get("record")
+                    .and_then(|r| r.get("oracle"))
+                    .filter(|v| super::triage::truthy(v))
+                    .map(|v| text(Some(v)))
+                    .unwrap_or_default();
+                co::marker_class(&oracle) == Some(vc.as_str())
+            }
         })
         .cloned()
         .collect();
