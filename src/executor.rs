@@ -274,8 +274,85 @@ impl Executor {
                     );
                 }
 
+                // Hand the template the identities it asked for, or record
+                // it as unable to test when one is not available to this run.
+                let (identities, identity_note) =
+                    match Self::resolve_identities(target, template.metadata(), &job.context) {
+                        Ok(resolved) => resolved,
+                        Err(reason) => {
+                            if let Some(progress) = get_progress() {
+                                progress.template_done(&target.address, template.id(), 0);
+                            }
+                            tracing::info!(
+                                "Skipping template {} for target {}: {}",
+                                template.id(),
+                                target.address,
+                                reason
+                            );
+                            return (
+                                Vec::new(),
+                                ExecutionRecord {
+                                    target: target.address.clone(),
+                                    target_kind: target.protocol.to_string(),
+                                    template_id: template.id().to_string(),
+                                    status: ExecutionStatus::Skipped,
+                                    declared_by_template: false,
+                                    findings: 0,
+                                    exit_code: None,
+                                    detail: Some(reason),
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                },
+                            );
+                        }
+                    };
+                let identity_context;
+                let context = if let Some(identities) = identities {
+                    // YAML runs inside cxg and sends its own requests, so it
+                    // cannot read an environment variable: it sends the one
+                    // identity's headers itself. Two or more roles need a
+                    // template that can choose between them.
+                    let mut headers = job.context.headers.clone();
+                    if template.metadata().language == crate::types::TemplateLanguage::Yaml {
+                        let roles = identities.as_object().map(|m| m.len()).unwrap_or(0);
+                        if roles > 1 {
+                            let reason = "identities-unsupported(a YAML template sends one identity; write a multi-role test in a code language)".to_string();
+                            return (
+                                Vec::new(),
+                                ExecutionRecord {
+                                    target: target.address.clone(),
+                                    target_kind: target.protocol.to_string(),
+                                    template_id: template.id().to_string(),
+                                    status: ExecutionStatus::Skipped,
+                                    declared_by_template: false,
+                                    findings: 0,
+                                    exit_code: None,
+                                    detail: Some(reason),
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                },
+                            );
+                        }
+                        if let Some(sent) = identities
+                            .as_object()
+                            .and_then(|m| m.values().next())
+                            .and_then(|id| id["headers"].as_object())
+                        {
+                            headers.extend(sent.iter().filter_map(|(k, v)| {
+                                v.as_str().map(|v| (k.clone(), v.to_string()))
+                            }));
+                        }
+                    }
+                    identity_context = crate::types::Context {
+                        identities: Some(identities),
+                        headers,
+                        ..job.context.clone()
+                    };
+                    &identity_context
+                } else {
+                    &job.context
+                };
+
                 match self
-                    .execute_single_template(template.as_ref(), target, &job.context)
+                    .execute_single_template(template.as_ref(), target, context)
                     .await
                 {
                     Ok((mut template_findings, mut report)) => {
@@ -317,13 +394,21 @@ impl Executor {
                             );
                         }
 
-                        let record = Self::record_from_report(
+                        let mut record = Self::record_from_report(
                             target,
                             template.id(),
                             findings_count,
                             report,
                             started.elapsed(),
                         );
+                        // Which profile each role tested as: names and
+                        // fingerprints only, never a credential.
+                        if let Some(note) = &identity_note {
+                            record.detail = Some(match record.detail.take() {
+                                Some(existing) => format!("{existing}; {note}"),
+                                None => note.clone(),
+                            });
+                        }
                         tracing::info!(
                             "Execution {} against {} -> {} ({} findings, {})",
                             template.id(),
@@ -366,7 +451,10 @@ impl Executor {
                                 declared_by_template: false,
                                 findings: 0,
                                 exit_code: None,
-                                detail: Some(e.to_string()),
+                                detail: Some(match &identity_note {
+                                    Some(note) => format!("{e}; {note}"),
+                                    None => e.to_string(),
+                                }),
                                 duration_ms: started.elapsed().as_millis() as u64,
                             },
                         )
@@ -469,6 +557,87 @@ impl Executor {
         }
 
         None
+    }
+
+    /// The identities a template gets, keyed by role, and a note naming each
+    /// role's profile and fingerprint for the execution record.
+    ///
+    /// * A template that declares `@requires_identities` gets exactly those
+    ///   roles. A role mapped to `anonymous` gets no credentials. Any other
+    ///   profile must have been supplied with `--auth` and must load; if not,
+    ///   the template could not test and `Err` carries the reason.
+    /// * A template that declares nothing gets every `--auth` profile, keyed
+    ///   by profile name, and nothing at all when the run supplied none.
+    // @comment -- "reads saved credentials for exactly the profiles the operator passed with --auth; a template naming any other profile is skipped, never handed it"
+    fn resolve_identities(
+        target: &crate::types::Target,
+        metadata: &crate::types::TemplateMetadata,
+        context: &crate::types::Context,
+    ) -> std::result::Result<(Option<serde_json::Value>, Option<String>), String> {
+        use crate::auth::{anonymous_identity, AuthStore, ANONYMOUS};
+
+        let wanted: Vec<(String, String)> = match &metadata.requires_identities {
+            Some(raw) => {
+                let map: std::collections::BTreeMap<String, String> = serde_json::from_str(raw)
+                    .map_err(|e| {
+                        format!(
+                            "identities-invalid(@requires_identities must be a JSON object of role to profile: {e})"
+                        )
+                    })?;
+                map.into_iter().collect()
+            }
+            None => context
+                .auth_profiles
+                .iter()
+                .map(|p| (p.clone(), p.clone()))
+                .collect(),
+        };
+        if wanted.is_empty() {
+            return Ok((None, None));
+        }
+
+        let url = match target.protocol {
+            crate::types::Protocol::Http | crate::types::Protocol::Https => {
+                url::Url::parse(&format!(
+                    "{}://{}:{}/",
+                    target.protocol,
+                    target.address,
+                    target.port.unwrap_or(
+                        if matches!(target.protocol, crate::types::Protocol::Https) {
+                            443
+                        } else {
+                            80
+                        }
+                    )
+                ))
+                .ok()
+            }
+            _ => None,
+        };
+        let store = AuthStore::new(context.auth_dir.clone());
+        let mut identities = serde_json::Map::new();
+        let mut notes = Vec::new();
+        for (role, profile) in wanted {
+            if profile == ANONYMOUS {
+                identities.insert(role.clone(), anonymous_identity());
+                notes.push(format!("{role}=anonymous"));
+                continue;
+            }
+            if !context.auth_profiles.iter().any(|p| p == &profile) {
+                return Err(format!(
+                    "identity-unavailable({role}={profile}: not supplied with --auth)"
+                ));
+            }
+            let loaded = store
+                .load(&profile)
+                .map_err(|e| format!("identity-unavailable({role}={profile}: {e})"))?;
+            notes.push(format!("{role}={profile}({})", loaded.fingerprint()));
+            identities.insert(role, loaded.identity(url.as_ref()));
+        }
+        Ok((
+            Some(serde_json::Value::Object(identities)),
+            Some(format!("identities: {}", notes.join(", "))),
+        ))
     }
 
     /// cxg's own `exception` oracle: did an unhandled language-level exception
@@ -860,6 +1029,7 @@ mod tests {
             oracles: oracles.iter().map(|s| s.to_string()).collect(),
             target_kinds: kinds.iter().map(|s| s.to_string()).collect(),
             runtimes: Vec::new(),
+            requires_identities: None,
         }
     }
 
