@@ -7,8 +7,8 @@
 //!   anything back (`pollable` is false).
 //! * `--oast-listener [BIND]`: cxg's own HTTP listener (and, with `--oast-listener-dns`, a DNS
 //!   one) bound to an address the target can reach. Pollable, and it can stage redirects.
-//! * `--oast-interactsh [SERVER]`: a registered interactsh canary. Not in the native runtime
-//!   yet: the session reports why and is not pollable.
+//! * `--oast-interactsh [SERVER]`: a canary registered with an interactsh server (the public
+//!   ones by default). cxg holds the key the interactions are encrypted to, so it is pollable.
 //!
 //! Every poll is recorded, including one that found nothing and one on a canary cxg cannot
 //! read, and [`attach_evidence`] puts the records on the finding they belong to as
@@ -38,6 +38,19 @@ const DEFAULT_DOCKER_BRIDGE_IP: &str = "172.17.0.1";
 const HOST_DOCKER_INTERNAL: &str = "host.docker.internal";
 const DEFAULT_DNS_PORT: u16 = 53;
 const HTTP_MAX_HEADER_BYTES: usize = 16 * 1024;
+/// `DEFAULT_INTERACTSH_SERVERS`: tried in order when `--oast-interactsh` names none.
+const DEFAULT_INTERACTSH_SERVERS: &[&str] = &[
+    "oast.pro",
+    "oast.live",
+    "oast.site",
+    "oast.online",
+    "oast.fun",
+    "oast.me",
+];
+const CORRELATION_ID_LENGTH: usize = 20;
+const CORRELATION_ID_NONCE_LENGTH: usize = 13;
+const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+const INTERACTSH_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The canary the operator asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +225,7 @@ pub struct Session {
     /// Whether cxg can read callbacks back
     pub pollable: bool,
     listener: Option<Listener>,
+    interactsh: Option<Interactsh>,
     seen: HashSet<Interaction>,
     by_label: HashMap<String, Vec<Interaction>>,
 }
@@ -224,6 +238,7 @@ impl Session {
             url_mode: UrlMode::Subdomain,
             pollable: false,
             listener: None,
+            interactsh: None,
             seen: HashSet::new(),
             by_label: HashMap::new(),
         }
@@ -242,11 +257,18 @@ impl Session {
                 };
                 Self::inert(canonical, reason)
             }
-            OastConfig::Interactsh(_) => Self::inert(
-                String::new(),
-                "--oast-interactsh is not in the native kit runtime yet; blind probes have no canary this run"
-                    .into(),
-            ),
+            OastConfig::Interactsh(server) => {
+                let candidates: Vec<String> = if server.is_empty() {
+                    DEFAULT_INTERACTSH_SERVERS
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                } else {
+                    vec![server.clone()]
+                };
+                let token = std::env::var("INTERACTSH_TOKEN").unwrap_or_default();
+                Self::interactsh(&candidates, &token).await
+            }
             OastConfig::Listener {
                 spec,
                 dns,
@@ -272,10 +294,9 @@ impl Session {
                         )
                         .await
                     }
-                    Err(e) => Self::inert(
-                        String::new(),
-                        format!("OAST listener misconfigured: {e}"),
-                    ),
+                    Err(e) => {
+                        Self::inert(String::new(), format!("OAST listener misconfigured: {e}"))
+                    }
                 }
             }
         }
@@ -355,6 +376,7 @@ impl Session {
             url_mode: UrlMode::Path,
             pollable: true,
             listener: Some(Listener { state, tasks }),
+            interactsh: None,
             seen: HashSet::new(),
             by_label: HashMap::new(),
         }
@@ -407,15 +429,63 @@ impl Session {
         Ok(record.as_object().cloned().unwrap_or_default())
     }
 
-    fn fetch(&self) -> Vec<Interaction> {
-        match &self.listener {
-            Some(l) => std::mem::take(&mut l.state.lock().expect("oast listener state").pending),
+    /// `interactsh_session`: register with the first server that accepts.
+    async fn interactsh(candidates: &[String], token: &str) -> Self {
+        let client = match reqwest::Client::builder()
+            .timeout(INTERACTSH_HTTP_TIMEOUT)
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return Self::inert(
+                    String::new(),
+                    format!("OAST readback unavailable: no HTTP client ({e})"),
+                )
+            }
+        };
+        let mut failures = Vec::new();
+        for candidate in candidates {
+            match Interactsh::register(candidate, client.clone(), token).await {
+                Ok(source) => {
+                    return Self {
+                        host: source.host.clone(),
+                        reason: format!(
+                            "interactsh canary registered with {}",
+                            split_server(candidate).1
+                        ),
+                        url_mode: UrlMode::Subdomain,
+                        pollable: true,
+                        listener: None,
+                        interactsh: Some(source),
+                        seen: HashSet::new(),
+                        by_label: HashMap::new(),
+                    }
+                }
+                Err(e) => failures.push(format!("{candidate}: {e}")),
+            }
+        }
+        failures.truncate(6);
+        Self::inert(
+            String::new(),
+            format!(
+                "OAST readback unavailable: no interactsh server accepted registration ({})",
+                failures.join("; ")
+            ),
+        )
+    }
+
+    async fn fetch(&mut self) -> Vec<Interaction> {
+        if let Some(l) = &self.listener {
+            return std::mem::take(&mut l.state.lock().expect("oast listener state").pending);
+        }
+        match self.interactsh.as_mut() {
+            Some(source) => source.fetch().await,
             None => Vec::new(),
         }
     }
 
-    fn ingest(&mut self) {
-        for iv in self.fetch() {
+    async fn ingest(&mut self) {
+        for iv in self.fetch().await {
             if self.seen.insert(iv.clone()) {
                 self.by_label.entry(iv.label.clone()).or_default().push(iv);
             }
@@ -437,12 +507,12 @@ impl Session {
     /// `OastSession.poll`: wait up to `timeout` for a callback naming `label`.
     pub async fn poll(&mut self, label: &str, timeout: Duration) -> Vec<Interaction> {
         let keys = match_keys(label);
-        if self.listener.is_none() {
+        if self.listener.is_none() && self.interactsh.is_none() {
             return self.hits(&keys);
         }
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            self.ingest();
+            self.ingest().await;
             let hits = self.hits(&keys);
             if !hits.is_empty() {
                 return hits;
@@ -455,8 +525,22 @@ impl Session {
         }
     }
 
-    /// Stop the listener. Further polls answer from what was already read.
+    /// Close the session and wait for interactsh to be told the canary is gone.
+    pub async fn shutdown(&mut self) {
+        if let Some(source) = self.interactsh.take() {
+            source.deregister().await;
+        }
+        self.close();
+    }
+
+    /// Stop the listener (and deregister an interactsh canary in the background). Further
+    /// polls answer from what was already read.
     pub fn close(&mut self) {
+        if let Some(source) = self.interactsh.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(source.deregister());
+            }
+        }
         if let Some(listener) = self.listener.take() {
             listener.state.lock().expect("oast listener state").closed = true;
             for task in listener.tasks {
@@ -473,15 +557,21 @@ impl Drop for Session {
     }
 }
 
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    if aws_lc_rs::rand::fill(&mut bytes).is_err() {
+        for chunk in bytes.chunks_mut(16) {
+            let id = uuid::Uuid::new_v4();
+            chunk.copy_from_slice(&id.as_bytes()[..chunk.len()]);
+        }
+    }
+    bytes
+}
+
 /// `secrets.token_urlsafe(16)`.
 fn token_urlsafe() -> String {
     use base64::Engine as _;
-    let mut bytes = [0u8; 16];
-    let random = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().secure_random;
-    if random.fill(&mut bytes).is_err() {
-        bytes.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    }
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<16>())
 }
 
 /// `oast._canonical_host`.
@@ -867,6 +957,306 @@ fn dns_reply(query: &[u8], advertise: &str, ttl: u32) -> Vec<u8> {
     out
 }
 
+/// `_split_server`: `(api base, canary domain)`; a bare domain means https.
+fn split_server(server: &str) -> (String, String) {
+    let s = server.trim().trim_end_matches('/');
+    let (scheme, rest) = match s.split_once("://") {
+        Some((scheme, rest)) => (scheme, rest),
+        None => ("https", s),
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let domain = authority
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_matches('.')
+        .to_lowercase();
+    (format!("{scheme}://{authority}"), domain)
+}
+
+/// `_rand_id`: a letter, then letters and digits.
+fn rand_id(length: usize) -> String {
+    let mut out = String::new();
+    while out.len() < length {
+        let pool = if out.is_empty() {
+            26
+        } else {
+            ID_ALPHABET.len()
+        };
+        // Rejection sampling keeps every character equally likely.
+        let limit = 256 - 256 % pool;
+        for b in random_bytes::<32>() {
+            if out.len() < length && (b as usize) < limit {
+                let pool = if out.is_empty() {
+                    26
+                } else {
+                    ID_ALPHABET.len()
+                };
+                out.push(ID_ALPHABET[b as usize % pool] as char);
+            }
+        }
+    }
+    out
+}
+
+/// An interactsh registration (`_InteractshSource`): the key the server encrypts each
+/// interaction to, and the ids that poll and deregister it.
+#[derive(Debug)]
+struct Interactsh {
+    api_base: String,
+    host: String,
+    correlation_id: String,
+    secret_key: String,
+    unique_id: String,
+    key: aws_lc_rs::rsa::OaepPrivateDecryptingKey,
+    client: reqwest::Client,
+    token: String,
+    last_error: String,
+}
+
+impl Interactsh {
+    async fn register(server: &str, client: reqwest::Client, token: &str) -> Result<Self> {
+        use aws_lc_rs::encoding::AsDer;
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let (api_base, domain) = split_server(server);
+        if domain.is_empty() {
+            return Err("no interactsh server domain".into());
+        }
+        let private =
+            aws_lc_rs::rsa::PrivateDecryptingKey::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+                .map_err(|_| "could not generate an RSA key".to_string())?;
+        let der = private
+            .public_key()
+            .as_der()
+            .map_err(|_| "could not encode the public key".to_string())?;
+        // interactsh wants the SubjectPublicKeyInfo under an "RSA PUBLIC KEY" label.
+        let body = b64.encode(der.as_ref());
+        let mut pem = String::from("-----BEGIN RSA PUBLIC KEY-----\n");
+        for line in body.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END RSA PUBLIC KEY-----\n");
+        let correlation_id = rand_id(CORRELATION_ID_LENGTH);
+        let nonce = rand_id(CORRELATION_ID_NONCE_LENGTH);
+        let secret_key = uuid::Uuid::new_v4().to_string();
+        let mut request = client.post(format!("{api_base}/register")).json(&json!({
+            "public-key": b64.encode(pem.as_bytes()),
+            "secret-key": secret_key,
+            "correlation-id": correlation_id,
+        }));
+        if !token.is_empty() {
+            request = request.header("Authorization", token);
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if status != 200 {
+            let head: String = text.chars().take(200).collect();
+            return Err(format!("registration refused (HTTP {status}): {head:?}"));
+        }
+        let message = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("message").cloned())
+            .map(|m| super::pyfmt::str_of(&m))
+            .unwrap_or_default();
+        if !message.to_lowercase().contains("registration successful") {
+            let head: String = message.chars().take(120).collect();
+            return Err(format!("unexpected registration response: {head:?}"));
+        }
+        let key = aws_lc_rs::rsa::OaepPrivateDecryptingKey::new(private)
+            .map_err(|_| "could not prepare the RSA key".to_string())?;
+        let unique_id = format!("{correlation_id}{nonce}");
+        Ok(Self {
+            api_base,
+            host: format!("{unique_id}.{domain}"),
+            correlation_id,
+            secret_key,
+            unique_id,
+            key,
+            client,
+            token: token.to_string(),
+            last_error: String::new(),
+        })
+    }
+
+    /// `fetch`: the interactions the server holds for this canary, decrypted and attributed.
+    async fn fetch(&mut self) -> Vec<Interaction> {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("id", &self.correlation_id)
+            .append_pair("secret", &self.secret_key)
+            .finish();
+        let mut request = self.client.get(format!("{}/poll?{query}", self.api_base));
+        if !self.token.is_empty() {
+            request = request.header("Authorization", &self.token);
+        }
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                self.last_error = format!("poll transport failure: {e}");
+                return Vec::new();
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if status != 200 {
+            self.last_error = format!("poll failed (HTTP {status})");
+            return Vec::new();
+        }
+        let payload: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                self.last_error = format!("poll response not JSON: {e}");
+                return Vec::new();
+            }
+        };
+        let aes_key = payload
+            .get("aes_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let items = payload
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        items
+            .iter()
+            .filter_map(|item| {
+                let raw = self.decrypt(&aes_key, item.as_str().unwrap_or_default())?;
+                self.attribute(&raw)
+            })
+            .collect()
+    }
+
+    /// `_decrypt`: unwrap the AES key with OAEP(SHA-256), then IV || AES-CTR (or CFB).
+    fn decrypt(&mut self, aes_key_b64: &str, message_b64: &str) -> Option<Map<String, Value>> {
+        use aws_lc_rs::cipher::{
+            DecryptingKey, DecryptionContext, UnboundCipherKey, AES_128, AES_192, AES_256,
+        };
+        use aws_lc_rs::iv::FixedLength;
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let (Ok(wrapped), Ok(blob)) = (b64.decode(aes_key_b64), b64.decode(message_b64)) else {
+            self.last_error = "interaction not base64".into();
+            return None;
+        };
+        if blob.len() <= 16 {
+            self.last_error = "interaction shorter than one AES block".into();
+            return None;
+        }
+        let mut out = vec![0u8; self.key.min_output_size()];
+        let key = match self.key.decrypt(
+            &aws_lc_rs::rsa::OAEP_SHA256_MGF1SHA256,
+            &wrapped,
+            &mut out,
+            None,
+        ) {
+            Ok(key) => key.to_vec(),
+            Err(_) => {
+                self.last_error = "could not unwrap AES key".into();
+                return None;
+            }
+        };
+        let algorithm = match key.len() {
+            16 => &AES_128,
+            24 => &AES_192,
+            32 => &AES_256,
+            _ => {
+                self.last_error = "could not unwrap AES key".into();
+                return None;
+            }
+        };
+        let (iv, ciphertext) = blob.split_at(16);
+        let iv: [u8; 16] = iv.try_into().ok()?;
+        for mode in [DecryptingKey::ctr, DecryptingKey::cfb128] {
+            let Ok(unbound) = UnboundCipherKey::new(algorithm, &key) else {
+                continue;
+            };
+            let Ok(cipher) = mode(unbound) else {
+                continue;
+            };
+            let mut buf = ciphertext.to_vec();
+            let Ok(plain) =
+                cipher.decrypt(&mut buf, DecryptionContext::Iv128(FixedLength::from(iv)))
+            else {
+                continue;
+            };
+            let end = plain
+                .iter()
+                .rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0))
+                .map_or(0, |i| i + 1);
+            let parsed = std::str::from_utf8(&plain[..end])
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(t).ok());
+            if let Some(Value::Object(map)) = parsed {
+                return Some(map);
+            }
+        }
+        self.last_error = "interaction did not decrypt as CTR or CFB".into();
+        None
+    }
+
+    /// `_attribute`: the label is whatever precedes this canary's unique id in the name the
+    /// target queried; an interaction for another canary is ignored.
+    fn attribute(&mut self, raw: &Map<String, Value>) -> Option<Interaction> {
+        let field = |a: &str, b: &str| {
+            raw.get(a)
+                .or_else(|| raw.get(b))
+                .filter(|v| super::triage::truthy(v))
+                .map(super::pyfmt::str_of)
+                .unwrap_or_default()
+        };
+        let full = field("full-id", "full_id").trim().to_lowercase();
+        let mut full = full
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .trim_matches('.')
+            .to_string();
+        if full.matches(':').count() == 1 {
+            full = full.split(':').next().unwrap_or_default().to_string();
+        }
+        if full.is_empty() {
+            full = field("unique-id", "unique_id").trim().to_lowercase();
+        }
+        let Some(at) = full.find(&self.unique_id) else {
+            let head: String = full.chars().take(80).collect();
+            self.last_error = format!("interaction for a foreign canary ignored: {head:?}");
+            return None;
+        };
+        let protocol = field("protocol", "protocol").trim().to_lowercase();
+        let timestamp = field("timestamp", "timestamp").trim().to_string();
+        Some(Interaction {
+            protocol: if protocol.is_empty() {
+                "unknown".into()
+            } else {
+                protocol
+            },
+            label: full[..at].trim_matches('.').to_string(),
+            remote_addr: field("remote-address", "remote_address").trim().to_string(),
+            timestamp: if timestamp.is_empty() {
+                now_iso()
+            } else {
+                timestamp
+            },
+            raw: field("raw-request", "raw_request"),
+        })
+    }
+
+    async fn deregister(self) {
+        let mut request = self
+            .client
+            .post(format!("{}/deregister", self.api_base))
+            .json(&json!({"correlation-id": self.correlation_id, "secret-key": self.secret_key}));
+        if !self.token.is_empty() {
+            request = request.header("Authorization", &self.token);
+        }
+        let _ = request.send().await;
+    }
+}
+
 /// `JsEngine._attach_oast_evidence`: put the OAST records a finding names (by label, or every
 /// record of the dispatch when it names none) on it as `evidence.oast`. A kit's own copy of
 /// the engine's stamp is discarded first.
@@ -1146,5 +1536,207 @@ mod tests {
         .await;
         assert!(!bad.pollable);
         assert!(bad.reason.starts_with("OAST listener misconfigured"));
+    }
+
+    /// A stand-in interactsh server: registers a key, then answers polls with the queued
+    /// interactions encrypted to it the way interactsh does (OAEP-wrapped AES-256-CTR).
+    #[derive(Default)]
+    struct FakeServer {
+        public: Option<Vec<u8>>,
+        id: String,
+        secret: String,
+        queued: Vec<Value>,
+        deregistered: bool,
+    }
+
+    async fn fake_interactsh(refuse: bool) -> (String, Arc<Mutex<FakeServer>>) {
+        use base64::Engine as _;
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", tcp.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(FakeServer::default()));
+        let shared = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = tcp.accept().await.unwrap();
+                let state = shared.clone();
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    let (head, body) = loop {
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        data.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&data).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break (head.to_string(), body.to_string());
+                            }
+                        }
+                    };
+                    let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (code, reply) = if refuse {
+                        (503, json!({"error": "busy"}))
+                    } else if target == "/register" {
+                        let v: Value = serde_json::from_str(&body).unwrap();
+                        let pem = String::from_utf8(
+                            base64::engine::general_purpose::STANDARD
+                                .decode(v["public-key"].as_str().unwrap())
+                                .unwrap(),
+                        )
+                        .unwrap();
+                        assert!(pem.starts_with("-----BEGIN RSA PUBLIC KEY-----\n"));
+                        let der: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+                        let mut st = state.lock().unwrap();
+                        st.public = Some(
+                            base64::engine::general_purpose::STANDARD
+                                .decode(der)
+                                .unwrap(),
+                        );
+                        st.id = v["correlation-id"].as_str().unwrap().into();
+                        st.secret = v["secret-key"].as_str().unwrap().into();
+                        (200, json!({"message": "registration successful"}))
+                    } else if target.starts_with("/poll?") {
+                        let mut st = state.lock().unwrap();
+                        let want = format!("/poll?id={}&secret={}", st.id, st.secret);
+                        if target != want {
+                            (401, json!({"error": "bad secret"}))
+                        } else {
+                            use aws_lc_rs::cipher::{
+                                DecryptionContext, EncryptingKey, UnboundCipherKey, AES_256,
+                            };
+                            let aes = random_bytes::<32>();
+                            let public = aws_lc_rs::rsa::PublicEncryptingKey::from_der(
+                                st.public.as_ref().unwrap(),
+                            )
+                            .unwrap();
+                            let oaep =
+                                aws_lc_rs::rsa::OaepPublicEncryptingKey::new(public).unwrap();
+                            let mut wrapped = vec![0u8; oaep.ciphertext_size()];
+                            let wrapped = oaep
+                                .encrypt(
+                                    &aws_lc_rs::rsa::OAEP_SHA256_MGF1SHA256,
+                                    &aes,
+                                    &mut wrapped,
+                                    None,
+                                )
+                                .unwrap()
+                                .to_vec();
+                            let items: Vec<String> = std::mem::take(&mut st.queued)
+                                .iter()
+                                .map(|i| {
+                                    let key = EncryptingKey::ctr(
+                                        UnboundCipherKey::new(&AES_256, &aes).unwrap(),
+                                    )
+                                    .unwrap();
+                                    let mut buf = i.to_string().into_bytes();
+                                    let ctx = key.encrypt(&mut buf).unwrap();
+                                    let DecryptionContext::Iv128(iv) = ctx else {
+                                        panic!("iv")
+                                    };
+                                    let mut blob = iv.as_ref().to_vec();
+                                    blob.extend_from_slice(&buf);
+                                    base64::engine::general_purpose::STANDARD.encode(blob)
+                                })
+                                .collect();
+                            (
+                                200,
+                                json!({"data": items, "aes_key": base64::engine::general_purpose::STANDARD.encode(wrapped)}),
+                            )
+                        }
+                    } else if target == "/deregister" {
+                        state.lock().unwrap().deregistered = true;
+                        (200, json!({"message": "ok"}))
+                    } else {
+                        (404, json!({}))
+                    };
+                    let text = reply.to_string();
+                    let _ = stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                                text.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        (base, state)
+    }
+
+    #[tokio::test]
+    async fn an_interactsh_canary_is_registered_polled_and_deregistered() {
+        let (refusing, _) = fake_interactsh(true).await;
+        let (base, server) = fake_interactsh(false).await;
+        let mut session = Session::interactsh(&[refusing.clone(), base.clone()], "").await;
+        assert!(session.pollable, "{}", session.reason);
+        assert_eq!(session.url_mode, UrlMode::Subdomain);
+        assert_eq!(
+            session.reason,
+            "interactsh canary registered with 127.0.0.1"
+        );
+        let unique = session.host.split('.').next().unwrap().to_string();
+        assert_eq!(unique.len(), 33);
+        assert!(unique.starts_with(|c: char| c.is_ascii_lowercase()));
+        assert!(session.host.ends_with(".127.0.0.1"));
+        server.lock().unwrap().queued = vec![
+            json!({"protocol": "DNS", "full-id": format!("ssrf-1.{unique}.127.0.0.1"),
+                   "remote-address": "203.0.113.7", "timestamp": "2026-12-10T01:02:03Z",
+                   "raw-request": "q"}),
+            json!({"protocol": "http", "full-id": "someone-else.zzzz",
+                   "remote-address": "203.0.113.8"}),
+        ];
+        let seen = session.poll("ssrf-1", Duration::from_secs(5)).await;
+        assert_eq!(
+            seen.len(),
+            1,
+            "{:?}",
+            session.interactsh.as_ref().map(|s| &s.last_error)
+        );
+        assert_eq!(seen[0].protocol, "dns");
+        assert_eq!(seen[0].remote_addr, "203.0.113.7");
+        assert_eq!(
+            session.interactsh.as_ref().unwrap().last_error,
+            "interaction for a foreign canary ignored: \"someone-else.zzzz\""
+        );
+        session.shutdown().await;
+        assert!(server.lock().unwrap().deregistered);
+        assert!(!session.pollable);
+
+        let refused = Session::interactsh(std::slice::from_ref(&refusing), "").await;
+        assert!(!refused.pollable);
+        assert!(refused
+            .reason
+            .starts_with("OAST readback unavailable: no interactsh server accepted registration"));
+        assert!(refused.reason.contains("HTTP 503"), "{}", refused.reason);
+    }
+
+    #[test]
+    fn servers_split_as_in_python() {
+        assert_eq!(
+            split_server("oast.pro"),
+            ("https://oast.pro".into(), "oast.pro".into())
+        );
+        assert_eq!(
+            split_server(" http://OAST.Example.internal:8080/x/ "),
+            (
+                "http://OAST.Example.internal:8080".into(),
+                "oast.example.internal".into()
+            )
+        );
+        let id = rand_id(20);
+        assert_eq!(id.len(), 20);
+        assert!(id.bytes().all(|b| ID_ALPHABET.contains(&b)));
     }
 }

@@ -2656,6 +2656,11 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         row["vuln_class"] = key.1;
         not_run_rows.push(row);
     }
+    // The canary is released once every kit has run: an interactsh registration is
+    // deregistered, the listener stops accepting callbacks.
+    if let Some(mut session) = engine.oast.take() {
+        session.shutdown().await;
+    }
     let profile_liveness: Vec<Value> = engine
         .roster
         .iter()
