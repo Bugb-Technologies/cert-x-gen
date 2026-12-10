@@ -21,6 +21,8 @@ fn rust_triage_matches_python_on_every_vector() {
     );
     let mut mismatches = Vec::new();
     let mut unported_proofs = 0;
+    // The cross-identity overlap proof is ported, so those classes get no tolerance.
+    let mut cross_identity_proven = 0;
     for v in vectors {
         let ix = |i: usize| v[i].as_u64().unwrap() as usize;
         let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
@@ -50,7 +52,11 @@ fn rust_triage_matches_python_on_every_vector() {
             .contains("the native kit runtime has no engine oracle")
             && have[0] == want[0]
             && ((have[2] == want[2] && have[3] == want[3]) || want[3] == "unverified");
-        if unported {
+        let cross_identity = v[1] == "idor" || v[1] == "records_api";
+        if want[0] == "confirmed" && want[3] == "proven" && cross_identity {
+            cross_identity_proven += 1;
+        }
+        if unported && !cross_identity {
             unported_proofs += 1;
         } else if have != want {
             mismatches.push(format!(
@@ -70,9 +76,62 @@ fn rust_triage_matches_python_on_every_vector() {
         vectors.len(),
         mismatches[..mismatches.len().min(6)].join("\n")
     );
+    assert!(
+        cross_identity_proven > 0,
+        "no vector exercises a proven cross-identity overlap"
+    );
     // Shrinks as proofs are ported; it must never cover most of the vectors.
     assert!(
         unported_proofs * 4 < vectors.len(),
         "{unported_proofs} vectors only agree because a proof is not ported"
     );
+}
+
+#[test]
+fn the_overlap_matcher_matches_python() {
+    use cert_x_gen::kit_runtime::triage::{identifier_in_body, overlap_identifiers};
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/kit-triage/vectors.json"
+    ))
+    .unwrap();
+    let fx: Value = serde_json::from_str(&raw).unwrap();
+    let m = &fx["matcher"];
+    let mut checked = 0;
+    for row in m["matches"].as_array().unwrap() {
+        let ident = m["idents"][row[0].as_u64().unwrap() as usize]
+            .as_str()
+            .unwrap();
+        let body = m["bodies"][row[1].as_u64().unwrap() as usize]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            identifier_in_body(ident, body, None),
+            row[2].as_bool().unwrap(),
+            "identifier {ident:?} in body {body:?}"
+        );
+        checked += 1;
+    }
+    for row in m["digest_matches"].as_array().unwrap() {
+        let ident = row[0].as_str().unwrap();
+        assert_eq!(
+            identifier_in_body(ident, "body", row[1].as_str()),
+            row[2].as_bool().unwrap(),
+            "digest {ident:?} against {}",
+            row[1]
+        );
+        checked += 1;
+    }
+    let ids = &fx["identifiers"];
+    for (input, output) in ids["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(ids["outputs"].as_array().unwrap())
+    {
+        let want: Vec<String> = serde_json::from_value(output.clone()).unwrap();
+        assert_eq!(overlap_identifiers(Some(input)), want, "input {input}");
+        checked += 1;
+    }
+    assert!(checked > 100, "the matcher fixture shrank: {checked}");
 }

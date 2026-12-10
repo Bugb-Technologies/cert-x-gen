@@ -250,8 +250,237 @@ fn py_str(v: &Value) -> String {
     }
 }
 
-/// The engine's proof for one finding. The native runtime has no class oracles yet,
-/// so every class reads as unsupported until its predicate is ported.
+/// The reserved key the engine stamps with what it observed of a cross-identity overlap.
+pub const OBSERVED_OVERLAP_KEY: &str = "_cxg_overlap_observed";
+/// The evidence key a cross-identity confirmation must carry.
+pub const OVERLAP_KEY: &str = "cross_identity_overlap";
+
+/// `mutator.OVERLAP_PROOF_CLASSES`: whether the engine stamps the observed overlap for a
+/// finding of this class, resolved the way `proof_of` resolves a class.
+pub fn overlap_proof_applies(vuln_class: &str) -> bool {
+    let raw = vuln_class.trim().to_lowercase();
+    let in_set = |c: &str| c == "auth_api" || CROSS_IDENTITY_CLASSES.contains(&c);
+    in_set(&raw) || in_set(&canonical(&raw))
+}
+
+/// `mutator.overlap_identifiers`: a dict's keys or a list's items, strings and numbers only,
+/// trimmed and de-duplicated. A bare string is prose, not a collection, and yields nothing.
+pub fn overlap_identifiers(value: Option<&Value>) -> Vec<String> {
+    let items: Vec<Value> = match value {
+        Some(Value::Object(o)) => o.keys().map(|k| Value::String(k.clone())).collect(),
+        Some(Value::Array(a)) => a.clone(),
+        _ => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let text = match item {
+            Value::String(s) => s,
+            Value::Number(n) => py_number(&n),
+            _ => continue,
+        };
+        let text = text.trim().to_string();
+        if !text.is_empty() && !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out
+}
+
+/// Python's `str()` of a JSON number: integers as written, floats with a `.0` when whole.
+fn py_number(n: &serde_json::Number) -> String {
+    if n.is_f64() {
+        let f = n.as_f64().unwrap_or_default();
+        if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 {
+            return format!("{f:.1}");
+        }
+    }
+    n.to_string()
+}
+
+/// `mutator._attributable`: long enough, and not a bare number.
+fn attributable(text: &str) -> bool {
+    static NUMERIC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let numeric = NUMERIC.get_or_init(|| regex::Regex::new(r"^[+-]?\d+(?:\.\d+)?$").unwrap());
+    text.chars().count() >= 3 && !numeric.is_match(text)
+}
+
+/// `mutator._ID_CHAR`: a character that continues an identifier.
+fn id_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '.' || c == '-'
+}
+
+/// `mutator._bounded_in`: `ident` occurs in `text` with no identifier character either side.
+fn bounded_in(ident: &str, text: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(ident) {
+        let start = from + at;
+        let end = start + ident.len();
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(id_char) && !after.is_some_and(id_char) {
+            return true;
+        }
+        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// `mutator._json_value_texts`: the string and number values of a JSON object or array body.
+fn json_value_texts(body: &str) -> Option<Vec<String>> {
+    let doc: Value = serde_json::from_str(body).ok()?;
+    if !(doc.is_object() || doc.is_array()) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![&doc];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(o) => stack.extend(o.values()),
+            Value::Array(a) => stack.extend(a.iter()),
+            Value::String(s) => out.push(s.clone()),
+            Value::Number(n) => out.push(py_number(n)),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// `mutator.identifier_in_body`: whether a claimed identifier appears in a body the engine saw.
+/// A 64-hex digest names the whole body and matches only the engine's own byte digest.
+pub fn identifier_in_body(ident: &str, body: &str, body_sha256: Option<&str>) -> bool {
+    if ident.is_empty() || body.is_empty() {
+        return false;
+    }
+    let digest = ident.strip_prefix("sha256:").unwrap_or(ident);
+    if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        return body_sha256.is_some_and(|d| digest.to_lowercase() == d);
+    }
+    if ident.starts_with("sha256:") {
+        return false;
+    }
+    let mut candidates: Vec<&str> = Vec::new();
+    if attributable(ident) {
+        candidates.push(ident);
+    }
+    if let Some((_, value)) = ident.split_once(':') {
+        let value = value.trim();
+        if attributable(value) {
+            candidates.push(value);
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+    match json_value_texts(body) {
+        None => candidates.iter().any(|c| bounded_in(c, body)),
+        Some(values) => candidates
+            .iter()
+            .any(|c| values.iter().any(|v| bounded_in(c, v))),
+    }
+}
+
+/// `mutator._routed_identities`: the distinct profiles in the engine's `_cxg_actors` record.
+fn routed_identities(ev: &Map<String, Value>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(Value::Array(actors)) = ev.get("_cxg_actors") {
+        for a in actors {
+            if let Some(name) = a.get("profile").and_then(Value::as_str) {
+                if !name.is_empty() && !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// `mutator._observed_cross_identity_overlap`: proven only when a claimed identifier appeared
+/// in bodies the engine saw for two distinct identities it routed.
+fn observed_cross_identity_overlap(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    let routed = routed_identities(ev);
+    if routed.len() < 2 {
+        let n = routed.len();
+        return (
+            ProofStatus::Unsupported,
+            format!(
+                "cxg routed requests as {n} distinct identit{} in this probe, and a cross-identity claim needs two: the engine's own record, not the template's key names, decides how many identities took part",
+                if n == 1 { "y" } else { "ies" }
+            ),
+            "environment",
+        );
+    }
+    let claimed = overlap_identifiers(evidence_value(ev, OVERLAP_KEY));
+    if claimed.is_empty() {
+        return (
+            ProofStatus::Unverified,
+            format!(
+                "two identities were routed but evidence.{OVERLAP_KEY} is missing or empty, so the probe showed at most that they saw DIFFERENT things, not that the attacker reached the victim's data"
+            ),
+            "environment",
+        );
+    }
+    let by_identity = ev
+        .get(OBSERVED_OVERLAP_KEY)
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("by_identity"))
+        .and_then(Value::as_object);
+    for ident in &claimed {
+        let holders: Vec<&String> = routed
+            .iter()
+            .filter(|name| {
+                overlap_identifiers(by_identity.and_then(|b| b.get(name.as_str()))).contains(ident)
+            })
+            .collect();
+        if holders.len() >= 2 {
+            return (
+                ProofStatus::Proven,
+                format!(
+                    "overlap {} matched response bodies by identifier or SHA-256 for two distinct routed identities ({}, {})",
+                    py_repr(ident),
+                    holders[0],
+                    holders[1]
+                ),
+                "payload",
+            );
+        }
+    }
+    (
+        ProofStatus::Unverified,
+        format!(
+            "none of the identifiers in evidence.{OVERLAP_KEY} appeared in a response body cxg observed for one routed identity AND in one it observed for another; an overlap the engine did not see in both arms' responses is the template's assertion, not proof"
+        ),
+        "environment",
+    )
+}
+
+/// Python's `repr()` of a string, for the reasons that quote one.
+fn py_repr(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// The engine's proof for one finding (`mutator.proof_of`). Ported predicates run; a class
+/// whose predicate is not ported yet reads as unsupported, so it can never be promoted.
 fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
     let raw = finding
         .get("vuln_class")
@@ -260,6 +489,12 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
         .trim()
         .to_lowercase();
     let vc = canonical(&raw);
+    // `auth_api` is registered under its own name, so it never resolves to a cross-identity class.
+    let cross = CROSS_IDENTITY_CLASSES.contains(&raw.as_str())
+        || (raw != "auth_api" && CROSS_IDENTITY_CLASSES.contains(&vc.as_str()));
+    if cross {
+        return observed_cross_identity_overlap(&evidence_of(finding));
+    }
     (
         ProofStatus::Unsupported,
         format!(
