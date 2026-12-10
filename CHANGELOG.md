@@ -74,6 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/kit_preflight_parity.rs`. With `CXG_DIFF_PYTHON` set, each native scenario also
   runs under Python and fails on any verdict the two engines disagree on, apart from the
   browser and socket kits the native runtime skips by name.
+- Native kit runtime: exposure identity check. With `--codebase` naming a SARIF snapshot
+  (`whitebox/findings.sarif`), a kit whose `@exposure_*` stamp or `@threat_id` no exposure in it
+  corroborates has that identity withdrawn before it runs and is listed under
+  `identity_withdrawn`, as the Python engine does; Bravos refuses a replay on that list. An
+  unreadable snapshot refuses the run. `tests/identity_parity.rs` holds 324 cases to the Python
+  answers.
 - Native kit runtime: `--scope-file` and `--attestation`, as Bravos passes them. The scope
   file is read the way `pentest/scope.py` reads it and refused the same way (exit 4, nothing
   sent, for a file that is missing, empty, not a mapping or has a malformed setting). Every

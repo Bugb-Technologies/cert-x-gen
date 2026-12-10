@@ -11,6 +11,7 @@
 
 pub mod class_oracle;
 pub mod excluded_records;
+pub mod identity;
 pub mod kit;
 pub mod missing_authn;
 pub mod oast;
@@ -95,6 +96,9 @@ pub struct NativeRun {
     pub scope_file: Option<PathBuf>,
     /// `--attestation`: the operator's written authorization, recorded in the audit log.
     pub attestation: Option<String>,
+    /// `--codebase`: where `whitebox/findings.sarif`, the threat model a kit's exposure
+    /// identity is checked against, is read from.
+    pub codebase: PathBuf,
 }
 
 struct Member {
@@ -2671,6 +2675,15 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
             }
         };
     scope_cfg.target = run.target.clone();
+    // The threat model a stamped kit is held to. A SARIF that is present and unreadable
+    // refuses the run: no kit may keep an identity nobody could check.
+    let model = match identity::load(&run.codebase) {
+        Ok(model) => model,
+        Err(refusal) => {
+            eprintln!("✗ {refusal}");
+            return Err(Error::config(refusal));
+        }
+    };
     if let Some(attestation) = run.attestation.as_ref().filter(|a| !a.is_empty()) {
         scope_cfg.authorization_attestation = attestation.clone();
     }
@@ -2774,6 +2787,22 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         match Kit::parse(path) {
             Ok(k) => kits.push(k),
             Err(e) => ledgers.template_errors.push(json!({"template": path.file_stem().map(|s| s.to_string_lossy().into_owned()), "path": path, "reason": e.to_string()})),
+        }
+    }
+    let mut identity_withdrawn = Vec::new();
+    for kit in &mut kits {
+        let id = kit.id();
+        let file = kit
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(record) = identity::withdraw(&mut kit.meta, &id, &file, &model) {
+            println!(
+                "[2c] {file}: {}; its findings will carry no exposure identity",
+                record["reason"].as_str().unwrap_or_default()
+            );
+            identity_withdrawn.push(record);
         }
     }
     let anonymous = run.auth.is_empty() || kits.iter().any(Kit::requires_anonymous);
@@ -2903,7 +2932,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         "probe_refusals": refusals,
         "rejected_templates": [],
         "chain_skipped": [],
-        "identity_withdrawn": [],
+        "identity_withdrawn": identity_withdrawn,
         "template_errors": ledgers.template_errors,
         "request_failures": engine.failures,
         "dead_profiles": dead,

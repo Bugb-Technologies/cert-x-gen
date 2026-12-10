@@ -1531,3 +1531,130 @@ fn an_unreadable_scope_file_refuses_the_native_run() {
     let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
     assert!(stderr.contains("no such file or directory"), "{stderr}");
 }
+
+fn withdrawn_summary(report: &Value) -> Vec<(String, Value, String)> {
+    let mut rows: Vec<(String, Value, String)> = report["identity_withdrawn"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no identity_withdrawn: {report:#}"))
+        .iter()
+        .map(|r| {
+            (
+                r["template_id"].as_str().unwrap().to_string(),
+                r["withheld_keys"].clone(),
+                r["cause"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+#[test]
+fn a_stamp_the_sarif_no_longer_corroborates_is_withdrawn() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    let codebase = home.path().join("snapshot");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    fs::create_dir_all(codebase.join("whitebox")).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        codebase.join("whitebox/findings.sarif"),
+        serde_json::json!({"version": "2.1.0", "runs": [{"results": [{
+            "ruleId": "guardlink/unmitigated-exposure",
+            "properties": {"asset": "#api", "threat": "#idor", "threatId": "T1"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/app.ts"},
+                "region": {"startLine": 10}}}]}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let body = "// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.fetch('/api/stats'); return []; }\n";
+    fs::write(kits.join("live.js"), format!("// @id: live\n// @exposure_file: src/app.ts\n// @exposure_line: 10\n// @exposure_asset: #api\n// @exposure_threat: #idor\n// @threat_id: T1\n{body}")).unwrap();
+    fs::write(kits.join("moved.js"), format!("// @id: moved\n// @exposure_file: src/app.ts\n// @exposure_line: 42\n// @exposure_asset: #api\n// @exposure_threat: #idor\n// @threat_id: T1\n// @exposure_claim_key: ck-moved\n{body}")).unwrap();
+    fs::write(
+        kits.join("renamed.js"),
+        format!("// @id: renamed\n// @threat_id: T9\n{body}"),
+    )
+    .unwrap();
+    fs::write(kits.join("bare.js"), format!("// @id: bare\n{body}")).unwrap();
+    stamp(&kits);
+    let extra = ["--codebase", codebase.to_str().unwrap()];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &extra);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let ours = withdrawn_summary(&report);
+    assert_eq!(
+        ours,
+        vec![
+            (
+                "moved".to_string(),
+                serde_json::json!([
+                    "exposure_file",
+                    "exposure_line",
+                    "exposure_asset",
+                    "exposure_threat",
+                    "threat_id",
+                    "exposure_claim_key"
+                ]),
+                "uncorroborated_stamp".to_string()
+            ),
+            (
+                "renamed".to_string(),
+                serde_json::json!(["threat_id"]),
+                "uncorroborated_stamp".to_string()
+            ),
+        ],
+        "{report:#}"
+    );
+    assert_eq!(report["identity_withdrawn"][0]["stamp"]["line"], 42);
+    assert_eq!(report["templates_executed"], 4, "{report:#}");
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &extra,
+        &report,
+        &[],
+    );
+    if std::env::var("CXG_DIFF_PYTHON").is_ok() {
+        let python = fs::read_dir(home.path().join("sess-py"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().join("report.json").is_file())
+            .unwrap()
+            .path();
+        let theirs: Value =
+            serde_json::from_str(&fs::read_to_string(python.join("report.json")).unwrap()).unwrap();
+        assert_eq!(ours, withdrawn_summary(&theirs), "{theirs:#}");
+    }
+}
+
+#[test]
+fn an_unreadable_sarif_snapshot_refuses_the_native_run() {
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    let codebase = home.path().join("snapshot");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    fs::create_dir_all(codebase.join("whitebox")).unwrap();
+    profile(&auth, "alice", "http://127.0.0.1:9");
+    fs::write(codebase.join("whitebox/findings.sarif"), "{not json").unwrap();
+    fs::write(kits.join("k.js"), "// @id: k\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.fetch('/'); return []; }\n").unwrap();
+    stamp(&kits);
+    let extra = ["--codebase", codebase.to_str().unwrap()];
+    let (output, _) = native_scan(home.path(), "http://127.0.0.1:9", &kits, &auth, &extra);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("findings.sarif"), "{stderr}");
+}

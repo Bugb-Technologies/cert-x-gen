@@ -137,6 +137,7 @@ pub async fn execute(
                     destructive_ok: args.probe_run.as_ref().is_some_and(|r| r.destructive_ok),
                     scope_file: args.probe_inputs.scope_file.clone(),
                     attestation: args.probe_run.as_ref().and_then(|r| r.attestation.clone()),
+                    codebase: args.probe_inputs.codebase.clone(),
                     oast: args.probe_run.as_ref().and_then(|r| {
                         kit_runtime::oast::OastConfig::from_flags(
                             r.oast.as_deref(),
