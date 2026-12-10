@@ -1,7 +1,8 @@
 //! Native kit runtime (D15): an existing Bravos JS kit runs in Node with no browser,
 //! and cxg makes every request the kit asks for.
 //!
-//! Off unless `CXG_KIT_RUNTIME=native`. It writes the same `report.json` and
+//! The default engine for JS kits; `select` sends a run it cannot do as the Python engine
+//! would to the Python engine instead (D16). It writes the same `report.json` and
 //! `audit.jsonl` the Python engine writes, so `scan_probes` and Bravos read a native
 //! run exactly as they read a Python one. The verdict checks are ports of
 //! `pentest/mutator.py` and `pentest/js_engine.py`; a check not yet ported leaves its
@@ -21,6 +22,7 @@ pub mod preflight;
 pub mod pyfmt;
 pub mod race;
 pub mod scope_guard;
+pub mod select;
 pub mod sqli_oracle;
 pub mod triage;
 
@@ -38,13 +40,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const RUNNER: &str = include_str!("runner.mjs");
 
-/// The switch that selects this runtime.
+/// The switch that forces an engine: `native` or `python` (see `select`).
 pub const SWITCH: &str = "CXG_KIT_RUNTIME";
-
-/// Whether `CXG_KIT_RUNTIME=native` is set.
-pub fn enabled() -> bool {
-    std::env::var(SWITCH).is_ok_and(|v| v == "native")
-}
 
 const PRIVESC_LIKE_CLASSES: &[&str] = &[
     "idor",
