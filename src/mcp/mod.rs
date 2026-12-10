@@ -18,7 +18,7 @@ pub async fn run_mcp() -> Result<()> {
     use tokio::io::{stdin, stdout};
 
     // Suppress all non-MCP output (banner, progress, logs go to stderr)
-    eprintln!("CERT-X-GEN MCP server starting...");
+    eprintln!("bravos-cxg MCP server starting...");
 
     let server = CxgMcpServer::new();
     let transport = (stdin(), stdout());
@@ -28,7 +28,7 @@ pub async fn run_mcp() -> Result<()> {
         .await
         .map_err(|e| crate::error::Error::config(format!("MCP server failed to start: {}", e)))?;
 
-    eprintln!("CERT-X-GEN MCP server running (stdio)");
+    eprintln!("bravos-cxg MCP server running (stdio)");
 
     // Wait for the service to complete
     let _quit_reason = service
@@ -36,6 +36,6 @@ pub async fn run_mcp() -> Result<()> {
         .await
         .map_err(|e| crate::error::Error::config(format!("MCP server error: {}", e)))?;
 
-    eprintln!("CERT-X-GEN MCP server stopped");
+    eprintln!("bravos-cxg MCP server stopped");
     Ok(())
 }

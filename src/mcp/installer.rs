@@ -181,7 +181,7 @@ fn prompt_client_selection(statuses: &[ClientStatus]) -> Result<Vec<usize>> {
     use console::style;
 
     println!();
-    println!("{}", style("CERT-X-GEN MCP Installer").bold().cyan());
+    println!("{}", style("bravos-cxg MCP Installer").bold().cyan());
     println!("{}", style("═".repeat(50)).dim());
     println!();
     println!("Detected MCP-compatible clients:");

@@ -186,7 +186,7 @@ fn summary(run_id: &str, report: &Value) -> Value {
 
 // ─── MCP Server ──────────────────────────────────────────────────────────────
 
-/// CERT-X-GEN MCP server.
+/// bravos-cxg MCP server.
 #[derive(Debug, Clone)]
 pub struct CxgMcpServer {
     tool_router: ToolRouter<Self>,
