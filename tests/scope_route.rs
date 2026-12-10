@@ -150,6 +150,14 @@ fn egress_allow_declares_another_host_for_the_run() {
 
     let doc = scan(dir.path(), &scope, &["--egress-allow", "localhost"]);
     assert_eq!(fetched(&doc)[&other], "hello", "{doc:#}");
+
+    // A URL names its host.
+    let doc = scan(
+        dir.path(),
+        &scope,
+        &["--egress-allow", "http://localhost/login"],
+    );
+    assert_eq!(fetched(&doc)[&other], "hello", "{doc:#}");
 }
 
 #[test]

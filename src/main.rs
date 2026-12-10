@@ -1767,7 +1767,14 @@ async fn start_scope_route(
             })),
         ));
     }
-    declared.extend(args.egress_allow.iter().cloned());
+    // A host, or a URL whose host is meant (`https://sso.example.com/login`).
+    declared.extend(args.egress_allow.iter().map(|entry| {
+        url::Url::parse(entry)
+            .ok()
+            .filter(|u| u.has_host() && entry.contains("://"))
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| entry.clone())
+    }));
     let route = cert_x_gen::scope_route::ScopeRoute::start(&declared).await?;
     tracing::info!("Scope route listening on {}", route.url());
     config.network.proxy = Some(route.url());
