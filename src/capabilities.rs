@@ -89,6 +89,7 @@ pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_OVERRIDE_PORTS",
     "CERT_X_GEN_CONTEXT",
     "CERT_X_GEN_IDENTITIES",
+    "CERT_X_GEN_PROXY",
 ];
 
 /// Kinds of credential `cxg auth` can hold for an identity.

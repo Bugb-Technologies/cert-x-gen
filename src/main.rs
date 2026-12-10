@@ -959,6 +959,10 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
     tracing::info!("Starting CERT-X-GEN v{}", env!("CARGO_PKG_VERSION"));
     tracing::info!("Configuration loaded and validated");
 
+    // The scope route has to exist before the engine, because the in-process
+    // YAML client takes its proxy from the config the engine is built with.
+    let (scope_route, egress_off) = start_scope_route(&args, &mut config).await?;
+
     // Create CERT-X-GEN engine (template engines are auto-registered)
     let engine = CertXGen::new(config.clone()).await?;
 
@@ -1279,6 +1283,7 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         .map(str::to_string)
         .collect();
     job.context.auth_dir = args.probe_inputs.auth_dir.clone();
+    job.context.egress_proxy = scope_route.as_ref().map(|route| route.url());
 
     tracing::info!(
         "Scan job created: {} targets × {} templates = {} total checks",
@@ -1315,6 +1320,13 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         0
     };
     let duration = start.elapsed();
+    results.egress = match scope_route {
+        Some(route) => {
+            route.stop();
+            Some(route.report())
+        }
+        None => egress_off,
+    };
 
     // Finish progress bar
     if let Some(progress) = get_progress() {
@@ -1720,6 +1732,48 @@ fn parse_target_string(target_str: &str) -> Target {
 }
 
 /// Parse targets from CLI scope arguments
+/// Start the scope route for a scan with network targets (D7: a run reaches
+/// only the hosts declared for it). Returns the route, or, when none runs, the
+/// report's `egress` block saying why.
+// @comment -- "egress scope for every template: the run's network targets plus --egress-allow hosts are the only ones the route lets through"
+async fn start_scope_route(
+    args: &cli::ScanArgs,
+    config: &mut Config,
+) -> Result<(
+    Option<cert_x_gen::scope_route::ScopeRoute>,
+    Option<serde_json::Value>,
+)> {
+    // A scope the parser refuses is reported later, where it always was.
+    let Ok(targets) = parse_targets(args) else {
+        return Ok((None, None));
+    };
+    let mut declared: Vec<String> = targets
+        .iter()
+        .filter(|t| t.protocol != Protocol::Cli)
+        .map(|t| t.address.clone())
+        .collect();
+    if declared.is_empty() {
+        return Ok((None, None));
+    }
+    if let Some(proxy) = config.network.proxy.as_ref() {
+        tracing::warn!(
+            "network.proxy is configured ({proxy}); the scope route is off for this run"
+        );
+        return Ok((
+            None,
+            Some(serde_json::json!({
+                "route": null,
+                "off": "network.proxy is configured, so templates use that proxy and cxg cannot say which hosts they reached",
+            })),
+        ));
+    }
+    declared.extend(args.egress_allow.iter().cloned());
+    let route = cert_x_gen::scope_route::ScopeRoute::start(&declared).await?;
+    tracing::info!("Scope route listening on {}", route.url());
+    config.network.proxy = Some(route.url());
+    Ok((Some(route), None))
+}
+
 fn parse_targets(args: &cli::ScanArgs) -> Result<Vec<Target>> {
     let mut expanded_entries = Vec::new();
     let mut in_progress_files = HashSet::new();

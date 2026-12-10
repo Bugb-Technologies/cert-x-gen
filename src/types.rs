@@ -333,6 +333,10 @@ pub struct Context {
     /// per template; never serialised into a report.
     #[serde(skip)]
     pub identities: Option<serde_json::Value>,
+    /// Address of this run's scope route (`src/scope_route.rs`), handed to
+    /// every template as its HTTP proxy. `None` when no route runs.
+    #[serde(skip)]
+    pub egress_proxy: Option<String>,
 }
 
 impl Default for Context {
@@ -358,6 +362,7 @@ impl Default for Context {
             auth_profiles: Vec::new(),
             auth_dir: None,
             identities: None,
+            egress_proxy: None,
         }
     }
 }
@@ -646,6 +651,10 @@ pub struct ScanResults {
     /// files written by older versions, defaulted to empty on deserialisation.
     #[serde(default)]
     pub executions: Vec<ExecutionRecord>,
+    /// What the scope route let through and refused, per host. Absent when
+    /// no route ran (a run with only local `cli://` targets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<serde_json::Value>,
 }
 
 impl ScanResults {
@@ -689,6 +698,7 @@ impl ScanResults {
             statistics: ScanStatistics::default(),
             errors: Vec::new(),
             executions: Vec::new(),
+            egress: None,
         }
     }
 

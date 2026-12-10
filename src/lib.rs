@@ -34,6 +34,7 @@ mod pentest_bundle;
 pub mod pentest_install;
 pub mod progress;
 pub mod scheduler;
+pub mod scope_route;
 pub mod session;
 pub mod template;
 pub mod types;

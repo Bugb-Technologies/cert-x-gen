@@ -2788,6 +2788,22 @@ pub struct ScanArgs {
     )]
     pub max_redirects: usize,
 
+    #[arg(
+        long = "egress-allow",
+        value_name = "HOST",
+        help_heading = "Network",
+        display_order = 37,
+        help = "Also let templates reach HOST through the scope route (repeatable)",
+        long_help = "Every scan with network targets runs a scope route: a local proxy every \
+                     template gets as HTTP_PROXY/HTTPS_PROXY, which lets traffic reach only the \
+                     hosts declared for the run and refuses the rest (a redirect elsewhere \
+                     included). The scan's targets are declared by default. Use this for another \
+                     host the test genuinely needs, such as the target's sign-in service. Each \
+                     host is resolved once, when the scan starts. The report's `egress` block \
+                     lists what went through and what was refused."
+    )]
+    pub egress_allow: Vec<String>,
+
     // ===== Output =====
     #[arg(
         short,

@@ -217,7 +217,7 @@ impl NetworkClient {
 
                     // Process Set-Cookie headers
                     self.process_response_cookies(&domain, &response).await;
-                    return Ok(response);
+                    return refused_by_scope_route(response);
                 }
                 Err(e) => {
                     // Check if error is retryable
@@ -323,7 +323,7 @@ impl NetworkClient {
 
                     // Process Set-Cookie headers
                     self.process_response_cookies(&domain, &response).await;
-                    return Ok(response);
+                    return refused_by_scope_route(response);
                 }
                 Err(e) => {
                     // Check if error is retryable
@@ -371,9 +371,10 @@ impl NetworkClient {
 
     /// Make a custom request
     pub async fn request(&self, builder: reqwest::RequestBuilder) -> Result<Response> {
-        Self::send_request(builder)
+        let response = Self::send_request(builder)
             .await
-            .map_err(Error::HttpRequest)
+            .map_err(Error::HttpRequest)?;
+        refused_by_scope_route(response)
     }
 
     async fn send_request(
@@ -391,6 +392,24 @@ impl NetworkClient {
     pub fn client(&self) -> &Client {
         &self.client
     }
+}
+
+/// A response the scope route wrote itself (`X-Cxg-Scope: refused`) is not
+/// the target's answer, so it must not reach a matcher: turn it into a
+/// transport error, which the ledger records as "could not test".
+fn refused_by_scope_route(response: Response) -> Result<Response> {
+    let refused = response
+        .headers()
+        .get("x-cxg-scope")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("refused"));
+    if refused {
+        return Err(Error::Network(format!(
+            "the scope route refused a request to {} (host not declared for this run)",
+            response.url()
+        )));
+    }
+    Ok(response)
 }
 
 /// Protocol handler trait

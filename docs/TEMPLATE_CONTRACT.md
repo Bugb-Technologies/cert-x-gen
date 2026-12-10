@@ -24,6 +24,7 @@ in environment variables:
 | `CERT_X_GEN_ADD_PORTS` / `CERT_X_GEN_OVERRIDE_PORTS` | Port overrides from the scan |
 | `CERT_X_GEN_CONTEXT` | JSON object of `--context` values the template declared |
 | `CERT_X_GEN_IDENTITIES` | JSON object of credentials, one entry per role (see Identities) |
+| `CERT_X_GEN_PROXY` | The run's scope route, also set as `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (see Scope route) |
 
 The template must use only these to reach the target. A template stays runnable on
 its own: set the variables yourself and run it.
@@ -151,3 +152,34 @@ Each template then gets `CERT_X_GEN_IDENTITIES`:
   code language.
 - The row's `detail` ends with `identities: <role>=<profile>(<fingerprint>), …` so a
   report shows who each test ran as, without a credential in it.
+
+## Scope route
+
+A scan with network targets starts a scope route: a proxy on `127.0.0.1` that holds the
+run to the hosts declared for it. The declared hosts are the scan's targets plus any
+`--egress-allow HOST`. cxg does not decide where you may test; whatever host you declare,
+local, UAT or production, is allowed, on any port.
+
+Every template gets the route as `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and the
+lower-case spellings) and `CERT_X_GEN_PROXY`, with `NO_PROXY` empty so a loopback target
+goes through it too. Node gets `NODE_USE_ENV_PROXY=1`, and Java, which reads no proxy
+variables, gets the same through `JAVA_TOOL_OPTIONS`. YAML templates use it inside cxg.
+
+- A request to an undeclared host is answered by the route with `403` and the header
+  `X-Cxg-Scope: refused`. That covers a redirect to another host: the client's next
+  request names it. That reply is the route's, not the target's: read it as "could not
+  test". YAML templates already do.
+- A declared host that cannot be reached gets no answer, exactly as without the route.
+- Each declared name is resolved once, when the scan starts, and the route connects only
+  to those addresses, so a name that later resolves elsewhere still reaches them.
+- The report's `egress` block lists the declared hosts and their addresses, the hosts
+  that went through (with request counts) and what was refused and why.
+
+It is a route, not a sandbox. It covers clients that honour proxy settings: Python
+`urllib`/`requests`, curl and libcurl (C, C++, PHP), Ruby `Net::HTTP`, Node `fetch` on
+Node 24 or later, Rust `reqwest`, Java `HttpURLConnection`/`HttpClient` with default
+settings, and YAML. A template that opens its own sockets, or a client told to ignore
+proxies, goes around it, and Go's `net/http` never proxies loopback addresses. Perl's
+LWP uses it after `$ua->env_proxy`. When `network.proxy` is set in the cxg config, the
+route is off and the report says so.
+
