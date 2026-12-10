@@ -165,6 +165,34 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Pentest(cmd) => {
             run_pentest_command(cmd).await?;
         }
+        Commands::Capabilities { json } => {
+            use clap::CommandFactory;
+            let root = Cli::command();
+            let commands: Vec<String> = root
+                .get_subcommands()
+                .filter(|c| !c.is_hide_set())
+                .map(|c| c.get_name().to_string())
+                .collect();
+            let scan_flags: Vec<String> = root
+                .find_subcommand("scan")
+                .map(|scan| {
+                    scan.get_arguments()
+                        .filter(|a| !a.is_hide_set())
+                        .filter_map(|a| a.get_long().map(|l| format!("--{l}")))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let report = cert_x_gen::capabilities::collect(commands, scan_flags).await;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report)
+                        .map_err(|e| Error::config(e.to_string()))?
+                );
+            } else {
+                print!("{}", cert_x_gen::capabilities::render_text(&report));
+            }
+        }
         Commands::Version => {
             print_version();
         }

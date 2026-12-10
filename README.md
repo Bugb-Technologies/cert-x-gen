@@ -104,6 +104,7 @@ The full command set:
 | `cxg template` | Manage local templates (list, info, validate, create, add) |
 | `cxg mcp` | Run as an MCP (Model Context Protocol) server for AI agents |
 | `cxg config` | Generate / validate / show configuration |
+| `cxg capabilities` | What this build supports, and which language runtimes are installed (`--json` for callers; see [the template contract](docs/TEMPLATE_CONTRACT.md)) |
 | `cxg version` | Display version information |
 
 For everyday code changes, use the [GuardLink developer loop](#guardlink-developer-loop):

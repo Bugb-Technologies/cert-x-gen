@@ -103,6 +103,9 @@ pub struct ParsedMetadata {
     /// template with no declaration runs everywhere -- today's behaviour.
     /// Declared as: `# @target_kinds: cli`
     pub target_kinds: Vec<String>,
+    /// Programs the template needs on `PATH` besides its language runtime.
+    /// Declared as: `# @runtime: adb, chromium`
+    pub runtimes: Vec<String>,
 }
 
 impl ParsedMetadata {
@@ -253,6 +256,16 @@ pub fn parse_metadata_from_comments(content: &str) -> ParsedMetadata {
     // @target_kinds: cli
     if let Some(v) = extract_metadata_field(&header_content, "target_kinds") {
         metadata.target_kinds = parse_comma_separated(&v);
+    }
+
+    // @runtime: adb, chromium
+    // Program names are case-sensitive, so they are not lowercased like tags.
+    if let Some(v) = extract_metadata_field(&header_content, "runtime") {
+        metadata.runtimes = v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
 
     metadata
@@ -750,6 +763,7 @@ pub fn create_metadata(path: &Path, language: TemplateLanguage) -> TemplateMetad
         allow_nonzero_exit: parsed.allow_nonzero_exit,
         oracles: parsed.oracles,
         target_kinds: parsed.target_kinds,
+        runtimes: parsed.runtimes,
     }
 }
 

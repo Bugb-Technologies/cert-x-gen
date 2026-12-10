@@ -450,6 +450,15 @@ impl Executor {
             ));
         }
 
+        // The template's language runtime, and anything it declared with
+        // `@runtime`, must be installed. Without them it cannot reach a verdict,
+        // and running it would only report a spawn error as a scan failure.
+        let missing =
+            crate::engine::runtime::missing_runtimes(&metadata.language, &metadata.runtimes);
+        if !missing.is_empty() {
+            return Some(format!("runtime-unavailable({})", missing.join(",")));
+        }
+
         if context.require_instrumentation && matches!(target.protocol, crate::types::Protocol::Cli)
         {
             if let Some(missing) =
@@ -850,6 +859,7 @@ mod tests {
             allow_nonzero_exit: false,
             oracles: oracles.iter().map(|s| s.to_string()).collect(),
             target_kinds: kinds.iter().map(|s| s.to_string()).collect(),
+            runtimes: Vec::new(),
         }
     }
 

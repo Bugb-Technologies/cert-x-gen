@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (bravos-scan branch)
+
+- `cxg capabilities [--json]` reports the template contract version (1), each of the 12
+  languages with its runtime and whether it is installed, the verdicts and which of them
+  mean "could not test", target kinds, oracles, template headers, template environment
+  variables and the scan flags this build accepts. Callers should read it instead of
+  parsing `cxg scan --help`. See `docs/TEMPLATE_CONTRACT.md`.
+- `@runtime` template header: extra programs a template needs on `PATH`. A template whose
+  language runtime or declared runtime is missing is recorded as `skipped` with
+  `runtime-unavailable(...)` and is not run. Before this, a missing interpreter surfaced
+  as an execution error.
+
 ### Removed (bravos-scan branch: the scan-only engine for Bravos)
 
 - `cxg ai`, `cxg search`, `cxg template search`, `cxg sandbox`, `cxg server`, `cxg update`,

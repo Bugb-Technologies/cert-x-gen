@@ -606,3 +606,39 @@ fn directory_priority_and_duplicate_ids_keep_the_first_configured_source() {
     assert_eq!(doc["statistics"]["templates_executed"], 1);
     assert_eq!(doc["findings"][0]["title"], "Preferred finding");
 }
+
+/// A template whose declared runtime is not installed is "could not test":
+/// skipped with the missing program named, never run and never refuted.
+#[test]
+fn a_missing_declared_runtime_is_skipped_and_named() {
+    let dir = tempfile::tempdir().unwrap();
+    pack(dir.path());
+    python(
+        dir.path(),
+        "needs-tool.sh",
+        "# @runtime: cxg-no-such-program-4f1e\nprintf '%s\\n' '{\"findings\":[],\"metadata\":{\"status\":\"refuted\"}}'",
+    );
+    let (out, doc) = scan(dir.path(), &["--fail-on", "skipped"]);
+    assert_eq!(out.status.code(), Some(2), "{doc:#}");
+    let row = &doc["executions"][0];
+    assert_eq!(row["status"], "skipped", "{doc:#}");
+    assert_eq!(
+        row["detail"], "runtime-unavailable(cxg-no-such-program-4f1e)",
+        "{doc:#}"
+    );
+    assert_eq!(row["declared_by_template"], false);
+}
+
+/// A runtime that is installed does not stand in the template's way.
+#[test]
+fn an_installed_declared_runtime_lets_the_template_run() {
+    let dir = tempfile::tempdir().unwrap();
+    pack(dir.path());
+    python(
+        dir.path(),
+        "needs-sh.sh",
+        "# @runtime: sh\nprintf '%s\\n' '{\"findings\":[],\"metadata\":{\"status\":\"refuted\"}}'",
+    );
+    let (_, doc) = scan(dir.path(), &[]);
+    assert_eq!(doc["executions"][0]["status"], "refuted", "{doc:#}");
+}

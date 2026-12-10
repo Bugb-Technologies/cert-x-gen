@@ -177,3 +177,32 @@ fn legacy_update_flags_still_parse() {
         .expect("run cxg");
     assert!(output.status.success(), "{output:?}");
 }
+
+/// `cxg capabilities --json` is the contract callers read instead of help text.
+#[test]
+fn capabilities_json_reports_the_contract() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .args(["capabilities", "--json"])
+        .output()
+        .expect("run cxg");
+    assert!(output.status.success(), "{output:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(doc["contract_version"], 1);
+    assert_eq!(doc["languages"].as_array().unwrap().len(), 12);
+    let flags: Vec<&str> = doc["scan_flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    for flag in [
+        "--scope",
+        "--templates",
+        "--no-author",
+        "--scope-file",
+        "--auth",
+    ] {
+        assert!(flags.contains(&flag), "missing {flag}: {flags:?}");
+    }
+    assert!(!flags.contains(&"--disable-update-check"));
+}

@@ -1,0 +1,256 @@
+//! `cxg capabilities`: what this engine can do, as one machine-readable answer.
+//!
+//! A caller (Bravos, an agent through the MCP server, CI) used to discover a
+//! feature by grepping `cxg scan --help`. That breaks whenever help text is
+//! reworded, and it cannot say whether a language's runtime is installed. This
+//! report is the contract instead: the template contract version, each
+//! language with its runtime and whether it is present here, the verdicts a
+//! scan can return and which of them mean "could not test", the target kinds,
+//! oracles, template headers and environment variables a template may rely
+//! on, and the scan flags this build accepts.
+//!
+//! It contacts no target and writes nothing. The only processes it starts are
+//! the installed language runtimes, asked for their version.
+
+use crate::engine::runtime::{find_program, language_extensions, language_requirements, LANGUAGES};
+use crate::types::{ExecutionStatus, TemplateLanguage};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// Version of the template contract this build implements. Bump it when a
+/// template written for the previous version would behave differently.
+pub const CONTRACT_VERSION: u32 = 1;
+
+/// Statuses that mean the template did not reach a verdict about the target.
+pub const COULD_NOT_TEST: [ExecutionStatus; 3] = [
+    ExecutionStatus::Skipped,
+    ExecutionStatus::Errored,
+    ExecutionStatus::TimedOut,
+];
+
+/// Target kinds a scan scope can resolve to (`CERT_X_GEN_TARGET_KIND`).
+pub const TARGET_KINDS: &[&str] = &[
+    "http", "https", "tcp", "udp", "dns", "ssh", "ftp", "smtp", "smb", "rdp", "cli",
+];
+
+/// The `@oracles` vocabulary. `exception` is decided by cxg itself.
+pub const ORACLES: &[&str] = &[
+    "asan",
+    "ubsan",
+    "msan",
+    "tsan",
+    "signal",
+    "exit",
+    "exception",
+    "assert",
+    "timeout",
+    "diff",
+    "property",
+    "detector",
+];
+
+/// Header fields a template may declare (`# @field: value`).
+pub const TEMPLATE_HEADERS: &[&str] = &[
+    "id",
+    "name",
+    "author",
+    "severity",
+    "description",
+    "tags",
+    "cwe",
+    "cvss",
+    "references",
+    "confidence",
+    "version",
+    "context_vars",
+    "vuln_class",
+    "hypothesis_tags",
+    "batch_group",
+    "auto_probe",
+    "allow_nonzero_exit",
+    "oracles",
+    "target_kinds",
+    "runtime",
+];
+
+/// Environment variables cxg sets for a template process.
+pub const TEMPLATE_ENV: &[&str] = &[
+    "CERT_X_GEN_MODE",
+    "CERT_X_GEN_TARGET_HOST",
+    "CERT_X_GEN_TARGET_PORT",
+    "CERT_X_GEN_TARGET_KIND",
+    "CERT_X_GEN_ARGV",
+    "CERT_X_GEN_STDIN_FILE",
+    "CERT_X_GEN_INPUT_DIR",
+    "CERT_X_GEN_TARGET_INSTRUMENTATION",
+    "CERT_X_GEN_TARGET_ENV",
+    "CERT_X_GEN_ADD_PORTS",
+    "CERT_X_GEN_OVERRIDE_PORTS",
+    "CERT_X_GEN_CONTEXT",
+];
+
+/// Ask an installed program for its version: the first non-empty line it
+/// prints. Bounded at five seconds, and `None` on anything unexpected.
+// @comment -- "spawns only a language runtime already resolved on PATH, with a fixed version argument and a 5 s bound; never a template-declared name"
+async fn program_version(program: &str) -> Option<String> {
+    let base = std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program);
+    let args: &[&str] = match base {
+        "go" => &["version"],
+        "java" | "javac" => &["-version"],
+        _ => &["--version"],
+    };
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    // java/javac print their version on stderr.
+    let text = if output.stdout.is_empty() {
+        String::from_utf8_lossy(&output.stderr).to_string()
+    } else {
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    // A JVM prints "Picked up JAVA_TOOL_OPTIONS: ..." before its version.
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("Picked up "))
+        .map(|l| l.chars().take(200).collect())
+}
+
+async fn language_entry(language: &TemplateLanguage) -> Value {
+    let mut requires = Vec::new();
+    let mut available = true;
+    for group in language_requirements(language) {
+        let found = group
+            .iter()
+            .find_map(|p| find_program(p).map(|path| (*p, path)));
+        match found {
+            Some((program, path)) => requires.push(json!({
+                "any_of": group,
+                "found": program,
+                "path": path.display().to_string(),
+                "version": program_version(&path.display().to_string()).await,
+            })),
+            None => {
+                available = false;
+                requires.push(json!({
+                    "any_of": group,
+                    "found": Value::Null,
+                    "path": Value::Null,
+                    "version": Value::Null,
+                }));
+            }
+        }
+    }
+    json!({
+        "language": language.to_string(),
+        "extensions": language_extensions(language),
+        "available": available,
+        "requires": requires,
+    })
+}
+
+/// Build the report. `commands` and `scan_flags` come from the CLI definition,
+/// which lives in the binary rather than this library.
+pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
+    let mut languages = Vec::new();
+    for language in LANGUAGES.iter() {
+        languages.push(language_entry(language).await);
+    }
+    json!({
+        "engine": "cxg",
+        "version": env!("CARGO_PKG_VERSION"),
+        "contract_version": CONTRACT_VERSION,
+        "languages": languages,
+        "statuses": ExecutionStatus::ALL.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        "could_not_test": COULD_NOT_TEST.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        "target_kinds": TARGET_KINDS,
+        "oracles": ORACLES,
+        "template_headers": TEMPLATE_HEADERS,
+        "template_env": TEMPLATE_ENV,
+        "commands": commands,
+        "scan_flags": scan_flags,
+    })
+}
+
+/// A short human-readable rendering of the same report.
+pub fn render_text(report: &Value) -> String {
+    let mut out = format!(
+        "cxg {} (template contract v{})\n\nLanguages:\n",
+        report["version"].as_str().unwrap_or("?"),
+        report["contract_version"]
+    );
+    for lang in report["languages"].as_array().into_iter().flatten() {
+        let name = lang["language"].as_str().unwrap_or("?");
+        let mark = if lang["available"].as_bool() == Some(true) {
+            "ready"
+        } else {
+            "missing runtime"
+        };
+        let detail: Vec<String> = lang["requires"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| match r["version"].as_str().or(r["found"].as_str()) {
+                Some(v) => v.to_string(),
+                None => format!(
+                    "needs {}",
+                    r["any_of"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            })
+            .collect();
+        let detail = if detail.is_empty() {
+            "built in".to_string()
+        } else {
+            detail.join("; ")
+        };
+        out.push_str(&format!("  {name:<11} {mark:<16} {detail}\n"));
+    }
+    out.push_str(&format!(
+        "\nVerdicts: {} (could not test: {})\nUse --json for the full machine-readable report.\n",
+        join(&report["statuses"]),
+        join(&report["could_not_test"])
+    ));
+    out
+}
+
+fn join(v: &Value) -> String {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_report_names_every_language_and_the_could_not_test_verdicts() {
+        let report = collect(vec!["scan".into()], vec!["--scope".into()]).await;
+        assert_eq!(report["contract_version"], CONTRACT_VERSION);
+        assert_eq!(report["languages"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            report["could_not_test"],
+            json!(["skipped", "errored", "timed-out"])
+        );
+        let yaml = &report["languages"][0];
+        assert_eq!(yaml["language"], "yaml");
+        assert_eq!(yaml["available"], true);
+        assert!(render_text(&report).contains("template contract v1"));
+    }
+}

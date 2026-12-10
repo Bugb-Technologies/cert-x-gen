@@ -446,6 +446,18 @@ pub enum Commands {
     ///   • Split report: confirmed_findings vs mitigation_verifications vs ambiguous
     Pentest(PentestCommand),
 
+    /// Report what this engine supports: template contract version, each
+    /// language and whether its runtime is installed, verdicts, target kinds,
+    /// oracles, template headers and env vars, and the scan flags it accepts.
+    ///
+    /// Contacts no target. Callers should read `--json` instead of parsing
+    /// `cxg scan --help`.
+    Capabilities {
+        /// Print the report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Display version information
     Version,
 }
