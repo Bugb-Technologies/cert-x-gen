@@ -611,7 +611,7 @@ pub enum PentestAction {
 
         /// Profile name. If --auth-numbers > 1, this is the PREFIX and final profiles
         /// are named `<profile>-1`, `<profile>-2`, etc. Use a stable name so subsequent
-        /// `bravos-cxg pentest run --auth <profile>` invocations can reload it.
+        /// `bravos-cxg scan --auth <profile>` invocations can reload it.
         ///
         /// Required for interactive capture (no subcommand).
         #[arg(long)]
@@ -651,7 +651,7 @@ pub enum PentestAction {
         /// Custom HTTP header `NAME:VALUE` sent on every outbound request from this
         /// profile's browser context — including login, every scan probe, every health
         /// check. Repeatable for multiple headers. Saved with the profile so future
-        /// `bravos-cxg pentest run --auth <profile>` invocations reuse them automatically.
+        /// `bravos-cxg scan --auth <profile>` invocations reuse them automatically.
         ///
         /// Use case: WAF-bypass tokens granted by infra (e.g. `x-test-automation`),
         /// internal-test headers, custom forwarding hints.
@@ -733,7 +733,7 @@ pub enum PentestAction {
     /// List saved auth profiles under ~/.cert-x-gen/auth/
     ///
     /// Shows profile name, label, target URL, and whether extra_headers are present.
-    /// Useful before running `bravos-cxg pentest run --auth <name>` to confirm which profile
+    /// Useful before running `bravos-cxg scan --auth <name>` to confirm which profile
     /// you'll be scanning as.
     AuthList {
         /// Read saved profiles from this directory.
@@ -1450,7 +1450,7 @@ pub enum AuthSubcommand {
     /// The CI-replay primitive: a human captures a session once locally (SSO, MFA and
     /// all), exports the Playwright storage_state, and every pipeline run injects it
     /// here without a display or a human. The written profile is byte-for-byte what an
-    /// interactive capture produces, so a later `bravos-cxg pentest run --auth <profile>`
+    /// interactive capture produces, so a later `bravos-cxg scan --auth <profile>`
     /// cannot tell an imported profile from a captured one.
     ///
     /// Examples:
@@ -1466,7 +1466,7 @@ pub enum AuthSubcommand {
     ///     bravos-cxg pentest auth import --profile pentest --target https://staging.app \
     ///       --auth-dir ./ci-auth --ci
     Import {
-        /// Profile name. A subsequent `bravos-cxg pentest run --auth <profile>` loads it
+        /// Profile name. A subsequent `bravos-cxg scan --auth <profile>` loads it
         /// exactly like a captured one.
         #[arg(long)]
         profile: String,
