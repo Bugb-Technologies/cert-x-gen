@@ -479,6 +479,121 @@ fn py_repr(s: &str) -> String {
     out
 }
 
+/// The reserved key the engine stamps with each identity's own credential identifiers.
+pub const CREDENTIAL_IDS_KEY: &str = "_cxg_credential_ids";
+
+/// `mutator._missing_authn_proof`: proven only by the engine's paired guest/control record.
+fn missing_authn_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    if let Some(Value::Object(record)) = ev.get(super::missing_authn::EVIDENCE_KEY) {
+        if record.get("verdict") == Some(&Value::String("confirmed".into())) {
+            let reason = record.get("reason").map(py_str).unwrap_or_default();
+            return (ProofStatus::Proven, reason, "payload");
+        }
+    }
+    (
+        ProofStatus::Unverified,
+        "no engine-proven anonymous access to declared protected content".into(),
+        "environment",
+    )
+}
+
+/// `mutator._identifier_is_credential_of`: substring either way.
+fn identifier_is_credential_of(ident: &str, cred_ids: Option<&Value>) -> bool {
+    overlap_identifiers(cred_ids)
+        .iter()
+        .any(|c| !c.is_empty() && (ident.contains(c.as_str()) || c.contains(ident)))
+}
+
+/// `mutator._auth_proof`: the anonymous proof, else the overlap observed for two routed
+/// identities, or for one routed identity and a credential cxg loaded for another.
+fn auth_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    let anonymous = missing_authn_proof(ev);
+    if anonymous.0 == ProofStatus::Proven {
+        return anonymous;
+    }
+    let routed = routed_identities(ev);
+    if routed.is_empty() {
+        return (
+            ProofStatus::Unverified,
+            "cxg routed requests as no identity it can name, so there is no attacker arm to have observed the overlap in; a 200 is not proof of an authenticated identity".into(),
+            "environment",
+        );
+    }
+    let claimed = overlap_identifiers(evidence_value(ev, OVERLAP_KEY));
+    if claimed.is_empty() {
+        return (
+            ProofStatus::Unverified,
+            format!(
+                "evidence.{OVERLAP_KEY} is missing or empty, so nothing identifies state the attacker reached that belongs to another identity; a differential alone is the wrong test"
+            ),
+            "environment",
+        );
+    }
+    let by_identity = ev
+        .get(OBSERVED_OVERLAP_KEY)
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("by_identity"))
+        .and_then(Value::as_object);
+    let empty = Map::new();
+    let creds = ev
+        .get(CREDENTIAL_IDS_KEY)
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    for ident in &claimed {
+        let holders: Vec<&String> = routed
+            .iter()
+            .filter(|name| {
+                overlap_identifiers(by_identity.and_then(|b| b.get(name.as_str()))).contains(ident)
+            })
+            .collect();
+        if holders.is_empty() {
+            continue;
+        }
+        if holders.len() >= 2 {
+            return (
+                ProofStatus::Proven,
+                format!(
+                    "identifier {} appeared in response bodies cxg observed for two distinct routed identities ({}, {})",
+                    py_repr(ident),
+                    holders[0],
+                    holders[1]
+                ),
+                "payload",
+            );
+        }
+        let victim = creds.iter().find(|(name, ids)| {
+            !holders.contains(name) && identifier_is_credential_of(ident, Some(ids))
+        });
+        if let Some((victim, _)) = victim {
+            return (
+                ProofStatus::Proven,
+                format!(
+                    "identifier {} appeared in a response body cxg observed for routed identity {} and is a credential identifier cxg decoded from identity {victim}'s own loaded token \u{2014} two distinct identities",
+                    py_repr(ident),
+                    holders[0]
+                ),
+                "payload",
+            );
+        }
+    }
+    (
+        ProofStatus::Unverified,
+        format!(
+            "no identifier in evidence.{OVERLAP_KEY} was observed by the engine in a routed identity's response body AND tied to a second identity (another routed arm, or a credential cxg loaded for a different identity); a 200, a differential or a template-asserted overlap is not proof of an authenticated identity"
+        ),
+        "environment",
+    )
+}
+
+/// The classes whose `mutator.py` predicate is ported here.
+fn ported(class: &str) -> bool {
+    CROSS_IDENTITY_CLASSES.contains(&class)
+        || matches!(
+            class,
+            "auth_api" | "missing-authn" | "missing_authentication" | "metrics_info_disclosure"
+        )
+}
+
 /// The engine's proof for one finding (`mutator.proof_of`). Ported predicates run; a class
 /// whose predicate is not ported yet reads as unsupported, so it can never be promoted.
 fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
@@ -488,20 +603,27 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
         .unwrap_or("")
         .trim()
         .to_lowercase();
-    let vc = canonical(&raw);
-    // `auth_api` is registered under its own name, so it never resolves to a cross-identity class.
-    let cross = CROSS_IDENTITY_CLASSES.contains(&raw.as_str())
-        || (raw != "auth_api" && CROSS_IDENTITY_CLASSES.contains(&vc.as_str()));
-    if cross {
-        return observed_cross_identity_overlap(&evidence_of(finding));
-    }
-    (
-        ProofStatus::Unsupported,
-        format!(
-            "the native kit runtime has no engine oracle for vuln_class '{vc}' yet, so a template's own evidence cannot confirm it"
+    // A registered spelling keeps its own predicate; only an unknown one is de-aliased.
+    let vc = if ported(&raw) {
+        raw.clone()
+    } else {
+        canonical(&raw)
+    };
+    let ev = evidence_of(finding);
+    match vc.as_str() {
+        c if CROSS_IDENTITY_CLASSES.contains(&c) => observed_cross_identity_overlap(&ev),
+        "auth_api" => auth_proof(&ev),
+        "missing-authn" | "missing_authentication" | "metrics_info_disclosure" => {
+            missing_authn_proof(&ev)
+        }
+        _ => (
+            ProofStatus::Unsupported,
+            format!(
+                "the native kit runtime has no engine oracle for vuln_class '{vc}' yet, so a template's own evidence cannot confirm it"
+            ),
+            "environment",
         ),
-        "environment",
-    )
+    }
 }
 
 fn promote_or_hold(
