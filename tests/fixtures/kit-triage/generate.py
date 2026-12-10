@@ -41,8 +41,21 @@ evidences += [
     {"outcome": "confirmed", "cross_identity_overlap": [7031, True, None, " o'k "],
      "_cxg_actors": [A, B],
      "_cxg_overlap_observed": {"by_identity": {"alice": ["7031", "o'k"], "bob": ["o'k"]}}},
+    # The missing-authentication record the engine stamps from its own guest/control pair.
+    {"outcome": "confirmed", "_cxg_missing_authn": {"verdict": "confirmed", "reason": "engine saw it"}},
+    {"outcome": "confirmed", "_cxg_missing_authn": {"verdict": "refuted", "reason": "401"}},
+    {"_cxg_missing_authn": {"verdict": "confirmed", "reason": "r"}, "status": 200},
+    # auth_api's second arm: a credential cxg decoded for a different identity.
+    {"outcome": "confirmed", "cross_identity_overlap": ["email:carol@example.com"],
+     "_cxg_actors": [B], "_cxg_overlap_observed": {"by_identity": {"bob": ["email:carol@example.com"]}},
+     "_cxg_credential_ids": {"bob": ["bob@example.com"], "carol": ["carol@example.com"]}},
+    {"outcome": "confirmed", "cross_identity_overlap": ["bob@example.com"],
+     "_cxg_actors": [B], "_cxg_overlap_observed": {"by_identity": {"bob": ["bob@example.com"]}},
+     "_cxg_credential_ids": {"bob": ["bob@example.com"]}},
+    {"outcome": "confirmed", "cross_identity_overlap": ["order-7781"], "_cxg_actors": []},
 ]
-classes = ["idor", "records_api", "sqli", "unknown", "missing_authentication"]
+classes = ["idor", "records_api", "auth_api", "sqli", "unknown", "missing_authentication",
+           "metrics_endpoint"]
 controls = [None, {"control": "alice", "attacker": "bob", "control_status": 200, "attacker_status": 403,
                    "method": "GET", "url": "http://t/x", "request_key": "k"}]
 liveness = [[], ["bob"]]
@@ -73,6 +86,52 @@ for (ei, ev), vc, confirmed, (ci, ctl), (li, live), (ii, intf), (ri, route) in i
     vectors.append([ei, vc, confirmed, ci, li, ii, ri,
                     v.kind, reason_index(v.reason), v.reason_kind, str(v.proof_status)])
 
+# The missing-authentication oracle, compared directly.
+import missing_authn_oracle as mao  # noqa: E402
+J = {"content-type": "application/json"}
+def r(status, body="", headers=None, **kw):
+    return {"status": status, "body_text": body, "headers": headers if headers is not None else J, **kw}
+DATA = '{"data": {"items": [{"id": 1, "name": "x"}]}}'
+METRICS = "# HELP up x\n# TYPE up gauge\nup 1\nhttp_requests_total{code=\"200\"} 1027 1395066363000\n"
+oracle_cases = [
+    (r(200, DATA), r(200, DATA), False, "http://t/api/x"),
+    (r(401, ""), r(200, DATA), False, "http://t/api/x"),
+    (r(403, "{}"), r(200, DATA), False, "http://t/api/x"),
+    (r(302, "", {"location": "/login?next=/api/x"}), r(200, DATA), False, "http://t/api/x"),
+    (r(302, "", {"Location": "https://evil.test/login"}), r(200, DATA), False, "http://t/api/x"),
+    (r(302, "", {"location": "http://u:p@t/login"}), r(200, DATA), False, "http://t/api/x"),
+    (r(200, '{"data": {"items": []}}'), r(200, DATA), False, "http://t/api/x"),
+    (r(200, DATA), r(200, '{"error": "nope"}'), False, "http://t/api/x"),
+    (r(200, '{"message": "Please log in"}'), r(200, '{"message": "Please log in"}'), False, "http://t/x"),
+    (r(200, '{"status": 401, "x": 1}'), r(200, '{"status": 401, "x": 1}'), False, "http://t/x"),
+    (r(200, '{"pageProps": {"a": 1}}'), r(200, '{"pageProps": {"a": 1}}'), False, "http://t/x"),
+    (r(200, '{"results": [1, 2]}'), r(200, '{"results": [1, 2]}'), False, "http://t/x"),
+    (r(200, '{"a": {"b": null}}'), r(200, '{"a": {"b": null}}'), False, "http://t/x"),
+    (r(200, '[{"k": "v"}]', {"content-type": "application/vnd.api+json"}),
+     r(200, '[{"k": "v"}]', {"content-type": "application/vnd.api+json"}), False, "http://t/x"),
+    (r(200, '{"k": "v"}', {"content-type": "application/problem+json"}),
+     r(200, '{"k": "v"}', {"content-type": "application/problem+json"}), False, "http://t/x"),
+    (r(200, DATA, {"content-type": "text/html"}), r(200, DATA), False, "http://t/x"),
+    (r(429, ""), r(200, DATA), False, "http://t/x"),
+    (r(200, DATA), r(503, DATA), False, "http://t/x"),
+    (r(200, DATA, rate_limited=True), r(200, DATA), False, "http://t/x"),
+    (r(200, DATA, response_class="edge"), r(200, DATA), False, "http://t/x"),
+    ({"blocked": True}, r(200, DATA), False, "http://t/x"),
+    ({"error": "reset"}, r(200, DATA), False, "http://t/x"),
+    (r(200, '{"data": {"items": [{"id": 2}]}}'), r(200, DATA), False, "http://t/x"),
+    (r(200, METRICS, {"content-type": "text/plain; version=0.0.4"}),
+     r(200, METRICS, {"content-type": "text/plain; version=0.0.4"}), True, "http://t/metrics"),
+    (r(200, "# HELP only\n", {"content-type": "text/plain"}),
+     r(200, "# HELP only\n", {"content-type": "text/plain"}), True, "http://t/metrics"),
+    (r(200, METRICS, {"content-type": "application/json"}),
+     r(200, METRICS, {"content-type": "application/json"}), True, "http://t/metrics"),
+    (r(True, DATA), r(200, DATA), False, "http://t/x"),
+    (r(200, '{"ok": false, "v": 1}'), r(200, '{"ok": false, "v": 1}'), False, "http://t/x"),
+    (r(200, '{"data": {"records": [{"z": 0}]}}'), r(200, '{"data": {"records": [{"z": 0}]}}'), False, "http://t/x"),
+]
+oracle_vectors = [[g, c, m, u, mao.evaluate(g, c, metrics=m, resource_url=u)]
+                  for g, c, m, u in oracle_cases]
+
 # The identifier matcher the engine stamps with, compared directly.
 order = '{"orders": [{"id": "order-7781", "owner": "bob"}], "n": 7031, "path": "acme\\/x"}'
 bodies = [order, "plain text order-7781 here", "bobby@example.com", '"order-7781"',
@@ -95,7 +154,8 @@ out = {"source": "pentest/mutator.py classify", "generated_at_commit": rev,
        "interference": interference, "routes": routes, "reasons": reasons, "vectors": vectors,
        "matcher": {"idents": idents, "bodies": bodies, "matches": matches,
                    "digest_matches": digest_matches},
-       "identifiers": {"inputs": identifier_inputs, "outputs": identifier_outputs}}
+       "identifiers": {"inputs": identifier_inputs, "outputs": identifier_outputs},
+       "missing_authn": oracle_vectors}
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors.json"), "w") as fh:
     json.dump(out, fh, separators=(",", ":"), sort_keys=True)
 print(len(vectors), "vectors")

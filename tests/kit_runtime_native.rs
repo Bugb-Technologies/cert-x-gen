@@ -10,7 +10,9 @@ use std::process::Command;
 use tempfile::TempDir;
 
 /// `/me` is 200 for any bearer; `/api/doc/1` is alice's (200), refused to others;
-/// `/api/order/7781` is alice's order and is served to any bearer (an IDOR).
+/// `/api/order/7781` is alice's order and is served to any bearer (an IDOR);
+/// `/api/stats` serves its data to anyone (missing authentication) and `/api/private`
+/// serves the same data to a bearer only.
 fn serve() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -43,7 +45,15 @@ fn serve() -> u16 {
             } else {
                 code
             };
-            let body = if code == 200 && path == "/api/order/7781" {
+            let code = match path.as_str() {
+                "/api/stats" => 200,
+                "/api/private" if auth.is_empty() => 401,
+                "/api/private" => 200,
+                _ => code,
+            };
+            let body = if code == 200 && (path == "/api/stats" || path == "/api/private") {
+                r#"{"data":{"items":[{"id":"s1","count":3}]}}"#.to_string()
+            } else if code == 200 && path == "/api/order/7781" {
                 r#"{"order":{"id":"order-7781","owner":"alice"}}"#.to_string()
             } else {
                 format!("{{\"path\":\"{path}\"}}")
@@ -113,6 +123,26 @@ async function cxgProbe(cxg) {{
     fs::write(
         kits.join("invented.js"),
         order_kit("order-invented", "order-9999"),
+    )
+    .unwrap();
+    let authn_kit = |id: &str, endpoint: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: missing_authentication
+// @protected_endpoint: GET {endpoint}
+// @requires_identities: {{"guest": "anonymous", "entitled": "alice"}}
+async function cxgProbe(cxg) {{
+  const r = await cxg.fetchAs(cxg.identities.guest.index, '{endpoint}');
+  return [{{id: '{id}', confirmed: true, endpoint: 'GET {endpoint}', description: 'read without logging in',
+    evidence: {{outcome: 'confirmed', status: r.status}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("stats.js"), authn_kit("stats-open", "/api/stats")).unwrap();
+    fs::write(
+        kits.join("private.js"),
+        authn_kit("private-closed", "/api/private"),
     )
     .unwrap();
     fs::write(kits.join("dom.js"), "// @id: needs-dom\n// @vuln_class: xss\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.page.goto('/'); return []; }\n").unwrap();
@@ -195,6 +225,35 @@ async function cxgProbe(cxg) {{
         .unwrap_or_else(|| panic!("order-invented is held: {report:#}"));
     assert_eq!(held["proof_status"], "unverified");
     assert!(held["evidence"].get("_cxg_overlap_observed").is_none());
+    // cxg replayed the declared GET as a clean guest and as alice and got the same data.
+    assert_eq!(
+        status("stats-open").as_deref(),
+        Some("confirmed"),
+        "{report:#}"
+    );
+    let open = report["confirmed_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "stats-open")
+        .unwrap();
+    assert_eq!(open["proof_status"], "proven");
+    let record = &open["evidence"]["_cxg_missing_authn"];
+    assert_eq!(record["verdict"], "confirmed");
+    assert_eq!(record["control"], "alice");
+    assert_eq!(record["guest_status"], 200);
+    // The guest was refused, so the kit's own "confirmed" is not promoted.
+    let closed = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "private-closed")
+        .unwrap_or_else(|| panic!("private-closed is held: {report:#}"));
+    assert_eq!(closed["proof_status"], "unverified");
+    assert_eq!(
+        closed["evidence"]["_cxg_missing_authn"]["verdict"],
+        "refuted"
+    );
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]

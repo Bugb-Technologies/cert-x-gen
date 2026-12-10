@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confirmed. cxg records the response bodies each identity received and confirms only when an
   identifier the kit names in `cross_identity_overlap` appeared in bodies for two distinct
   identities cxg routed, as `pentest/mutator.py` does.
+- Native kit runtime: missing-authentication findings (`missing_authentication`, `missing-authn`,
+  `metrics_info_disclosure`, `auth_api`) can now be confirmed. For a kit that declares the
+  endpoint protected, cxg replays the exact GET once as a clean guest and once as an
+  authenticated identity, follows no redirect, and confirms only when the guest received the
+  same protected content (`pentest/missing_authn_oracle.py`). `auth_api` also accepts an
+  overlap tied to a credential cxg decoded from another identity's own bearer token.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them

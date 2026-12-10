@@ -21,8 +21,7 @@ fn rust_triage_matches_python_on_every_vector() {
     );
     let mut mismatches = Vec::new();
     let mut unported_proofs = 0;
-    // The cross-identity overlap proof is ported, so those classes get no tolerance.
-    let mut cross_identity_proven = 0;
+    let mut ported_proven = 0;
     for v in vectors {
         let ix = |i: usize| v[i].as_u64().unwrap() as usize;
         let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
@@ -52,11 +51,19 @@ fn rust_triage_matches_python_on_every_vector() {
             .contains("the native kit runtime has no engine oracle")
             && have[0] == want[0]
             && ((have[2] == want[2] && have[3] == want[3]) || want[3] == "unverified");
-        let cross_identity = v[1] == "idor" || v[1] == "records_api";
-        if want[0] == "confirmed" && want[3] == "proven" && cross_identity {
-            cross_identity_proven += 1;
+        // Classes whose proof is ported get no tolerance.
+        let ported = [
+            "idor",
+            "records_api",
+            "auth_api",
+            "missing_authentication",
+            "metrics_endpoint",
+        ]
+        .contains(&v[1].as_str().unwrap());
+        if want[0] == "confirmed" && want[3] == "proven" && ported {
+            ported_proven += 1;
         }
-        if unported && !cross_identity {
+        if unported && !ported {
             unported_proofs += 1;
         } else if have != want {
             mismatches.push(format!(
@@ -77,8 +84,8 @@ fn rust_triage_matches_python_on_every_vector() {
         mismatches[..mismatches.len().min(6)].join("\n")
     );
     assert!(
-        cross_identity_proven > 0,
-        "no vector exercises a proven cross-identity overlap"
+        ported_proven > 0,
+        "no vector exercises a proof the native runtime has ported"
     );
     // Shrinks as proofs are ported; it must never cover most of the vectors.
     assert!(
@@ -134,4 +141,36 @@ fn the_overlap_matcher_matches_python() {
         checked += 1;
     }
     assert!(checked > 100, "the matcher fixture shrank: {checked}");
+}
+
+#[test]
+fn the_missing_authentication_oracle_matches_python() {
+    use cert_x_gen::kit_runtime::missing_authn::evaluate;
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/kit-triage/vectors.json"
+    ))
+    .unwrap();
+    let fx: Value = serde_json::from_str(&raw).unwrap();
+    let cases = fx["missing_authn"].as_array().unwrap();
+    assert!(
+        cases.len() > 20,
+        "the oracle fixture shrank: {}",
+        cases.len()
+    );
+    for case in cases {
+        let got = evaluate(
+            &case[0],
+            &case[1],
+            case[2].as_bool().unwrap(),
+            case[3].as_str().unwrap(),
+        );
+        assert_eq!(
+            Value::Object(got),
+            case[4],
+            "guest {} control {}",
+            case[0],
+            case[1]
+        );
+    }
 }

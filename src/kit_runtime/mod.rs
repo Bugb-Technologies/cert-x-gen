@@ -10,6 +10,7 @@
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
 pub mod kit;
+pub mod missing_authn;
 pub mod policy;
 pub mod triage;
 
@@ -216,7 +217,7 @@ fn request_key(
 }
 
 /// `json.dumps(value, sort_keys=True)`: `", "` and `": "` separators, ASCII-escaped.
-fn py_json(value: &Value) -> String {
+pub(crate) fn py_json(value: &Value) -> String {
     let mut out = String::new();
     write_py(value, &mut out);
     out
@@ -325,6 +326,8 @@ struct Engine<'a> {
     run: &'a NativeRun,
     roster: Vec<Member>,
     client: reqwest::Client,
+    /// Follows no redirect: the missing-authentication replay judges a login redirect itself.
+    oracle_client: reqwest::Client,
     audit: Audit,
     classifier: ResponseClassifier,
     observations: Vec<Value>,
@@ -664,6 +667,264 @@ impl Engine<'_> {
         f.insert("evidence".into(), Value::Object(ev));
     }
 
+    /// `JsEngine._missing_authn_for`: replays a declared protected GET once as a
+    /// credential-free guest and once as an authenticated control, and lets
+    /// `missing_authn::evaluate` decide. `None` when the plan does not apply at all.
+    // @comment -- "Read-only by construction: GET only, the exact GET the kit already attempted, no redirect followed, credentials limited to Authorization and Cookie so only the credential differs between the pair. A threat link declares intent; only the two responses cxg issued settle it."
+    async fn missing_authn_for(
+        &mut self,
+        finding: &Map<String, Value>,
+        kit: &Kit,
+        vuln_class: &str,
+        bindings: &[(String, usize)],
+        observations: &[Value],
+    ) -> Option<Value> {
+        let vc = vuln_class.trim().to_lowercase();
+        if !missing_authn::CLASSES.contains(&vc.as_str()) || !kit.requires_anonymous() {
+            return None;
+        }
+        let (method, url) = self.http_endpoint(finding);
+        let declaration = py_str(&kit.header("guardlink_threat"))
+            .split('@')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let explicit = kit.header("protected_endpoint");
+        let route = kit.route_access();
+        let route_field = |k: &str| {
+            route
+                .as_ref()
+                .and_then(|r| r.get(k))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let protected_basis =
+            if triage::truthy(&explicit) && Some(&explicit) == finding.get("endpoint") {
+                "protected_endpoint"
+            } else if declaration == "missing-authn" || declaration == "missing_authentication" {
+                "guardlink_threat"
+            } else if matches!(
+                route_field("level").as_deref(),
+                Some("authenticated" | "elevated")
+            ) {
+                "route_access"
+            } else {
+                ""
+            };
+        let mut record = json!({"oracle": "missing_authentication", "verdict": "inconclusive",
+            "method": method, "url": url, "protected_basis": protected_basis,
+            "guest": null, "control": null, "guest_status": 0, "control_status": 0,
+            "requests_issued": 0, "reason":
+            "missing-authentication proof needs a protected GET, clean guest and authenticated control"});
+        let with_reason = |mut r: Value, reason: &str| {
+            r["reason"] = json!(reason);
+            Some(r)
+        };
+        if route_field("basis").as_deref() == Some("explicit_public") {
+            return with_reason(
+                record,
+                "the route is explicitly public; no protected-resource policy was established",
+            );
+        }
+        if protected_basis.is_empty() {
+            return None;
+        }
+        if method.as_deref() != Some("GET") {
+            return with_reason(
+                record,
+                "this content oracle supports GET only; replaying a write can change state and HEAD/OPTIONS cannot establish protected response content",
+            );
+        }
+        if !observations
+            .iter()
+            .any(|o| o["url"] == json!(url) && o["method"] == json!("GET"))
+        {
+            return with_reason(
+                record,
+                "the exact declared GET was not attempted by this probe",
+            );
+        }
+        static SECRET_KEY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let secret_key = SECRET_KEY.get_or_init(|| {
+            regex::Regex::new(r"(?i)(token|secret|password|api.?key|authorization|credential)")
+                .unwrap()
+        });
+        let parsed = url::Url::parse(&url).ok();
+        if parsed.as_ref().is_some_and(|u| {
+            !u.username().is_empty()
+                || u.password().is_some()
+                || u.query_pairs().any(|(k, _)| secret_key.is_match(&k))
+        }) {
+            return Some(record);
+        }
+        let guest = self.roster.iter().position(|m| m.anonymous);
+        let entitled = bindings
+            .iter()
+            .find(|(role, _)| role == "entitled")
+            .map(|(_, i)| *i);
+        let control = (0..self.roster.len()).find(|i| {
+            let m = &self.roster[*i];
+            !m.anonymous && m.dead.is_none() && entitled.is_none_or(|e| e == *i)
+        });
+        let (Some(guest), Some(control)) = (guest, control) else {
+            return Some(record);
+        };
+        record["guest"] = json!(self.roster[guest].name);
+        record["control"] = json!(self.roster[control].name);
+        let credentials = self.roster[control].headers(&url);
+        // A profile name alone is not an authenticated baseline, and only credentials may differ.
+        if credentials.is_empty()
+            || credentials.keys().any(|k| {
+                let k = k.to_ascii_lowercase();
+                k != "authorization" && k != "cookie"
+            })
+        {
+            return Some(record);
+        }
+        let template = kit.id();
+        let guest_name = self.roster[guest].name.clone();
+        let control_name = self.roster[control].name.clone();
+        let anonymous = self
+            .oracle_get(&template, &guest_name, &url, &BTreeMap::new())
+            .await;
+        let baseline = self
+            .oracle_get(&template, &control_name, &url, &credentials)
+            .await;
+        record["requests_issued"] = json!([&anonymous, &baseline]
+            .iter()
+            .filter(|r| r.get("blocked").is_none())
+            .count());
+        let verdict =
+            missing_authn::evaluate(&anonymous, &baseline, vc == "metrics_info_disclosure", &url);
+        for (k, v) in verdict {
+            record[k] = v;
+        }
+        Some(record)
+    }
+
+    /// One engine-issued GET for the missing-authentication pair: no redirect followed,
+    /// audited as the engine acting for `identity`.
+    async fn oracle_get(
+        &mut self,
+        template: &str,
+        identity: &str,
+        url: &str,
+        credentials: &BTreeMap<String, String>,
+    ) -> Value {
+        if self.run.proxy.is_none() && origin(url) != origin(&self.run.target) {
+            let reason = "scope: the URL is outside the target origin";
+            self.audit.request(
+                identity,
+                template,
+                "GET",
+                url,
+                0,
+                0.0,
+                reason,
+                "",
+                "engine",
+                "missing_authentication",
+            );
+            return json!({"blocked": true});
+        }
+        let mut request = self.oracle_client.get(url).timeout(Duration::from_secs(10));
+        for (k, v) in credentials {
+            request = request.header(k.as_str(), v.as_str());
+        }
+        let started = Instant::now();
+        self.total_requests += 1;
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let reason = format!("request failed: {e}");
+                self.audit.request(
+                    identity,
+                    template,
+                    "GET",
+                    url,
+                    0,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "",
+                    &reason,
+                    "engine",
+                    "missing_authentication",
+                );
+                return json!({"error": reason});
+            }
+        };
+        let status = response.status().as_u16();
+        let mut headers = BTreeMap::new();
+        for (k, v) in response.headers() {
+            headers.insert(
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            );
+        }
+        let refused = headers
+            .get("x-cxg-scope")
+            .is_some_and(|v| v.eq_ignore_ascii_case("refused"));
+        let bytes = response.bytes().await.unwrap_or_default();
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if refused {
+            let reason = format!(
+                "scope: {}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).trim()
+            );
+            self.audit.request(
+                identity,
+                template,
+                "GET",
+                url,
+                0,
+                ms,
+                &reason,
+                "",
+                "engine",
+                "missing_authentication",
+            );
+            return json!({"blocked": true});
+        }
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(BODY_CAP)]).into_owned();
+        self.audit.request(
+            identity,
+            template,
+            "GET",
+            url,
+            status,
+            ms,
+            "",
+            "",
+            "engine",
+            "missing_authentication",
+        );
+        let class = self.classifier.classify(status, &headers, &text, url);
+        json!({"status": status, "body_text": text, "headers": headers,
+            "response_class": class.response_class, "response_reason": class.response_reason,
+            "rate_limited": class.rate_limited})
+    }
+
+    /// `JsEngine._attach_credential_ids`' source: each identity's textual identifiers decoded
+    /// from the bearer token cxg loaded for it.
+    fn credential_ids(&self) -> Map<String, Value> {
+        let target = self.run.target.clone();
+        self.roster
+            .iter()
+            .filter_map(|m| {
+                let token = m.headers(&target).into_iter().find_map(|(k, v)| {
+                    if !k.eq_ignore_ascii_case("authorization") {
+                        return None;
+                    }
+                    let (scheme, token) = v.trim().split_once(' ')?;
+                    scheme
+                        .eq_ignore_ascii_case("bearer")
+                        .then(|| token.trim().to_string())
+                })?;
+                let ids = jwt_credential_identifiers(&token);
+                (!ids.is_empty()).then(|| (m.name.clone(), json!(ids)))
+            })
+            .collect()
+    }
+
     async fn check_liveness(&mut self) {
         for i in 0..self.roster.len() {
             let member = &self.roster[i];
@@ -721,6 +982,89 @@ impl Engine<'_> {
             }
         }
     }
+}
+
+/// The engine's HTTP client: through the scope route when there is one, otherwise held to
+/// the target origin. `follow` false is the oracle client, which follows no redirect.
+fn http_client(run: &NativeRun, follow: bool) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(60));
+    let builder = match &run.proxy {
+        Some(proxy) => builder
+            .proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::config(e.to_string()))?)
+            .redirect(if follow {
+                reqwest::redirect::Policy::limited(10)
+            } else {
+                reqwest::redirect::Policy::none()
+            }),
+        None => {
+            let target = origin(&run.target);
+            builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if !follow
+                        || attempt.previous().len() >= 10
+                        || origin(attempt.url().as_str()) != target
+                    {
+                        attempt.stop()
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+        }
+    };
+    builder
+        .build()
+        .map_err(|e| Error::config(format!("native kit runtime HTTP client: {e}")))
+}
+
+/// `js_engine._jwt_credential_identifiers`: the identity claims a JWT's payload carries.
+fn jwt_credential_identifiers(token: &str) -> Vec<String> {
+    use base64::Engine as _;
+    const KEYS: &[&str] = &[
+        "email",
+        "username",
+        "preferred_username",
+        "upn",
+        "login",
+        "name",
+        "sub",
+        "uuid",
+        "guid",
+        "user_id",
+        "userId",
+        "id",
+    ];
+    let mut parts = token.split('.');
+    let (Some(_), Some(segment), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return Vec::new();
+    };
+    let Ok(bytes) =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment.trim_end_matches('='))
+    else {
+        return Vec::new();
+    };
+    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes))
+    else {
+        return Vec::new();
+    };
+    let claims = match data.get("data") {
+        Some(Value::Object(inner)) => inner,
+        _ => &data,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for key in KEYS {
+        let text = match claims.get(*key) {
+            None | Some(Value::Null) | Some(Value::Bool(_)) => continue,
+            Some(v) => py_str(v).trim().to_string(),
+        };
+        let digits = !text.is_empty() && text.chars().all(|c| c.is_numeric());
+        if text.chars().count() >= 4 && !digits && !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out
 }
 
 fn load_roster(run: &NativeRun, anonymous: bool) -> Vec<Member> {
@@ -829,33 +1173,13 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         }
     }
     let anonymous = run.auth.is_empty() || kits.iter().any(Kit::requires_anonymous);
-    let mut builder = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .timeout(Duration::from_secs(60));
-    builder = match &run.proxy {
-        Some(proxy) => builder
-            .proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::config(e.to_string()))?)
-            .redirect(reqwest::redirect::Policy::limited(10)),
-        None => {
-            let target = origin(&run.target);
-            builder
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() >= 10 || origin(attempt.url().as_str()) != target {
-                        attempt.stop()
-                    } else {
-                        attempt.follow()
-                    }
-                }))
-        }
-    };
-    let client = builder
-        .build()
-        .map_err(|e| Error::config(format!("native kit runtime HTTP client: {e}")))?;
+    let client = http_client(run, true)?;
+    let oracle_client = http_client(run, false)?;
     let mut engine = Engine {
         run,
         roster: load_roster(run, anonymous),
         client,
+        oracle_client,
         audit,
         classifier: ResponseClassifier::default(),
         observations: Vec::new(),
@@ -1295,7 +1619,15 @@ async fn dispatch(
                 stamp_reserved(&mut f, "_cxg_identity_roles", Value::Object(identity_roles));
                 engine.attach_actor_evidence(&mut f, &runner_name, &actor_seen);
                 attach_overlap_observation(&mut f, &vuln_class, &body_seen);
-                stamp_reserved(&mut f, "_cxg_missing_authn", Value::Null);
+                if vuln_class.trim().eq_ignore_ascii_case("auth_api") {
+                    let creds = engine.credential_ids();
+                    stamp_reserved(&mut f, triage::CREDENTIAL_IDS_KEY, Value::Object(creds));
+                }
+                let missing_authn = engine
+                    .missing_authn_for(&f, kit, &vuln_class, &bindings, &http_seen)
+                    .await
+                    .unwrap_or(Value::Null);
+                stamp_reserved(&mut f, missing_authn::EVIDENCE_KEY, missing_authn);
                 let control = engine.refusal_control_for(&f, &http_seen);
                 let interference = engine.interference_for(&f, &http_seen);
                 stamp_reserved(
@@ -1536,6 +1868,25 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bearer_jwt_yields_its_identity_claims() {
+        use base64::Engine as _;
+        let enc = |v: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string().as_bytes())
+        };
+        let payload = enc(
+            &json!({"data": {"email": "carol@example.com", "sub": "1234",
+            "name": "abc", "id": "u-77aa", "admin": true}}),
+        );
+        let token = format!("{}.{payload}.sig", enc(&json!({"alg": "none"})));
+        assert_eq!(
+            jwt_credential_identifiers(&token),
+            vec!["carol@example.com".to_string(), "u-77aa".to_string()]
+        );
+        assert!(jwt_credential_identifiers("not-a-jwt").is_empty());
+        assert!(jwt_credential_identifiers("a.!!!.c").is_empty());
+    }
 
     #[test]
     fn urls_resolve_like_the_bridge() {
