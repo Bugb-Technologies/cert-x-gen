@@ -16,6 +16,7 @@ pub mod missing_authn;
 pub mod oracle_bind;
 pub mod policy;
 pub mod pyfmt;
+pub mod race;
 pub mod sqli_oracle;
 pub mod triage;
 
@@ -61,6 +62,10 @@ const TITLE_MAX: usize = 240;
 const BODY_CAP: usize = 8 * 1024 * 1024;
 /// `JsEngine._BODY_OBS_MAX_CHARS`: characters kept from one body for overlap matching.
 const BODY_OBS_MAX_CHARS: usize = 1_000_000;
+/// `JsEngine.RACE_MAX_BATCH`: requests one `cxg.race` batch may fire at once.
+const RACE_MAX_BATCH: usize = 64;
+/// `JsEngine.RACE_RUN_TIMEOUT_S`: how long one batch may take, connect to last byte.
+const RACE_RUN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One native run against one target.
 #[derive(Debug, Clone)]
@@ -453,6 +458,11 @@ struct Engine<'a> {
     /// `JsEngine._class_oracle_observations`: every `cxg.oracle` record as
     /// `{reserved_key, record, request}`.
     class_oracle_observations: Vec<Value>,
+    /// `JsEngine._race_observations`: `{method, path, status, batch}` per fired race request.
+    race_observations: Vec<Value>,
+    /// `JsEngine._race_readbacks`: the engine's readback after each race batch.
+    race_readbacks: Vec<Value>,
+    race_batch_seq: u64,
 }
 
 impl Engine<'_> {
@@ -1568,6 +1578,210 @@ impl Engine<'_> {
         Ok(result)
     }
 
+    /// `JsEngine._build_race_router`'s `run`: the batch is held to scope, carries each leg's
+    /// identity, and is fired by the engine (`race::fire`); then the engine reads the
+    /// declared invariant back from the application's own state.
+    // @comment -- "The readback is issued by the engine as the batch identity after the batch, and the invariant value is read out of its response here, so a kit can name the request and the field but can never supply the value that proves a double-spend."
+    // @comment -- "A batch is capped at RACE_MAX_BATCH requests: the scope budgets cap totals and cannot express simultaneity, and an unbounded batch is a denial-of-service aimed at the operator's own target."
+    async fn race(&mut self, template: &str, caller: usize, args: &Value) -> Value {
+        let specs: Vec<Value> = args["requests"].as_array().cloned().unwrap_or_default();
+        if specs.len() > RACE_MAX_BATCH {
+            return json!({"error": format!("cxg.race fires at most {RACE_MAX_BATCH} requests per batch, got {}", specs.len())});
+        }
+        if specs.is_empty() {
+            return json!({"error": "cxg.race run needs at least one request"});
+        }
+        let caller_name = self.roster[caller].name.clone();
+        self.actors.push(caller_name);
+        let mut plan: Vec<Value> = Vec::new();
+        let mut fire_reqs: Vec<race::RaceRequest> = Vec::new();
+        let mut batch_origin = None;
+        for spec in &specs {
+            let method = spec
+                .get("method")
+                .filter(|v| triage::truthy(v))
+                .map(py_str)
+                .unwrap_or_else(|| "GET".into())
+                .to_uppercase();
+            let path = spec
+                .get("path")
+                .filter(|v| triage::truthy(v))
+                .map(py_str)
+                .unwrap_or_else(|| "/".into());
+            let idx = spec
+                .get("idx")
+                .and_then(pyfmt::int_of)
+                .filter(|&i| i >= 0 && (i as usize) < self.roster.len())
+                .map(|i| i as usize)
+                .unwrap_or(caller);
+            let leg = self.roster[idx].name.clone();
+            self.actors.push(leg.clone());
+            let full = resolve_http_url(&self.run.target, &path);
+            let refusal = if self.run.proxy.is_none() && origin(&full) != origin(&self.run.target) {
+                Some("scope: the URL is outside the target origin".to_string())
+            } else if batch_origin.is_some() && origin(&full) != batch_origin {
+                Some("a race batch is fired over one connection, so every request must share the first request's origin".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                self.audit.request(
+                    &leg, template, &method, &full, 0, 0.0, &reason, "", "template", "probe",
+                );
+                plan.push(json!({"allowed": false, "reason": reason, "url": full, "method": method, "idx": idx}));
+                continue;
+            }
+            batch_origin = origin(&full);
+            let mut headers: BTreeMap<String, String> = self.roster[idx].headers(&full);
+            if let Some(given) = spec.get("headers").and_then(Value::as_object) {
+                for (k, v) in given {
+                    headers.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
+                    headers.insert(k.clone(), py_str(v));
+                }
+            }
+            let body = match spec.get("body") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => Some(text.clone().into_bytes()),
+                Some(other) => Some(other.to_string().into_bytes()),
+            };
+            if body.is_some()
+                && !headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("content-type"))
+            {
+                headers.insert("content-type".into(), "application/json".into());
+            }
+            plan.push(
+                json!({"allowed": true, "reason": "", "url": full, "method": method,
+                "idx": idx, "fire_index": fire_reqs.len()}),
+            );
+            fire_reqs.push(race::RaceRequest {
+                method,
+                url: full,
+                headers,
+                body,
+            });
+        }
+        if fire_reqs.is_empty() {
+            return json!({"error": "every request in the race batch was refused by the scope guard", "requests": plan});
+        }
+        self.total_requests += fire_reqs.len() as u64;
+        let fired = race::fire(&fire_reqs, self.run.proxy.as_deref(), RACE_RUN_TIMEOUT).await;
+        self.race_batch_seq += 1;
+        let batch = self.race_batch_seq;
+        let mut results: Vec<Value> = Vec::new();
+        for entry in &plan {
+            let (url, method) = (py_str(&entry["url"]), py_str(&entry["method"]));
+            let idx = entry["idx"].as_u64().unwrap_or(0) as usize;
+            if entry["allowed"] != true {
+                results.push(
+                    json!({"status": 0, "blocked": true, "blocked_reason": entry["reason"],
+                    "url": url, "method": method, "headers": {}, "body_text": "", "idx": idx}),
+                );
+                continue;
+            }
+            let fi = entry["fire_index"].as_u64().unwrap_or(0) as usize;
+            let r = fired
+                .results
+                .get(fi)
+                .cloned()
+                .unwrap_or(race::RaceResponse {
+                    error: "no result".into(),
+                    ..Default::default()
+                });
+            let leg = self.roster[idx].name.clone();
+            let error_text = if r.error.is_empty() {
+                String::new()
+            } else {
+                format!("request failed: {}", r.error)
+            };
+            self.audit.request(
+                &leg,
+                template,
+                &method,
+                &url,
+                r.status,
+                0.0,
+                "",
+                &error_text,
+                "template",
+                "probe",
+            );
+            self.race_observations.push(json!({"method": method,
+                "path": url.split('?').next().unwrap_or_default(), "status": r.status, "batch": batch}));
+            results.push(
+                json!({"status": r.status, "headers": r.headers, "body_text": r.body_text,
+                "url": url, "method": method, "idx": idx, "error": r.error}),
+            );
+        }
+
+        let readback = match args.get("readback").and_then(Value::as_object) {
+            None => Value::Null,
+            Some(spec) => {
+                let invariant = args.get("invariant").and_then(Value::as_object);
+                let field = invariant
+                    .and_then(|i| i.get("field"))
+                    .filter(|v| triage::truthy(v))
+                    .or_else(|| spec.get("field").filter(|v| triage::truthy(v)))
+                    .map(py_str)
+                    .unwrap_or_default();
+                let given_method = spec
+                    .get("method")
+                    .filter(|v| triage::truthy(v))
+                    .cloned()
+                    .unwrap_or_else(|| json!("GET"));
+                let rb_method = py_str(&given_method).to_uppercase();
+                let rb_path = spec
+                    .get("path")
+                    .filter(|v| triage::truthy(v))
+                    .map(py_str)
+                    .unwrap_or_else(|| "/".into());
+                let rb_full = resolve_http_url(&self.run.target, &rb_path);
+                // As in Python, the readback is the engine's own request: it is audited, but
+                // it is not a kit request, so it joins neither the HTTP nor the body ledger.
+                let (obs_mark, body_mark) = (self.observations.len(), self.bodies.len());
+                let response = self
+                    .fetch(
+                        template,
+                        caller,
+                        "race",
+                        &rb_method,
+                        &rb_path,
+                        Value::Null,
+                        Map::new(),
+                    )
+                    .await;
+                self.observations.truncate(obs_mark);
+                self.bodies.truncate(body_mark);
+                let mut rb = if response["blocked"] == true {
+                    json!({"status": 0, "blocked": true, "reason": response["blocked_reason"],
+                        "field": field, "value": null, "batch": batch})
+                } else if response["status"].as_u64().unwrap_or(0) == 0 {
+                    json!({"status": 0, "error": response.get("error").map(py_str).unwrap_or_else(|| "no response".into()),
+                        "field": field, "value": null, "batch": batch})
+                } else {
+                    let text = response["body_text"].as_str().unwrap_or_default();
+                    let kept: String = text.chars().take(4096).collect();
+                    json!({"status": response["status"], "field": field,
+                        "value": readback_field(&response, &field), "batch": batch, "body_text": kept})
+                };
+                rb["invariant_max"] = invariant
+                    .and_then(|i| i.get("max"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                rb["invariant_min"] = invariant
+                    .and_then(|i| i.get("min"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                rb["method"] = given_method;
+                rb["path"] = json!(rb_full.split('?').next().unwrap_or_default());
+                self.race_readbacks.push(rb.clone());
+                rb
+            }
+        };
+        json!({"protocol": fired.protocol, "results": results, "readback": readback, "batch": batch})
+    }
+
     /// `JsEngine._build_class_oracle_router`: the engine-owned class oracles (`cxg.oracle`).
     /// Every request is issued here with the engine's own nonce substituted for the kit's
     /// placeholder token; the decision is `class_oracle`'s (or `excluded_records`'), and every
@@ -2274,6 +2488,9 @@ pub async fn run(run: &NativeRun) -> Result<i32> {
         total_requests: 0,
         sqli_observations: Vec::new(),
         class_oracle_observations: Vec::new(),
+        race_observations: Vec::new(),
+        race_readbacks: Vec::new(),
+        race_batch_seq: 0,
     };
     engine.check_liveness().await;
     let mut seen_ids = HashSet::new();
@@ -2714,6 +2931,8 @@ async fn dispatch(
     let body_mark = engine.bodies.len();
     let sqli_mark = engine.sqli_observations.len();
     let class_mark = engine.class_oracle_observations.len();
+    let race_mark = engine.race_observations.len();
+    let race_readback_mark = engine.race_readbacks.len();
     engine.audit.request(
         "engine",
         &id,
@@ -2750,6 +2969,9 @@ async fn dispatch(
                 engine.bodies[body_mark..].to_vec();
             let sqli_seen: Vec<Value> = engine.sqli_observations[sqli_mark..].to_vec();
             let class_seen: Vec<Value> = engine.class_oracle_observations[class_mark..].to_vec();
+            let race_seen: Vec<Value> = engine.race_observations[race_mark..].to_vec();
+            let race_readback_seen: Vec<Value> =
+                engine.race_readbacks[race_readback_mark..].to_vec();
             let mut oracle_seen = sqli_seen.clone();
             oracle_seen.extend(class_seen.iter().cloned());
             let siblings: Vec<Map<String, Value>> = findings
@@ -2804,6 +3026,21 @@ async fn dispatch(
                     Map::new()
                 };
                 stamp_reserved(&mut f, "_cxg_identity_roles", Value::Object(identity_roles));
+                // `_attach_capability_oracles`: a race finding, by the vuln_class the finding
+                // itself names, carries the batches and readbacks the engine performed.
+                let own_class = f
+                    .get("vuln_class")
+                    .filter(|v| triage::truthy(v))
+                    .map(py_str)
+                    .unwrap_or_default();
+                if own_class.trim().to_lowercase() == "race_condition" {
+                    stamp_reserved(&mut f, "_cxg_race_obs", Value::Array(race_seen.clone()));
+                    stamp_reserved(
+                        &mut f,
+                        "_cxg_race_readback",
+                        Value::Array(race_readback_seen.clone()),
+                    );
+                }
                 engine.attach_actor_evidence(&mut f, &runner_name, &actor_seen);
                 attach_overlap_observation(&mut f, &vuln_class, &body_seen);
                 if vuln_class.trim().eq_ignore_ascii_case("auth_api") {
@@ -3171,6 +3408,23 @@ async fn execute(
             {
                 Ok(result) => json!({"rpc": rpc, "result": result}),
                 Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
+        } else if msg["op"] == "race" {
+            let caller = match &msg["idx"] {
+                Value::Null => Some(runner),
+                v => v
+                    .as_u64()
+                    .map(|i| i as usize)
+                    .filter(|&i| i < engine.roster.len()),
+            };
+            match caller {
+                None => {
+                    json!({"rpc": rpc, "error": format!("cxg.raceAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+                }
+                Some(caller) => {
+                    let result = engine.race(id, caller, &msg["args"]).await;
+                    json!({"rpc": rpc, "result": result})
+                }
             }
         } else if msg["op"] == "sqli" {
             let result = engine

@@ -306,12 +306,17 @@ fn fixture() -> Value {
     serde_json::from_str(&raw).unwrap()
 }
 
-#[test]
-fn class_oracle_proofs_match_python() {
+/// Runs one section of `{evidences, vectors}` proof vectors through `classify` and returns
+/// how many were proven confirmations.
+fn proof_section_matches_python(section: &str, min_vectors: usize) -> usize {
     let fx = fixture();
-    let c = &fx["class_oracle"];
+    let c = &fx[section];
     let vectors = c["vectors"].as_array().unwrap();
-    assert!(vectors.len() > 500, "the fixture shrank: {}", vectors.len());
+    assert!(
+        vectors.len() > min_vectors,
+        "the fixture shrank: {}",
+        vectors.len()
+    );
     let mut mismatches = Vec::new();
     let mut proven = 0;
     for v in vectors {
@@ -363,7 +368,19 @@ fn class_oracle_proofs_match_python() {
         vectors.len(),
         mismatches[..mismatches.len().min(6)].join("\n")
     );
+    proven
+}
+
+#[test]
+fn class_oracle_proofs_match_python() {
+    let proven = proof_section_matches_python("class_oracle", 500);
     assert!(proven > 20, "only {proven} class-oracle proofs");
+}
+
+#[test]
+fn race_proofs_match_python() {
+    let proven = proof_section_matches_python("race", 100);
+    assert!(proven > 5, "only {proven} race proofs");
 }
 
 #[test]

@@ -225,7 +225,7 @@ async function cxgProbe(cxg) {
       followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
 }
 "#).unwrap();
-    fs::write(kits.join("race.js"), "// @id: needs-race\n// @vuln_class: race_condition\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.race.burst({}); return []; }\n").unwrap();
+    fs::write(kits.join("oast.js"), "// @id: needs-oast\n// @vuln_class: ssrf\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.oast.url(); return []; }\n").unwrap();
     let sql_kit = |id: &str, class: &str, op: &str, args: &str, endpoint: &str| {
         format!(
             r#"// @id: {id}
@@ -463,13 +463,13 @@ async function cxgProbe(cxg) {{
         "{unbound:#}"
     );
     // A namespace the native runtime does not implement is skipped by name, never run.
-    assert!(status("needs-race").is_none());
+    assert!(status("needs-oast").is_none());
     assert!(report["not_run"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["template"] == "needs-race"
-            && r["reason"].as_str().unwrap_or("").contains("cxg.race")));
+        .any(|r| r["template"] == "needs-oast"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.oast")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]
@@ -740,4 +740,195 @@ async function cxgProbe(cxg) {{
         .as_str()
         .unwrap()
         .starts_with("excluded-records oracle:"));
+}
+
+/// The race app: `POST /redeem` checks whether the voucher was used, waits, then credits 10
+/// and marks it used, so concurrent redemptions all succeed; `POST /redeem-fixed` does the
+/// same under a lock. `GET /wallet` and `GET /wallet-fixed` read the two balances back.
+fn serve_race() -> u16 {
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(Mutex::new((false, 0u32, false, 0u32)));
+    let lock = Arc::new(Mutex::new(()));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (state, lock) = (state.clone(), lock.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("GET").to_string();
+                let path = parts.next().unwrap_or("/").to_string();
+                let (mut auth, mut length) = (String::new(), 0usize);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("authorization:") {
+                        auth = v.trim().to_string();
+                    }
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut body);
+                let redeem = |fixed: bool| {
+                    let _guard = fixed.then(|| lock.lock().unwrap());
+                    let used = {
+                        let s = state.lock().unwrap();
+                        if fixed {
+                            s.2
+                        } else {
+                            s.0
+                        }
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    if used {
+                        return (409, r#"{"error":"already redeemed"}"#.to_string());
+                    }
+                    let mut s = state.lock().unwrap();
+                    if fixed {
+                        s.2 = true;
+                        s.3 += 10;
+                    } else {
+                        s.0 = true;
+                        s.1 += 10;
+                    }
+                    (200, r#"{"ok":true}"#.to_string())
+                };
+                let (code, text) = match (method.as_str(), path.as_str()) {
+                    (_, "/me") if !auth.is_empty() => (200, "{}".to_string()),
+                    (_, "/me") => (401, "{}".to_string()),
+                    ("POST", "/redeem") if !auth.is_empty() => redeem(false),
+                    ("POST", "/redeem-fixed") if !auth.is_empty() => redeem(true),
+                    ("GET", "/wallet") => (
+                        200,
+                        format!("{{\"wallet\":{{\"balance\":{}}}}}", state.lock().unwrap().1),
+                    ),
+                    ("GET", "/wallet-fixed") => (
+                        200,
+                        format!("{{\"wallet\":{{\"balance\":{}}}}}", state.lock().unwrap().3),
+                    ),
+                    _ => (404, "{}".to_string()),
+                };
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_race_is_fired_and_read_back_by_the_engine() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve_race();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    let kit = |id: &str, path: &str, wallet: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: race_condition
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {{
+  const reqs = Array.from({{length: 4}}, () => ({{method: 'POST', path: '{path}', body: {{code: 'X'}}}}));
+  const r = await cxg.race(reqs, {{readback: {{path: '{wallet}'}}, invariant: {{field: 'wallet.balance', max: 10}}}});
+  return [{{id: '{id}', vuln_class: 'race_condition', confirmed: true, endpoint: 'POST {path}', description: 'race',
+    evidence: {{outcome: 'confirmed', protocol: r.protocol, statuses: r.results.map((x) => x.status),
+      _cxg_race_readback: [{{field: 'wallet.balance', value: 999, invariant_max: 10}}]}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("leak.js"), kit("race-leak", "/redeem", "/wallet")).unwrap();
+    fs::write(
+        kits.join("fixed.js"),
+        kit("race-fixed", "/redeem-fixed", "/wallet-fixed"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .arg("--output")
+        .arg(home.path().join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let find = |ledger: &str, id: &str| {
+        report[ledger]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in {ledger}: {report:#}"))
+    };
+    // Four redemptions of one voucher credited 40: the engine read it back from the wallet.
+    let leak = find("confirmed_findings", "race-leak");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    let readback = &leak["evidence"]["_cxg_race_readback"][0];
+    assert!(readback["value"].as_f64().unwrap() > 10.0, "{leak:#}");
+    assert_eq!(
+        leak["evidence"]["_cxg_race_obs"].as_array().unwrap().len(),
+        4
+    );
+    // The locked endpoint credits once. The kit's forged readback of 999 is discarded.
+    let fixed = find("ambiguous", "race-fixed");
+    let readback = &fixed["evidence"]["_cxg_race_readback"][0];
+    assert_eq!(readback["value"], 10, "{fixed:#}");
+    assert!(fixed["triage_reason"]
+        .as_str()
+        .unwrap()
+        .contains("the invariant held in the readback"));
+    // The batches' own sockets were opened through the scope route: its count holds the
+    // eight race legs as well as the two readbacks and the liveness checks.
+    let out: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("out.json")).unwrap()).unwrap();
+    let through: u64 = out["egress"]["touched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["requests"].as_u64().unwrap_or(0))
+        .sum();
+    assert!(through >= 10, "{:#}", out["egress"]);
 }

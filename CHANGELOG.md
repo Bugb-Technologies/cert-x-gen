@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cross-identity claim with no refusal to observe. Triage now also applies the engine's
   missing-authentication verdict as Python does: a guest refused where the entitled control
   was served is a proven mitigation, no longer held as ambiguous.
+- Native kit runtime: `cxg.race` and `cxg.raceAs`. cxg fires the batch over its own sockets:
+  HTTP/2 with every request's final frame written in one go when TLS negotiates it, and
+  HTTP/1.1 last-byte sync otherwise. The sockets open through the scope route by `CONNECT`,
+  and each leg carries its own identity. After the batch cxg issues the declared readback
+  and reads the invariant field itself; `race_condition` is proven by that value crossing
+  its bound, or by more 2xx answers than `race_invariant` allows, as in Python.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them
