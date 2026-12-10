@@ -24,8 +24,9 @@ categories = ["command-line-utilities", "network-programming"]
 # src/template/skeletons.rs embeds templates/skeleton/* via include_str!, so excluding
 # either makes the published crate fail to compile.
 
+# @comment -- "the Bravos edition ships as bravos-cxg (D17): a scan-only engine Bravos drives, kept apart from the cxg release on main so the two cannot be mistaken for each other on one PATH"
 [[bin]]
-name = "cxg"
+name = "bravos-cxg"
 path = "src/main.rs"
 
 [dependencies]

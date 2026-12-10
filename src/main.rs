@@ -29,7 +29,7 @@ fn main() {
     // Clap's full command tree can exceed the native Windows main-thread stack
     // in debug builds. Give parsing and dispatch the same stack on every platform.
     std::thread::Builder::new()
-        .name("cxg".into())
+        .name(cert_x_gen::BINARY.into())
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -225,7 +225,7 @@ fn run_build_command(cmd: cli::BuildCommand) -> Result<()> {
 
     if !cmd.instrument {
         return Err(Error::config(
-            "cxg build needs --instrument: it has no other mode".to_string(),
+            "bravos-cxg build needs --instrument: it has no other mode".to_string(),
         ));
     }
 
@@ -270,7 +270,7 @@ fn run_build_command(cmd: cli::BuildCommand) -> Result<()> {
             if cmd.quiet {
                 // Nothing on stdout: `cli://$(cxg build ... -q)` must not be
                 // handed a reason string as if it were a path.
-                eprintln!("cxg build: skipped: {}", skipped.reason);
+                eprintln!("bravos-cxg build: skipped: {}", skipped.reason);
             } else {
                 println!("{rendered}");
             }
@@ -324,7 +324,7 @@ async fn run_pentest_process(
     let source_override = std::env::var_os("CXG_SOURCE").is_some();
     let installer = Installer::new(home.parent().unwrap().to_path_buf(), Bundle::embedded());
     let install_error = |e: anyhow::Error| {
-        Error::Config(format!("pentest pipeline: {e:#}. No stale pipeline was launched; check writable home/disk space and retry `cxg pentest update`."))
+        Error::Config(format!("pentest pipeline: {e:#}. No stale pipeline was launched; check writable home/disk space and retry `bravos-cxg pentest update`."))
     };
     match &cmd.action {
         cli::PentestAction::Status(cli::PentestStatusArgs { json }) => {
@@ -494,9 +494,9 @@ async fn run_pentest_process(
                     (Some(t), Some(p)) => (t, p),
                     _ => {
                         eprintln!(
-                            "error: `cxg pentest auth` (interactive capture) requires --target and --profile"
+                            "error: `bravos-cxg pentest auth` (interactive capture) requires --target and --profile"
                         );
-                        eprintln!("       (use `cxg pentest auth import`/`auth verify` for the non-interactive CI paths)");
+                        eprintln!("       (use `bravos-cxg pentest auth import`/`auth verify` for the non-interactive CI paths)");
                         return Err(Error::Config(
                             "missing --target/--profile for auth capture".to_string(),
                         ));
@@ -1052,7 +1052,7 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
             }
             if discovered.templates.is_empty() {
                 selection_error = Some(Error::config(format!(
-                    "No templates found matching: {:?}. Use 'cxg template list' to see available templates.",
+                    "No templates found matching: {:?}. Use 'bravos-cxg template list' to see available templates.",
                     filter_ids
                 )));
             }
@@ -1647,7 +1647,7 @@ fn read_instrumented_manifest(path: &std::path::Path) -> Result<(String, Vec<Str
     })?;
     let manifest: Manifest = serde_json::from_str(&raw).map_err(|e| {
         Error::config(format!(
-            "--instrumented-manifest '{}' is not a cxg build manifest: {e}",
+            "--instrumented-manifest '{}' is not a bravos-cxg build manifest: {e}",
             path.display()
         ))
     })?;
@@ -2739,7 +2739,7 @@ async fn run_template_command(cmd: cli::TemplateCommand) -> Result<()> {
 
             if matching.is_empty() {
                 println!("❌ No template found matching: {}", template_id);
-                println!("\nTry: cxg template list");
+                println!("\nTry: bravos-cxg template list");
                 return Ok(());
             }
 
@@ -2891,11 +2891,11 @@ async fn run_template_command(cmd: cli::TemplateCommand) -> Result<()> {
             println!("\nNext steps:");
             println!("   1. Edit the template to add your detection logic");
             println!(
-                "   2. Validate: cxg template validate {}",
+                "   2. Validate: bravos-cxg template validate {}",
                 output_path.display()
             );
             println!(
-                "   3. Test: cxg scan --scope <target> --templates {}",
+                "   3. Test: bravos-cxg scan --scope <target> --templates {}",
                 output_path.display()
             );
 
@@ -3024,10 +3024,10 @@ async fn run_template_command(cmd: cli::TemplateCommand) -> Result<()> {
             println!("   Source: {}", file.display());
             println!("\nNext steps:");
             println!(
-                "   1. Validate: cxg template validate {}",
+                "   1. Validate: bravos-cxg template validate {}",
                 target_path.display()
             );
-            println!("   2. List:     cxg template list");
+            println!("   2. List:     bravos-cxg template list");
 
             Ok(())
         }

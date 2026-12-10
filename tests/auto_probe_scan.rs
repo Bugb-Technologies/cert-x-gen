@@ -10,7 +10,7 @@ fn run(scenario: &str) {
         .join("tests/fixtures/auto-probe-scan/run.py");
     let output = match Command::new("python3")
         .arg(script)
-        .arg(env!("CARGO_BIN_EXE_cxg"))
+        .arg(env!("CARGO_BIN_EXE_bravos-cxg"))
         .arg(scenario)
         .arg(home.path())
         .output()

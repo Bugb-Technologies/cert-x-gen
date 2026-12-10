@@ -39,17 +39,18 @@ const SCAN_SCOPE_ALIASES: &[&str] = &[
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "cxg",
-    version,
-    about = "Advanced Multi-Language Security Scanning Engine",
-    long_about = "CERT-X-GEN is a next-generation security scanning engine that supports \
+    name = "bravos-cxg",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (Bravos edition)"),
+    about = "cxg, Bravos edition: the scan-only engine Bravos drives",
+    long_about = "bravos-cxg is the Bravos edition of cxg: the scan-only engine Bravos drives.\n\n\
+                  CERT-X-GEN is a next-generation security scanning engine that supports \
                   12 programming languages for template creation. Write security scanning \
                   templates in Python, JavaScript, Rust, Shell, YAML, C, C++, Java, Go, Ruby, \
                   Perl, or PHP - whatever works best for your use case!\n\n\
-                  Local CLI binaries: cxg scan --scope cli://<binary> with CLI Security Baseline templates.\n\
-                  Tauri apps: cxg pentest run --target-type tauri --codebase <repo> maps IPC commands \
+                  Local CLI binaries: bravos-cxg scan --scope cli://<binary> with CLI Security Baseline templates.\n\
+                  Tauri apps: bravos-cxg pentest run --target-type tauri --codebase <repo> maps IPC commands \
                   and capability grants; --tauri-prove opts into in-process command proof.",
-    after_help = "Run 'cxg <command> --help' for full details on any command.\n\
+    after_help = "Run 'bravos-cxg <command> --help' for full details on any command.\n\
                   \n\
                   Repository:    https://github.com/Bugb-Technologies/cert-x-gen\n\
                   Documentation: https://docs.bugb.io/cxg/\n\
@@ -64,49 +65,49 @@ const SCAN_SCOPE_ALIASES: &[&str] = &[
 EXAMPLES:
   # Local CLI binary (CLI Security Baseline from the detection-template repository)
   git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
+  bravos-cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
 
   # Tauri source map, then optional in-process command proof (no live webview)
-  cxg pentest install
-  cxg pentest run --target-type tauri --codebase ./app-repo
-  cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove
+  bravos-cxg pentest install
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove
 
   # Basic scanning
-  cxg scan --scope example.com
-  cxg scan --scope https://api.example.com:8443 --ports 80,443,8080
-  cxg scan --scope 192.168.1.0/24 --top-ports 1000
+  bravos-cxg scan --scope example.com
+  bravos-cxg scan --scope https://api.example.com:8443 --ports 80,443,8080
+  bravos-cxg scan --scope 192.168.1.0/24 --top-ports 1000
 
   # Bulk input
-  cxg scan --scope @targets.txt
-  cxg scan --scope file://scopes/internal.txt
+  bravos-cxg scan --scope @targets.txt
+  bravos-cxg scan --scope file://scopes/internal.txt
 
   # Advanced scanning with filters
-  cxg scan --scope example.com --template-language python,rust
-  cxg scan --scope example.com --severity critical,high
-  cxg scan --scope example.com --tags database,unauthenticated
+  bravos-cxg scan --scope example.com --template-language python,rust
+  bravos-cxg scan --scope example.com --severity critical,high
+  bravos-cxg scan --scope example.com --tags database,unauthenticated
 
   # Template management
-  cxg template list
-  cxg template list --language c --severity critical
-  cxg template info redis-unauthenticated
+  bravos-cxg template list
+  bravos-cxg template list --language c --severity critical
+  bravos-cxg template info redis-unauthenticated
 
   # Configuration
-  cxg config generate --output config.yaml
-  cxg scan --config config.yaml --scope example.com
+  bravos-cxg config generate --output config.yaml
+  bravos-cxg scan --config config.yaml --scope example.com
 
   # Output formats
-  cxg scan --scope example.com --output-format json,csv,sarif
-  cxg scan --scope example.com --output results --output-format json
+  bravos-cxg scan --scope example.com --output-format json,csv,sarif
+  bravos-cxg scan --scope example.com --output results --output-format json
 
   # Performance tuning
-  cxg scan --scope example.com --parallel-targets 100 --parallel-templates 20
-  cxg scan --scope example.com --timeout 60s --retry 5
+  bravos-cxg scan --scope example.com --parallel-targets 100 --parallel-templates 20
+  bravos-cxg scan --scope example.com --timeout 60s --retry 5
 
   # Stealth and safety
-  cxg scan --scope example.com --stealth --rate-limit 10
-  cxg scan --scope example.com --safe --passive
+  bravos-cxg scan --scope example.com --stealth --rate-limit 10
+  bravos-cxg scan --scope example.com --safe --passive
 
-  For detailed help on any command, use: cxg <command> --help
+  For detailed help on any command, use: bravos-cxg <command> --help
 
 LINKS:
   Repository:    https://github.com/Bugb-Technologies/cert-x-gen
@@ -209,7 +210,7 @@ impl Cli {
             .unwrap()
             .clone()
             .name("scan")
-            .bin_name("cxg scan --pentest");
+            .bin_name("bravos-cxg scan --pentest");
         let mut scan_only = Vec::new();
         for arg in scan.get_arguments() {
             if front
@@ -272,7 +273,7 @@ impl Cli {
         let (_, sub) = matches.remove_subcommand().unwrap();
         for (id, flag) in scan_only {
             if sub.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine) {
-                return Err(front_door_error(&format!("{flag} is a scan-only option that --pentest cannot honour; use `cxg scan --pentest --help` for pentest options")));
+                return Err(front_door_error(&format!("{flag} is a scan-only option that --pentest cannot honour; use `bravos-cxg scan --pentest --help` for pentest options")));
             }
         }
         let mut run = PentestRunArgs::from_arg_matches(&sub)?;
@@ -570,7 +571,7 @@ pub struct BuildCommand {
     #[arg(
         long,
         help = "Build the target with sanitizer instrumentation",
-        long_help = "Build the target with sanitizer instrumentation. Required: `cxg build` has \
+        long_help = "Build the target with sanitizer instrumentation. Required: `bravos-cxg build` has \
                      no other mode, and demanding the word keeps room for one without changing \
                      what this invocation means."
     )]
@@ -641,7 +642,7 @@ pub struct BuildCommand {
         value_name = "PATH",
         help = "Also write the manifest to this file",
         long_help = "Write the manifest to this file as well as to stdout. Hand it back to a \
-                     scan with `cxg scan --instrumented-manifest <path>` so the scan trusts what \
+                     scan with `bravos-cxg scan --instrumented-manifest <path>` so the scan trusts what \
                      cxg recorded at build time instead of re-inspecting the artefact."
     )]
     pub manifest: Option<PathBuf>,
@@ -651,7 +652,7 @@ pub struct BuildCommand {
         long,
         help = "Print only the path of the instrumented binary",
         long_help = "Print only the path of the instrumented binary, and nothing at all on a \
-                     skip, for `cxg scan --scope cli://$(cxg build --instrument --project . -q)`. \
+                     skip, for `bravos-cxg scan --scope cli://$(bravos-cxg build --instrument --project . -q)`. \
                      The exit status still distinguishes the two: 0 instrumented, 3 skipped."
     )]
     pub quiet: bool,
@@ -666,13 +667,13 @@ pub struct BuildCommand {
     Default report: tauri_surface_mapped, caveat enumerated_not_live_probed.
     An empty findings list does not establish safety: no commands were invoked.
     --tauri-prove builds an app copy for headless in-process command proof, without a live webview.
-  Local CLI binaries use cxg scan --scope cli://<binary>, not pentest run.
+  Local CLI binaries use bravos-cxg scan --scope cli://<binary>, not pentest run.
 
 EXAMPLES:
-  cxg pentest install
+  bravos-cxg pentest install
   guardlink sarif ./app-repo -p my-app -o ./app-repo/whitebox/findings.sarif
-  cxg pentest run --target-type tauri --codebase ./app-repo
-  cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
 pub struct PentestCommand {
     #[command(subcommand)]
     pub action: PentestAction,
@@ -1012,7 +1013,7 @@ pub enum PentestAction {
     ///       exit code; it is listed in `request_failures` and also makes the
     ///       report `status: incomplete`
     #[command(after_help = "SCAN FRONT DOOR:
-  cxg scan --pentest accepts every option listed above through the same pentest engine.
+  bravos-cxg scan --pentest accepts every option listed above through the same pentest engine.
   --scope URL aliases --target URL; --templates DIR aliases --template-dir DIR.
   Supply one HTTP(S) URL; ports, CIDR, cli:// targets and scan-only filters are refused.
   JS probes only; any-language probes are not yet supported. The legacy --template-lang py path remains available.
@@ -1022,12 +1023,12 @@ pub enum PentestAction {
   Pentest verdicts are engine-confirmed; ordinary scan findings remain template-reported.
 
 TAURI EXAMPLES:
-  # Prepare the source threat model (after cxg pentest install)
+  # Prepare the source threat model (after bravos-cxg pentest install)
   guardlink sarif ./app-repo -p my-app -o ./app-repo/whitebox/findings.sarif
   # Source map only; no commands invoked
-  cxg pentest run --target-type tauri --codebase ./app-repo
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
   # Opt in to headless in-process command proof
-  cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
+  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
     Run(PentestRunArgs),
 }
 
@@ -1868,7 +1869,7 @@ pub struct ProbeInputs {
         default_value = "",
         help_heading = "Authentication",
         display_order = 11,
-        help = "Comma-separated saved auth profiles (cxg auth); scanner templates get them in CERT_X_GEN_IDENTITIES. Empty = first-class anonymous (no-login) run on a clean unauthenticated surface with real anonymous probes and auth-only checks reported not-run. Empty does not imply interactive capture; use --interactive-auth"
+        help = "Comma-separated saved auth profiles (bravos-cxg auth); scanner templates get them in CERT_X_GEN_IDENTITIES. Empty = first-class anonymous (no-login) run on a clean unauthenticated surface with real anonymous probes and auth-only checks reported not-run. Empty does not imply interactive capture; use --interactive-auth"
     )]
     pub auth: String,
 
@@ -2069,7 +2070,7 @@ pub enum AuthSubcommand {
                   The scan command orchestrates template execution across targets, manages concurrency, \
                   filtered by language, severity, tags, and custom criteria to focus on specific \
                   vulnerability classes or compliance requirements.",
-    after_help = "Run 'cxg scan --help' for the full flag reference, worked examples, and common scenarios.\n\
+    after_help = "Run 'bravos-cxg scan --help' for the full flag reference, worked examples, and common scenarios.\n\
                   Docs: https://docs.bugb.io/cxg/",
     after_long_help = "LOCAL CLI TESTING:
   Use cli://<binary> with an absolute executable path (cli:///absolute/path/to/my-tool).
@@ -2077,12 +2078,12 @@ pub enum AuthSubcommand {
   https://github.com/Bugb-Technologies/cert-x-gen-templates/tree/main/templates/cli-baseline
   The engine never downloads templates; clone the pack yourself:
     git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-    cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
+    bravos-cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
   This repository's templates/ contains skeletons, not the detection pack.
   A skipped check provides no refutation; no findings alone does not establish safety.
 
   Optional probe inputs (the selected template must consume this contract):
-    cxg scan --scope cli:///absolute/path/to/my-tool --templates /path/to/probe.sh --arg --format --arg json --stdin-file ./case.bin --input ./corpus --target-env ASAN_OPTIONS=abort_on_error=1 --require-instrumentation
+    bravos-cxg scan --scope cli:///absolute/path/to/my-tool --templates /path/to/probe.sh --arg --format --arg json --stdin-file ./case.bin --input ./corpus --target-env ASAN_OPTIONS=abort_on_error=1 --require-instrumentation
   cxg passes argv, stdin file, seed corpus and target environment to templates; it does
   not automatically adapt every template to the target's syntax or mutate the corpus.
   Templates declare @oracles and report confirmed/refuted/skipped/errored/timed-out.
@@ -2091,9 +2092,9 @@ pub enum AuthSubcommand {
   executions skip (no-instrumentation-detected, oracle-unavailable(...), target-not-found).
   Build-independent oracles (exit, signal, timeout, exception, property) can run with none.
   Interpreted scripts detect none; target-kind declarations apply even without preflight.
-  Scanning does not build the target: see cxg build --help for instrumented build options,
+  Scanning does not build the target: see bravos-cxg build --help for instrumented build options,
   then use --instrumented-manifest <PATH> for provenance of the binary it names.
-  Tauri IPC testing uses cxg pentest run --target-type tauri --codebase <repo>.
+  Tauri IPC testing uses bravos-cxg pentest run --target-type tauri --codebase <repo>.
 
 DETAILED USAGE GUIDE:
 
@@ -2124,17 +2125,17 @@ PORT SELECTION:
       • Mixed entries in a single invocation
     Adds to template default ports; combine with --override-ports to replace defaults entirely.
     Example:
-      cxg scan --scope example.com --ports 80,443,8000-8010,@extra-ports.txt
+      bravos-cxg scan --scope example.com --ports 80,443,8000-8010,@extra-ports.txt
   
   --top-ports <N>
     Add the top N most common ports (based on curated frequency data).
     Example:
-      cxg scan --scope example.com --top-ports 100
+      bravos-cxg scan --scope example.com --top-ports 100
   
   --override-ports <PORTS>
     Replace template default ports entirely with your custom list (same formats as --ports).
     Example:
-      cxg scan --scope example.com --override-ports 80,443
+      bravos-cxg scan --scope example.com --override-ports 80,443
 
 TEMPLATE FILTERING:
   Control which vulnerability templates are executed. Filter by ID, language, severity, or tags.
@@ -2147,37 +2148,37 @@ TEMPLATE FILTERING:
       • Mixed entries in a single invocation
     Legacy flags (--template, --template-file) remain as aliases.
     Examples:
-      cxg scan --scope example.com --templates redis-unauthenticated
-      cxg scan --scope example.com --templates redis-unauthenticated,templates/network/redis.yaml
-      cxg scan --scope example.com --templates @compliance-templates.txt
+      bravos-cxg scan --scope example.com --templates redis-unauthenticated
+      bravos-cxg scan --scope example.com --templates redis-unauthenticated,templates/network/redis.yaml
+      bravos-cxg scan --scope example.com --templates @compliance-templates.txt
   
   --template-dir <DIR>
     Use templates from a custom directory instead of the default location.
     Example:
-      cxg scan --scope example.com --template-dir ./custom-templates
+      bravos-cxg scan --scope example.com --template-dir ./custom-templates
   
   --template-language <LANGUAGES>
     Filter templates by programming language. Useful for testing specific engine types.
     Available: yaml, python, rust, shell, javascript, c, cpp, java, go, ruby, perl, php
     Example:
-      cxg scan --scope example.com --template-language python --template-language rust
+      bravos-cxg scan --scope example.com --template-language python --template-language rust
   
   --severity <SEVERITIES>
     Filter by severity level. Run only critical/high severity checks for quick assessments.
     Available: critical, high, medium, low, info
     Example:
-      cxg scan --scope example.com --severity critical,high
+      bravos-cxg scan --scope example.com --severity critical,high
   
   --tags <TAGS>
     Filter templates by tags (comma-separated). Tags categorize vulnerabilities.
     Common tags: database, injection, xss, authentication, authorization, rce, lfi, ssrf
     Example:
-      cxg scan --scope example.com --tags database,unauthenticated
+      bravos-cxg scan --scope example.com --tags database,unauthenticated
   
   --exclude-templates <PATTERN>
     Exclude templates matching a pattern. Supports wildcards.
     Example:
-      cxg scan --scope example.com --exclude-templates test-*,experimental-*
+      bravos-cxg scan --scope example.com --exclude-templates test-*,experimental-*
 
 OUTPUT AND REPORTING:
   Customize how scan results are saved and displayed.
@@ -2187,7 +2188,7 @@ OUTPUT AND REPORTING:
     format's extension — e.g. `--output report.txt --output-format json` writes report.json.
     Default: scan-results
     Example:
-      cxg scan --scope example.com --output my-scan --output-format json
+      bravos-cxg scan --scope example.com --output my-scan --output-format json
       # Writes: my-scan.json
 
   --output-format <FORMATS>
@@ -2199,12 +2200,12 @@ OUTPUT AND REPORTING:
     - html: Human-readable report with visualizations
     - markdown: Human-readable Markdown report
     Example:
-      cxg scan --scope example.com --output-format json,html,sarif
+      bravos-cxg scan --scope example.com --output-format json,html,sarif
 
   --quiet
     Suppress the ASCII startup banner. Scan output itself is unchanged.
     Example:
-      cxg scan --scope example.com --quiet
+      bravos-cxg scan --scope example.com --quiet
 
 PERFORMANCE AND CONCURRENCY:
   Tune scan performance based on your resources and target infrastructure.
@@ -2214,14 +2215,14 @@ PERFORMANCE AND CONCURRENCY:
     Default: 50
     Recommendation: Lower for production systems (10-25), higher for internal scans (50-100)
     Example:
-      cxg scan --scope example.com,test.com --parallel-targets 10
+      bravos-cxg scan --scope example.com,test.com --parallel-targets 10
   
   --parallel-templates <N>
     How many templates to run concurrently per target. Balances speed vs. target load.
     Default: 10
     Recommendation: Lower for fragile targets (5), higher for robust systems (20)
     Example:
-      cxg scan --scope example.com --parallel-templates 5
+      bravos-cxg scan --scope example.com --parallel-templates 5
 
 TIMEOUTS AND RETRIES:
   Configure how the scanner handles slow responses and failures.
@@ -2231,22 +2232,22 @@ TIMEOUTS AND RETRIES:
     Default: 30s
     Recommendation: Increase for slow networks or complex checks
     Example:
-      cxg scan --scope example.com --timeout 60s
-      cxg scan --scope example.com --timeout 2m
+      bravos-cxg scan --scope example.com --timeout 60s
+      bravos-cxg scan --scope example.com --timeout 2m
   
   --retry <N>
     Number of retry attempts for failed requests. Helps with transient network issues.
     Default: 1
     Recommendation: Increase for unreliable networks, decrease for fast scans
     Example:
-      cxg scan --scope example.com --retry 5
+      bravos-cxg scan --scope example.com --retry 5
   
   --rate-limit <N>
     Maximum requests per second. Prevents overwhelming targets and triggering WAF/IPS.
     Default: None (unlimited)
     Recommendation: Use 10-50 for production, 100+ for internal testing
     Example:
-      cxg scan --scope example.com --rate-limit 10
+      bravos-cxg scan --scope example.com --rate-limit 10
 
 SCANNING MODES:
   Different modes for various scanning scenarios and requirements.
@@ -2256,26 +2257,26 @@ SCANNING MODES:
     WARNING: May trigger security alerts or cause service disruption.
     Use only with explicit permission on systems you control.
     Example:
-      cxg scan --scope test-env.internal --aggressive
+      bravos-cxg scan --scope test-env.internal --aggressive
   
   --stealth
     Enable stealth mode. Reduces scan footprint, randomizes timing, and mimics normal traffic.
     Slower but less likely to trigger detection systems (IDS/IPS/WAF).
     Automatically reduces concurrency and adds random delays.
     Example:
-      cxg scan --scope example.com --stealth
+      bravos-cxg scan --scope example.com --stealth
   
   --safe
     Safe mode - excludes potentially harmful checks (DoS, resource exhaustion, etc.).
     Recommended for production systems where availability is critical.
     Example:
-      cxg scan --scope production.example.com --safe
+      bravos-cxg scan --scope production.example.com --safe
   
   --passive
     Passive mode - no active probing. Only analyzes responses from normal requests.
     Safest option but limited detection capabilities. Good for initial reconnaissance.
     Example:
-      cxg scan --scope example.com --passive
+      bravos-cxg scan --scope example.com --passive
 
 NETWORK CONFIGURATION:
   Configure network-level settings for scanning through proxies, with custom headers, etc.
@@ -2284,38 +2285,38 @@ NETWORK CONFIGURATION:
     Route all traffic through a proxy. Supports HTTP, HTTPS, and SOCKS5 proxies.
     Useful for scanning from different geographic locations or through corporate proxies.
     Examples:
-      cxg scan --scope example.com --proxy http://proxy.corp.com:8080
-      cxg scan --scope example.com --proxy socks5://127.0.0.1:1080
+      bravos-cxg scan --scope example.com --proxy http://proxy.corp.com:8080
+      bravos-cxg scan --scope example.com --proxy socks5://127.0.0.1:1080
   
   --user-agent <STRING>
     Custom User-Agent header. Useful for mimicking specific browsers or tools.
     Default: cert-x-gen/<version>
     Example:
-      cxg scan --scope example.com --user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+      bravos-cxg scan --scope example.com --user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
   
   --header <KEY:VALUE>
     Add custom HTTP headers. Can be specified multiple times for multiple headers.
     Useful for authentication, API keys, or custom application headers.
     Examples:
-      cxg scan --scope api.example.com --header 'Authorization: Bearer token123'
-      cxg scan --scope example.com --header 'X-API-Key: abc' --header 'X-Custom: value'
+      bravos-cxg scan --scope api.example.com --header 'Authorization: Bearer token123'
+      bravos-cxg scan --scope example.com --header 'X-API-Key: abc' --header 'X-Custom: value'
   
   --cookie <KEY=VALUE>
     Add cookies to requests. Can be specified multiple times. Useful for authenticated scans.
     Example:
-      cxg scan --scope example.com --cookie 'session=abc123' --cookie 'user=admin'
+      bravos-cxg scan --scope example.com --cookie 'session=abc123' --cookie 'user=admin'
   
   --follow-redirects
     Follow HTTP redirects automatically. Useful for discovering redirect chains.
     Default: Disabled (redirects are not followed unless this flag is passed)
     Example:
-      cxg scan --scope example.com --follow-redirects --max-redirects 10
+      bravos-cxg scan --scope example.com --follow-redirects --max-redirects 10
   
   --max-redirects <N>
     Maximum number of redirects to follow. Prevents infinite redirect loops.
     Default: 5
     Example:
-      cxg scan --scope example.com --max-redirects 3
+      bravos-cxg scan --scope example.com --max-redirects 3
 
 CONFIGURATION FILES:
   Use configuration files for complex setups.
@@ -2324,39 +2325,39 @@ CONFIGURATION FILES:
     Load settings from a configuration file (YAML, TOML, or JSON).
     CLI arguments override config file settings.
     Example:
-      cxg scan --config production-scan.yaml --scope example.com
+      bravos-cxg scan --config production-scan.yaml --scope example.com
 
 COMMON SCANNING SCENARIOS:
 
 1. Quick Vulnerability Assessment (Fast, High-Severity Only):
-   cxg scan --scope example.com --severity critical,high
+   bravos-cxg scan --scope example.com --severity critical,high
 
 2. Comprehensive Security Audit (All Templates, All Severities):
-   cxg scan --scope example.com --output-format json,html,sarif
+   bravos-cxg scan --scope example.com --output-format json,html,sarif
 
 3. Stealth Penetration Test (Low Detection Risk):
-   cxg scan --scope example.com --stealth --rate-limit 5 --timeout 60s
+   bravos-cxg scan --scope example.com --stealth --rate-limit 5 --timeout 60s
 
 4. Production System Scan (Safe, Non-Disruptive):
-   cxg scan --scope production.example.com --safe --parallel-templates 3 --rate-limit 10
+   bravos-cxg scan --scope production.example.com --safe --parallel-templates 3 --rate-limit 10
 
 5. Database Security Scan (Specific Vulnerability Class):
-   cxg scan --scope db.example.com --tags database,injection --severity high,critical
+   bravos-cxg scan --scope db.example.com --tags database,injection --severity high,critical
 
 6. Authenticated Web Application Scan:
-   cxg scan --scope app.example.com --cookie 'session=xyz' --header 'Authorization: Bearer token'
+   bravos-cxg scan --scope app.example.com --cookie 'session=xyz' --header 'Authorization: Bearer token'
 
 7. Large-Scale Network Scan (Multiple Targets):
-   cxg scan --scope @targets.txt --parallel-targets 100 --output-format csv,json
+   bravos-cxg scan --scope @targets.txt --parallel-targets 100 --output-format csv,json
 
 8. API Security Testing:
-   cxg scan --scope api.example.com --template-language python --tags api,authentication
+   bravos-cxg scan --scope api.example.com --template-language python --tags api,authentication
 
 9. Compliance Scan (OWASP Top 10):
-   cxg scan --scope example.com --templates @owasp-top10.txt --output-format sarif
+   bravos-cxg scan --scope example.com --templates @owasp-top10.txt --output-format sarif
 
 10. Internal Network Reconnaissance:
-    cxg scan --scope 10.0.0.0/24 --passive --top-ports 100 --quiet
+    bravos-cxg scan --scope 10.0.0.0/24 --passive --top-ports 100 --quiet
 
 Supplied JS probe contracts run automatically through the pentest engine with zero model calls.
   Scanner templates keep their language runners; mixed packs produce one JSON report with
@@ -2594,7 +2595,7 @@ pub struct ScanArgs {
                      signal, timeout, exception, property) still runs and reaches a real verdict. The \
                      build cxg wants is the language's instrumented one, e.g. \
                      clang -fsanitize=address -g; cxg inspects and refuses, it does not build \
-                     the target -- see `cxg build --instrument` for the verb that does."
+                     the target -- see `bravos-cxg build --instrument` for the verb that does."
     )]
     pub require_instrumentation: bool,
 
@@ -2603,8 +2604,8 @@ pub struct ScanArgs {
         value_name = "PATH",
         help_heading = "Probe Input",
         display_order = 56,
-        help = "Trust this cxg build --instrument manifest over re-inspecting the binary",
-        long_help = "Manifest written by `cxg build --instrument`, naming a binary and the \
+        help = "Trust this bravos-cxg build --instrument manifest over re-inspecting the binary",
+        long_help = "Manifest written by `bravos-cxg build --instrument`, naming a binary and the \
                      instrumentation cxg verified in it at build time. Provenance beats \
                      inspection: cxg passed the flags and read the produced artefact back before \
                      it was willing to call the build instrumented, and that record survives \
@@ -2959,43 +2960,43 @@ pub struct ScanArgs {
 EXAMPLES:
   # CLI Security Baseline from the detection-template repository (not skeletons)
   git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-  cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
+  bravos-cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
 
   # List all templates
-  cxg template list
+  bravos-cxg template list
 
   # Filter templates
-  cxg template list --language python
-  cxg template list --language c --severity critical
-  cxg template list --tags database,unauthenticated
+  bravos-cxg template list --language python
+  bravos-cxg template list --language c --severity critical
+  bravos-cxg template list --tags database,unauthenticated
 
   # Get template information
-  cxg template info redis-unauthenticated
-  cxg template info sql-injection-detection
+  bravos-cxg template info redis-unauthenticated
+  bravos-cxg template info sql-injection-detection
 
   # Show template directories
-  cxg template pwd
+  bravos-cxg template pwd
 
   # View skeleton template for a language
-  cxg template skeleton python
-  cxg template skeleton c
+  bravos-cxg template skeleton python
+  bravos-cxg template skeleton c
 
   # Add a local template to cxg
-  cxg template add ./my-redis-check.py
-  cxg template add ./custom-check.c custom/network
+  bravos-cxg template add ./my-redis-check.py
+  bravos-cxg template add ./custom-check.c custom/network
 
   # Validate templates
-  cxg template validate ~/.cert-x-gen/templates/
-  cxg template validate ./my-templates/ --recursive
-  cxg template validate ./redis-check.c
+  bravos-cxg template validate ~/.cert-x-gen/templates/
+  bravos-cxg template validate ./my-templates/ --recursive
+  bravos-cxg template validate ./redis-check.c
 
   # Create new template from skeleton
-  cxg template create --id my-check --language python --name \"My Check\"
-  cxg template create --id redis-test --language c --output ./my-templates/
+  bravos-cxg template create --id my-check --language python --name \"My Check\"
+  bravos-cxg template create --id redis-test --language c --output ./my-templates/
 
   # Test a template
-  cxg template test --template ./my-template.c --target 192.168.1.100
-  cxg template test --template redis-unauthenticated --target localhost --debug"
+  bravos-cxg template test --template ./my-template.c --target 192.168.1.100
+  bravos-cxg template test --template redis-unauthenticated --target localhost --debug"
 )]
 pub struct TemplateCommand {
     #[command(subcommand)]
@@ -3112,16 +3113,16 @@ pub enum TemplateAction {
                   scan configurations and automation.",
     after_help = "EXAMPLES:
   # Generate default configuration
-  cxg config generate
-  cxg config generate --output config.yaml
-  cxg config generate --format toml --output config.toml
+  bravos-cxg config generate
+  bravos-cxg config generate --output config.yaml
+  bravos-cxg config generate --format toml --output config.toml
 
   # Validate configuration
-  cxg config validate config.yaml
-  cxg config validate production.toml
+  bravos-cxg config validate config.yaml
+  bravos-cxg config validate production.toml
 
   # Show current/default configuration
-  cxg config show"
+  bravos-cxg config show"
 )]
 pub struct ConfigCommand {
     #[command(subcommand)]

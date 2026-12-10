@@ -209,7 +209,7 @@ impl CxgMcpServer {
 #[tool_router]
 impl CxgMcpServer {
     #[tool(
-        description = "What this cxg build supports: template contract version, the 12 languages and whether each runtime is installed, target kinds, verdicts and which mean 'could not test', template headers and environment, auth providers and scan flags. Read this instead of guessing."
+        description = "What this bravos-cxg build supports: template contract version, the 12 languages and whether each runtime is installed, target kinds, verdicts and which mean 'could not test', template headers and environment, auth providers and scan flags. Read this instead of guessing."
     )]
     async fn cxg_capabilities(
         &self,
@@ -283,7 +283,7 @@ impl CxgMcpServer {
     }
 
     #[tool(
-        description = "Run reviewed template files against the target the person declared for this run, exactly as `cxg scan` does: templates reach only the declared hosts (plus egress_allow), test as the given cxg auth profiles, and each gets a verdict (confirmed, refuted, or could not test with a reason). Returns a run_id and a summary; read it again with cxg_result."
+        description = "Run reviewed template files against the target the person declared for this run, exactly as `bravos-cxg scan` does: templates reach only the declared hosts (plus egress_allow), test as the given bravos-cxg auth profiles, and each gets a verdict (confirmed, refuted, or could not test with a reason). Returns a run_id and a summary; read it again with cxg_result."
     )]
     async fn cxg_run(
         &self,
@@ -397,7 +397,7 @@ impl ServerHandler for CxgMcpServer {
                  with cxg_template_validate (static only). Run reviewed files with cxg_run: \
                  traffic reaches only the declared target and egress_allow hosts, and the report \
                  says what was touched. Read results again with cxg_result. The same run from \
-                 a shell is `cxg scan --scope <target> --templates .guardlink/cxg-templates/reviewed-check.py`. \
+                 a shell is `bravos-cxg scan --scope <target> --templates .guardlink/cxg-templates/reviewed-check.py`. \
                  A result is not recorded in a Bravos ledger; Bravos replay does that."
                     .to_string(),
             ),

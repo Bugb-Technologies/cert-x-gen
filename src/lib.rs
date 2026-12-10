@@ -51,6 +51,13 @@ pub use crate::types::{Finding, Severity, Target, TemplateMetadata};
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The command this build installs as. The Bravos edition is `bravos-cxg`,
+/// so it never shadows a `cxg` from the upstream release on the same PATH.
+pub const BINARY: &str = "bravos-cxg";
+
+/// What `--version` and `capabilities` call this build.
+pub const EDITION: &str = "Bravos edition";
+
 /// Prelude module for common imports
 pub mod prelude {
     pub use crate::config::Config;

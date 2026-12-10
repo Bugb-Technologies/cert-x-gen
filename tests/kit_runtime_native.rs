@@ -312,7 +312,7 @@ async function cxgProbe(cxg) {{
     fs::write(kits.join("node.js"), "// @id: node-net\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await import('node:http'); return []; }\n").unwrap();
     fs::write(kits.join("away.js"), "// @id: off-target\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { const r = await cxg.fetch('http://203.0.113.9/x'); return [{id: 'away', confirmed: false, endpoint: 'GET /x', evidence: {blocked: r.blocked === true, blocked_reason: r.blocked_reason}}]; }\n").unwrap();
     stamp(&kits);
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
         .env("HOME", home.path())
@@ -710,7 +710,7 @@ async function cxgProbe(cxg) {{
         fs::write(kits.join(file), body).unwrap();
     }
     stamp(&kits);
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
         .env("HOME", home.path())
@@ -921,7 +921,7 @@ async function cxgProbe(cxg) {{
     )
     .unwrap();
     stamp(&kits);
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
         .env("HOME", home.path())
@@ -1090,7 +1090,7 @@ async function cxgProbe(cxg) {{
     )
     .unwrap();
     stamp(&kits);
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home.path())
         .env("CERT_X_GEN_HOME", home.path())
         .env("HOME", home.path())
@@ -1216,7 +1216,7 @@ fn agrees_with_python(
         eprintln!("differential skipped: CXG_DIFF_PYTHON is not set");
         return;
     };
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home)
         .env("CERT_X_GEN_HOME", home)
         .env("HOME", home)
@@ -1285,7 +1285,7 @@ fn native_scan(
     auth: &std::path::Path,
     extra: &[&str],
 ) -> (std::process::Output, Option<std::path::PathBuf>) {
-    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home)
         .env("CERT_X_GEN_HOME", home)
         .env("HOME", home)
@@ -1471,7 +1471,7 @@ fn a_five_xx_streak_cuts_the_native_run_short() {
     };
     check(&session, "native");
     if let Ok(python) = std::env::var("CXG_DIFF_PYTHON") {
-        let py = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        let py = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
             .current_dir(home.path())
             .env("CERT_X_GEN_HOME", home.path())
             .env("HOME", home.path())
@@ -1682,7 +1682,7 @@ fn choose(
     fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
     let auth = home.join("auth");
     fs::create_dir_all(&auth).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cxg"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"));
     cmd.current_dir(home)
         .env("CERT_X_GEN_HOME", home)
         .env("HOME", home)

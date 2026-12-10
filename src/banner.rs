@@ -75,7 +75,7 @@ pub fn display_minimal_banner() {
 
     println!(
         "{}",
-        style(format!("cxg v{}{}", version, template_info))
+        style(format!("{} v{}{}", crate::BINARY, version, template_info))
             .cyan()
             .bold()
     );

@@ -125,7 +125,7 @@ impl ScanOutcome {
 
 /// Run `cxg scan` and read back the execution ledger.
 fn scan(dir: &Path, template: &str, extra: &[&str], target: &str) -> ScanOutcome {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cxg"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"));
     cmd.current_dir(dir)
         .env("CXG_NO_BANNER", "1")
         // Keep the run hermetic: cxg keeps per-user state under its home dir

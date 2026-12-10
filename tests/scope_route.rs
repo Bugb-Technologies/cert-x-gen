@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn cli(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cxg"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"));
     cmd.current_dir(dir)
         .env("HOME", dir)
         .env("CERT_X_GEN_HOME", dir)
