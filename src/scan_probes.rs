@@ -191,9 +191,6 @@ pub async fn execute(
                 run.probe_inputs.session_dir = Some(session.clone());
                 run.template_dir = Some(inputs.clone());
                 run.probe_inputs.no_author = true;
-                run.mutation_retries = 0;
-                run.ai = false;
-                run.deterministic_templates = false;
                 run.output = Some(report_path.clone());
                 // Shared options retain scanner proxy semantics. All other controls
                 // come from the engine's own parser, including its defaults.
@@ -533,7 +530,7 @@ fn append_executions(
     }
 }
 
-/// `pentest run`'s options as the parser builds them with none given.
+/// The probe engine's options as the parser builds them with none given.
 fn default_run() -> Result<cli::PentestRunArgs> {
     let parsed = Cli::try_parse_from(["cxg", "pentest", "run", "--codebase", "."])
         .map_err(|e| Error::config(e.to_string()))?;
@@ -560,8 +557,6 @@ fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&
         auth_profile => "--auth-profile",
         auth_numbers => "--auth-numbers",
         creds_file => "--creds-file",
-        threat_id => "--threat-id",
-        max_templates => "--max-templates",
         headed => "--headed",
         mitigation_mode => "--mitigation-mode",
         me_path => "--me-path",
@@ -573,13 +568,9 @@ fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&
         app_cmd => "--app-cmd",
         app_binary => "--app-binary",
         host_scan_path => "--host-scan-path",
-        tauri_prove => "--tauri-prove",
         attacker_origin => "--attacker-origin",
         enable_chaining => "--enable-chaining",
         discover_routes => "--discover-routes",
-        only_routes => "--only-routes",
-        only_route => "--only-route",
-        skills_file => "--skills-file",
         allow_raw_socket => "--allow-raw-socket",
         capture_http => "--capture-http",
         allow_grpc => "--allow-grpc",

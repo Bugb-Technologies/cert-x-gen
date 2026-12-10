@@ -5,7 +5,7 @@ The general usage guide lives at **<https://docs.bugb.io/cxg/get-started/first-s
 Installing, running a first scan, choosing a scope, selecting templates, and every output format.
 
 The documentation site covers released commands. The repository guidance below
-describes CLI and Tauri testing in this source tree.
+describes CLI testing in this source tree.
 
 | Page | |
 | --- | --- |
@@ -91,47 +91,3 @@ provenance for the binary it names. See the
 [full probe contract](ENGINE_ARCHITECTURE.md#the-probe-contract) for oracle
 requirements, build assist and template result metadata.
 
-## Testing a Tauri app
-
-Install the pentest orchestrator and generate GuardLink SARIF in the app repository:
-
-```bash
-bravos-cxg pentest install
-cd /path/to/app-repo
-guardlink sarif . -p my-app -o whitebox/findings.sarif
-bravos-cxg pentest run --target-type tauri --codebase .
-```
-
-This maps `#[tauri::command]` handlers, their `generate_handler!` registration,
-parameter shapes and command names; it also collects JSON capability grants and
-security fields from `tauri.conf.json`. Registered commands are correlated with
-routeless GuardLink threats by source file; threats without a command match remain
-`review_only_threats`. Capability grants are facts to review, not tested findings.
-No `--target`, captured `--auth` profile or app launch command is needed.
-
-The default `report.json` has status `tauri_surface_mapped` and the
-`enumerated_not_live_probed` caveat. It enumerates commands without invoking them;
-an empty findings list means no command was tested. Tauri exposes no CDP endpoint
-on macOS or Linux for cxg to drive its webview as it does an Electron renderer.
-
-To opt in to command proof, use a Rust toolchain and the app's build prerequisites:
-
-```bash
-bravos-cxg pentest run --target-type tauri --codebase . \
-  --tauri-prove --tauri-prove-timeout 1200
-```
-
-This copies the app into the session's `tauri-harness/` directory, adds a test module
-and runs `cargo test` with Tauri's `test` feature. It sends hostile arguments through
-`get_ipc_response` in a headless `MockRuntime`. The deterministic probes cover
-sentinel-based path traversal and renderer-controlled authorization arguments.
-A confirmed result proves the probe's observed behavior in that harness; a refutation
-applies only to the attempted arguments. Live navigation, DOM behavior and
-clickjacking are outside its coverage, and the mock context does not reproduce the
-running app's full setup or capability configuration.
-
-Read `caveats`, `ambiguous` and `tauri_skipped_commands` alongside findings. Build
-failures and commands without probeable arguments do not establish safety. The
-[Tauri pentest reference](../pentest/README.md#tauri-source-map-and-in-process-proof)
-describes the report and proof limits in more detail. Tauri uses the default `js`
-pipeline; `--template-lang py` is refused.

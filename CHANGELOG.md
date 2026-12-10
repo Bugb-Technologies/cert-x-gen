@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed (bravos-scan branch)
+
+- bravos-cxg writes no probe. `bravos-cxg pentest run`, `bravos-cxg scan --pentest`, AI
+  template generation (`--ai`, `--ai-provider`, `--generation-timeout`, `--goal` ranking,
+  `--max-templates`, `--batch-size`, `--skills-file`), deterministic templates, mutation
+  retries (`--mutation-retries`), `--threat-id`, the route allowlist (`--only-routes`,
+  `--only-route`), the Tauri source map and proof (`--target-type tauri`, `--tauri-prove`)
+  and the legacy Python probe path (`--template-lang py`) are gone. Probes run only through
+  `bravos-cxg scan --templates DIR --no-author`; `bravos-cxg pentest` keeps `auth`,
+  `auth-list`, `scope-init`, `install`, `update`, `status` and `capabilities`. The Python
+  engine refuses a run that `scan` did not dispatch. Reports keep the `authoring`,
+  `route_allowlist` (always null) and `threat_selection` (always null) keys so older readers
+  need no branch.
+
 ### Added (bravos-scan branch)
 
 - The binary is `bravos-cxg` (D17), so the Bravos edition never shadows a `cxg` from the upstream release. `--version` reads `bravos-cxg <version> (Bravos edition)`, `--help` and every command example name `bravos-cxg`, and `capabilities --json` adds `binary` and `edition` (the `engine` stays `cxg`). The crate is still `cert-x-gen`, so `cargo install --git … cert-x-gen` installs `bravos-cxg`. Messages the Python engine also prints, such as the scope-file refusal, still say `cxg` so the two engines match word for word.

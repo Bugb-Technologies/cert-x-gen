@@ -47,9 +47,7 @@ const SCAN_SCOPE_ALIASES: &[&str] = &[
                   12 programming languages for template creation. Write security scanning \
                   templates in Python, JavaScript, Rust, Shell, YAML, C, C++, Java, Go, Ruby, \
                   Perl, or PHP - whatever works best for your use case!\n\n\
-                  Local CLI binaries: bravos-cxg scan --scope cli://<binary> with CLI Security Baseline templates.\n\
-                  Tauri apps: bravos-cxg pentest run --target-type tauri --codebase <repo> maps IPC commands \
-                  and capability grants; --tauri-prove opts into in-process command proof.",
+                  Local CLI binaries: bravos-cxg scan --scope cli://<binary> with CLI Security Baseline templates.",
     after_help = "Run 'bravos-cxg <command> --help' for full details on any command.\n\
                   \n\
                   Repository:    https://github.com/Bugb-Technologies/cert-x-gen\n\
@@ -67,10 +65,10 @@ EXAMPLES:
   git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
   bravos-cxg scan --scope cli:///absolute/path/to/my-tool --template-dir ./cert-x-gen-templates/templates/cli-baseline --require-instrumentation
 
-  # Tauri source map, then optional in-process command proof (no live webview)
+  # Reviewed JS probes against a web app, with a captured session
   bravos-cxg pentest install
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove
+  bravos-cxg pentest auth --target https://app.example.com --profile admin
+  bravos-cxg scan --scope https://app.example.com --templates ./probes --auth admin --no-author
 
   # Basic scanning
   bravos-cxg scan --scope example.com
@@ -180,7 +178,7 @@ impl Cli {
             .clone();
         let replay_options: Vec<_> = run_definition
             .get_arguments()
-            .filter(|arg| !authoring_option(arg.get_id().as_str()) && arg.get_id() != "target")
+            .filter(|arg| arg.get_id() != "target")
             .cloned()
             .collect();
         let root = root.mut_subcommand("scan", |mut scan| {
@@ -195,127 +193,7 @@ impl Cli {
             }
             scan
         });
-        if !args.iter().any(|arg| arg == "--pentest") {
-            return Self::with_scan_replay_inputs(
-                &root.try_get_matches_from(args)?,
-                run_definition,
-            );
-        }
-        let normal = root.clone();
-        let scan = root.find_subcommand("scan").unwrap();
-        let mut front = root
-            .find_subcommand("pentest")
-            .unwrap()
-            .find_subcommand("run")
-            .unwrap()
-            .clone()
-            .name("scan")
-            .bin_name("bravos-cxg scan --pentest");
-        let mut scan_only = Vec::new();
-        for arg in scan.get_arguments() {
-            if front
-                .get_arguments()
-                .any(|existing| existing.get_id() == arg.get_id())
-            {
-                continue;
-            }
-            let shared = matches!(arg.get_id().as_str(), "scope" | "templates" | "pentest");
-            if !shared {
-                scan_only.push((
-                    arg.get_id().clone(),
-                    format!("--{}", arg.get_long().unwrap()),
-                ));
-            }
-            front = front.arg(arg.clone().hide(!shared));
-        }
-        // `scope`'s legacy --target alias collides with pentest's --target.
-        // Keep the actual target option and the identical --scope/-s/-t spellings.
-        front = front
-            .mut_arg("scope", |arg| {
-                arg.alias(None::<&str>).aliases(
-                    SCAN_SCOPE_ALIASES
-                        .iter()
-                        .copied()
-                        .filter(|alias| *alias != "target"),
-                )
-            })
-            .group(clap::ArgGroup::new("supplied_templates").args(["templates", "template_dir"]))
-            .mut_arg("no_author", |arg| {
-                arg.requires(clap::builder::Resettable::Reset)
-                    .requires("supplied_templates")
-            });
-        let command = root.mut_subcommand("scan", |_| front);
-        // Select using clap itself so a value such as `--arg --pentest` cannot
-        // switch engines. Relax validation and make help inert for this pass;
-        // the selected parser performs all validation and renders its own help.
-        let selection = command
-            .clone()
-            .ignore_errors(true)
-            .mut_subcommand("scan", |cmd| {
-                cmd.disable_help_flag(true).arg(
-                    clap::Arg::new("scan_help")
-                        .long("help")
-                        .short('h')
-                        .action(clap::ArgAction::SetTrue),
-                )
-            })
-            .try_get_matches_from(args.clone())?;
-        let is_pentest = selection
-            .subcommand()
-            .is_some_and(|(name, sub)| name == "scan" && sub.get_flag("pentest"));
-        if !is_pentest {
-            return Self::with_scan_replay_inputs(
-                &normal.try_get_matches_from(args)?,
-                run_definition,
-            );
-        }
-        let mut matches = command.try_get_matches_from(args)?;
-        let (_, sub) = matches.remove_subcommand().unwrap();
-        for (id, flag) in scan_only {
-            if sub.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine) {
-                return Err(front_door_error(&format!("{flag} is a scan-only option that --pentest cannot honour; use `bravos-cxg scan --pentest --help` for pentest options")));
-            }
-        }
-        let mut run = PentestRunArgs::from_arg_matches(&sub)?;
-        let scopes = sub
-            .get_many::<String>("scope")
-            .map(|v| v.collect::<Vec<_>>())
-            .unwrap_or_default();
-        if !scopes.is_empty() {
-            if scopes.len() != 1 || run.target.is_some() {
-                return Err(front_door_error(
-                    "--pentest requires one target; use either --scope URL or --target URL",
-                ));
-            }
-            run.target = Some(scopes[0].clone());
-        }
-        if let Some(target) = &run.target {
-            let url = url::Url::parse(target).ok();
-            if !url.as_ref().is_some_and(|u| {
-                matches!(u.scheme(), "http" | "https")
-                    && u.host_str().is_some_and(|host| !host.contains(','))
-            }) {
-                return Err(front_door_error("--pentest requires one http:// or https:// target URL; hosts, CIDR, target lists/files and cli:// scopes are scan-only"));
-            }
-        }
-        let templates = sub
-            .get_many::<String>("templates")
-            .map(|v| v.collect::<Vec<_>>())
-            .unwrap_or_default();
-        if !templates.is_empty() {
-            if templates.len() != 1
-                || run.template_dir.is_some()
-                || !std::path::Path::new(templates[0]).is_dir()
-            {
-                return Err(front_door_error("--templates with --pentest requires one existing JS probe directory; template IDs, individual files and @lists are scan-only. Use --template-dir DIR. Convert scanner templates separately with `guardlink translate --from <template> --contract probe` using a GuardLink version that supports probe translation; --no-author never runs conversion"));
-            }
-            run.template_dir = Some(PathBuf::from(templates[0]));
-        }
-        let mut cli = Self::from_arg_matches(&matches)?;
-        cli.command = Some(Commands::Pentest(PentestCommand {
-            action: PentestAction::Run(run),
-        }));
-        Ok(cli)
+        Self::with_scan_replay_inputs(&root.try_get_matches_from(args)?, run_definition)
     }
 
     fn with_scan_replay_inputs(
@@ -330,8 +208,7 @@ impl Cli {
             let mut argv = vec![OsString::from("cxg-probe-inputs")];
             for arg in definition.get_arguments() {
                 let id = arg.get_id().as_str();
-                if authoring_option(id)
-                    || !selected_ids.contains(id)
+                if !selected_ids.contains(id)
                     || selected.value_source(id) != Some(clap::parser::ValueSource::CommandLine)
                 {
                     continue;
@@ -368,25 +245,6 @@ impl Cli {
 }
 
 // All other engine inputs are replay controls and reuse their original clap definitions.
-fn authoring_option(id: &str) -> bool {
-    matches!(
-        id,
-        "goal"
-            | "max_templates"
-            | "mutation_retries"
-            | "ai_provider"
-            | "ai"
-            | "generation_timeout"
-            | "batch_size"
-            | "deterministic_templates"
-            | "skills_file"
-    )
-}
-
-fn front_door_error(message: &str) -> clap::Error {
-    clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message)
-}
-
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Run templates against network targets or local CLI binaries (cli://<binary>)
@@ -419,32 +277,11 @@ pub enum Commands {
     /// MCP (Model Context Protocol) server for AI agent integration
     Mcp(McpCommand),
 
-    /// Whitebox pentests for web/Electron; Tauri source maps and optional in-process proof
+    /// Auth sessions and setup for scan's probe engine
     ///
-    /// Web/Electron: reads `whitebox/findings.sarif` produced by guardlink, ranks threats against an
-    /// operator goal, and asks your local AI CLI (claude / codex / gemini) to write
-    /// JavaScript probe templates that read the target's source to craft code-aware
-    /// payloads. Those templates execute in N parallel authenticated Chromium contexts,
-    /// emitting confirmed/refuted/ambiguous findings to a JSON report plus a JSONL audit
-    /// log of every HTTP request.
-    ///
-    /// Tauri instead maps IPC commands and capability grants against the threat model;
-    /// --tauri-prove opts into command proof in a headless harness, without a live webview.
-    ///
-    /// Web/Electron capabilities:
-    ///   • Interactive auth capture for SSO/MFA flows (no need to script logins)
-    ///   • Chained-auth probes (IDOR cross-user) via `--auth-numbers 2+`
-    ///   • Pre-flight identity inspection — landing-test based, no /me-path required
-    ///   • Goal-driven LLM ranking of guardlink hypotheses
-    ///   • Validator-guarded code-generation with hard 240s timeout per AI call
-    ///   • Retry-with-mutation on AMBIGUOUS triage (max N retries, env-bound skip)
-    ///   • Scope enforcement (URL/method allowlist, per-endpoint budget, 5xx hard-kill)
-    ///   • Cookie-jar primitives in templates (HttpOnly-aware via Playwright)
-    ///   • Out-of-band callbacks in two modes: inject a canary bravos-cxg cannot read
-    ///     (`--oast`), or register one bravos-cxg owns and polls (`--oast-interactsh`) —
-    ///     only the second yields an in-band blind-vuln confirmation
-    ///   • Per-profile custom headers (WAF bypass, internal-test headers)
-    ///   • Split report: confirmed_findings vs mitigation_verifications vs ambiguous
+    /// Capture, import and verify the auth profiles `bravos-cxg scan --auth` reads, write a
+    /// starter scope file, and install or check the probe engine's Python runtime. Probes
+    /// run only through `bravos-cxg scan --templates DIR`; bravos-cxg writes none itself.
     Pentest(PentestCommand),
 
     /// Report what this engine supports: template contract version, each
@@ -659,21 +496,13 @@ pub struct BuildCommand {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(after_help = "TARGETS:
-  web: live browser probes; --codebase and --target required, --auth optional.
-  electron: live desktop probes; also requires --app-cmd or --app-binary.
-  tauri: source map of IPC commands and capability grants correlated with GuardLink.
-    Requires --codebase with whitebox/findings.sarif; no --target, --auth or launch command needed.
-    Default report: tauri_surface_mapped, caveat enumerated_not_live_probed.
-    An empty findings list does not establish safety: no commands were invoked.
-    --tauri-prove builds an app copy for headless in-process command proof, without a live webview.
-  Local CLI binaries use bravos-cxg scan --scope cli://<binary>, not pentest run.
+#[command(after_help = "Probes run only through scan:
+  bravos-cxg scan --scope https://app.example.com --templates ./probes --auth admin --no-author
 
 EXAMPLES:
   bravos-cxg pentest install
-  guardlink sarif ./app-repo -p my-app -o ./app-repo/whitebox/findings.sarif
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
+  bravos-cxg pentest auth --target https://app.example.com --profile admin
+  bravos-cxg pentest auth verify --profile admin --target https://app.example.com")]
 pub struct PentestCommand {
     #[command(subcommand)]
     pub action: PentestAction,
@@ -718,17 +547,15 @@ pub enum PentestAction {
 
     /// Print installed orchestrator capabilities as JSON (no target contact).
     ///
-    /// Reports protocol features such as exact-threat-id, not target-type support or
-    /// evidence that a target was tested. See `bravos-cxg pentest run --help` for web,
-    /// Electron and Tauri targets; local CLI binaries use `bravos-cxg scan --scope cli://<binary>`.
+    /// Reports protocol features such as mail, totp and ask, not target-type support or
+    /// evidence that a target was tested. Probes run through `bravos-cxg scan --templates DIR`;
+    /// local CLI binaries use `bravos-cxg scan --scope cli://<binary>`.
     /// Requires `bravos-cxg pentest install` first. Example: bravos-cxg pentest capabilities
     Capabilities,
 
     /// Capture — or, via a subcommand, import/verify — an authenticated session profile
     ///
-    /// Capture supports web and Electron only. Tauri source maps and in-process
-    /// proofs need no captured profile; use `bravos-cxg pentest run --target-type tauri
-    /// --codebase ./app-repo`. Local CLI scans need no browser auth profile either.
+    /// Capture supports web and Electron only. Local CLI scans need no browser auth profile.
     ///
     /// With no subcommand this captures interactively: it spawns a real headed Chromium
     /// window. You log in by ANY means — username/password, SSO redirect, MFA prompt,
@@ -749,7 +576,7 @@ pub enum PentestAction {
     ///   `bravos-cxg pentest auth import` replays a session captured once and exported as a
     ///   Playwright storage_state, with no browser; `bravos-cxg pentest auth verify` checks a
     ///   saved session is still alive (exit 0 alive / non-zero dead) before a run spends
-    ///   any AI budget.
+    ///   anything.
     ///
     /// Examples:
     ///     # Single interactive capture (no subcommand)
@@ -866,9 +693,7 @@ pub enum PentestAction {
         /// `web` (default): the existing authenticated-browser capture against an HTTP
         /// application. `electron`: launch the Electron desktop app and capture its
         /// session state instead of a browser's.
-        ///
-        /// Auth capture does not support Tauri. Its source map and optional in-process
-        /// proof need no captured profile; select tauri on `bravos-cxg pentest run` instead.
+
         // @comment -- "selects which substrate auth capture launches against; an unknown value is rejected by clap so a typo can never silently downgrade a desktop capture to a web capture"
         // requires_if (not required_if_eq on app_cmd) is deliberate: clap's required_if_eq/
         // required_unless validation path skips the conflicts_with escape hatch, so pairing it
@@ -932,107 +757,14 @@ pub enum PentestAction {
         output: PathBuf,
     },
 
-    /// Run the full end-to-end pentest pipeline against a target
-    ///
-    /// Targets: web and Electron use live probes. Tauri maps IPC commands and JSON
-    /// capability grants from source, correlated with the GuardLink threat model.
-    /// Install with `bravos-cxg pentest install` and generate `whitebox/findings.sarif`
-    /// with `guardlink sarif . -p my-app -o whitebox/findings.sarif` in the app repository.
-    /// Tauri requires --codebase; no --target, --auth or app launch command is needed.
-    /// Keep the default --template-lang js: the legacy py pipeline rejects Tauri.
-    ///
-    /// A default Tauri report is tauri_surface_mapped with enumerated_not_live_probed:
-    /// commands are not invoked, and empty findings do not establish safety.
-    /// Opt in with --tauri-prove for headless in-process command proof; this needs
-    /// a Rust toolchain and the app's build prerequisites, and does not drive a live webview.
-    ///
-    /// Web/Electron pipeline steps:
-    ///   [1]  Load guardlink hypotheses from `<codebase>/whitebox/findings.sarif`
-    ///   [1b] Inspect captured auth profiles via landing-test
-    ///        (`profile_inspect.inspect_profiles_async`)
-    ///   [2]  LLM-rank hypotheses against --goal + profile coverage; AI generates JS
-    ///        templates that read source via Claude/Codex/Gemini's own Read/Grep tools
-    ///   [3]  Load + statically validate templates (`validator.py`)
-    ///   [4]  Open N parallel authenticated Chromium contexts; inject the bravos-cxg JS bridge
-    ///   [5]  Run each template; triage findings (CONFIRMED / REFUTED / AMBIGUOUS);
-    ///        mutate-and-retry on payload-fixable AMBIGUOUS, skip environment-bound
-    ///   [6]  Write `report.json` and `audit.jsonl` to --session-dir
-    ///
-    /// The full set of probes available to templates is documented in
-    /// `pentest/docs/TEMPLATES.md`. The runtime intelligence layer (validator, scope,
-    /// session health, mutation, triage, audit) is in `pentest/docs/ARCHITECTURE.md`.
-    ///
-    /// Examples:
-    ///     # Single-profile read-only scan with default settings
-    ///     bravos-cxg pentest run --codebase ./repo --target http://localhost:8000 \
-    ///       --auth admin --ai --ai-provider claude
-    ///
-    ///     # Two identities for IDOR/chained-auth, AI off → built-in probes only
-    ///     bravos-cxg pentest run --codebase ./repo --target http://localhost:8000 \
-    ///       --auth victim,attacker
-    ///
-    ///     # Verify mitigations only (skips unmitigated threats so you can confirm
-    ///     # declared defenses hold at runtime). Useful for well-annotated codebases.
-    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
-    ///       --auth pentest --ai --ai-provider claude \
-    ///       --mitigation-mode mitigated --max-templates 16
-    ///
-    ///     # SSRF testing against a canary bravos-cxg OWNS — it registers the interactsh
-    ///     # session and polls it, so a callback becomes a confirmed finding
-    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
-    ///       --auth pentest --ai --ai-provider claude \
-    ///       --oast-interactsh \
-    ///       --goal "verify SSRF on /slack/proxy via OAST callback"
-    ///
-    ///     # Same probes, but against a canary bravos-cxg can only inject into (e.g. a Burp
-    ///     # Collaborator host). Templates build the URL; YOU read the hit in
-    ///     # Collaborator. Findings stay unconfirmed as far as bravos-cxg is concerned.
-    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
-    ///       --auth pentest --ai --ai-provider claude \
-    ///       --oast c4ca4238a0b92.oastify.com \
-    ///       --goal "test SSRF on /slack/proxy; check Collaborator for callbacks"
-    ///
-    /// Exit codes:
-    ///   0 → no confirmed findings (clean scan)
-    ///   1 → no templates available (guardlink output missing or empty, or every
-    ///       template in a replayed --template-dir was withheld for carrying no
-    ///       `// @attach_scheme: path` header); report.json is still written
-    ///   2 → confirmed findings present
-    ///   3 → scan was hard-killed (5xx streak, scope violation) OR, under
-    ///       `--no-restart`, a desktop target died mid-scan and was not relaunched
-    ///   4 → mis-specified run, refused at pre-flight before any probing: a
-    ///       `--scope-file` bravos-cxg cannot read (missing, unreadable, invalid YAML,
-    ///       not a mapping, empty file, or PyYAML absent), `--scope-file` with
-    ///       `--template-lang py`, `--target-type electron` without `--app-cmd`/
-    ///       `--app-binary`, `--oast` together with `--oast-interactsh`, or an auth
-    ///       profile whose kind does not match the target substrate
-    ///   5 → a selected auth profile or service is dead, expired, or unverified by
-    ///       its configured liveness endpoint, with or without `--ci`; probes for
-    ///       ready services still run, and the report is `complete: false`,
-    ///       `status: incomplete`. A blocked or failed request does not change the
-    ///       exit code; it is listed in `request_failures` and also makes the
-    ///       report `status: incomplete`
-    #[command(after_help = "SCAN FRONT DOOR:
-  bravos-cxg scan --pentest accepts every option listed above through the same pentest engine.
-  --scope URL aliases --target URL; --templates DIR aliases --template-dir DIR.
-  Supply one HTTP(S) URL; ports, CIDR, cli:// targets and scan-only filters are refused.
-  JS probes only; any-language probes are not yet supported. The legacy --template-lang py path remains available.
-  Convert scanner templates separately: guardlink translate --from <template> --contract probe
-    (requires a GuardLink version with probe translation; --no-author never converts).
-  --no-author --template-dir DIR guarantees zero model calls (ranking, generation and mutation disabled).
-  Pentest verdicts are engine-confirmed; ordinary scan findings remain template-reported.
-
-TAURI EXAMPLES:
-  # Prepare the source threat model (after bravos-cxg pentest install)
-  guardlink sarif ./app-repo -p my-app -o ./app-repo/whitebox/findings.sarif
-  # Source map only; no commands invoked
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo
-  # Opt in to headless in-process command proof
-  bravos-cxg pentest run --target-type tauri --codebase ./app-repo --tauri-prove --tauri-prove-timeout 1200")]
+    /// The probe engine `scan` runs reviewed JS probes through. Not a command: invoked
+    /// directly it refuses, because bravos-cxg runs probes only through `scan`.
+    // @comment -- "Kept as a hidden subcommand because scan's probe options are read from its definition (with_scan_replay_inputs) and scan dispatches through it with --no-author. The model-driven pentest run (ranking, generation, mutation) and the Tauri source map it carried are removed from this edition; run_pentest_process refuses this action unless scan dispatched it."
+    #[command(hide = true)]
     Run(PentestRunArgs),
 }
 
-/// Arguments shared by `pentest run` and `scan --pentest`.
+/// The probe engine options `scan` accepts for reviewed JS probes.
 #[derive(clap::Args, Debug, Clone)]
 pub struct PentestRunArgs {
     #[command(flatten)]
@@ -1042,15 +774,13 @@ pub struct PentestRunArgs {
     /// Every identity's traffic and liveness check go to this target, unless a profile
     /// was imported with `--service`, which opts it into its own saved origin.
     ///
-    /// Required for `--target-type web` and `electron`; omit it for
-    /// `--target-type tauri`, which maps the IPC surface from source and navigates
-    /// nowhere. A web/Electron run without --target is refused at preflight (exit 4).
-    // @comment -- "Optional at clap level ONLY so a tauri source-surface map can omit it. The Python preflight refuses a web/electron run with no --target, so the live-probe paths keep their 'you must say what to probe' guarantee; main.rs forwards --target only when it is present, so an absent one reaches the orchestrator as the empty default it treats as 'no live target'."
+    /// Supplied by `scan --scope`; a probe run without a target is refused at preflight.
+    // @comment -- "Optional at clap level because scan supplies it from --scope; the Python preflight refuses a run with no target."
     #[arg(
         long,
         help_heading = "Target",
         display_order = 2,
-        help = "Running target app URL (http:// or https://); omit for --target-type tauri"
+        help = "Running target app URL (http:// or https://)"
     )]
     pub target: Option<String>,
 
@@ -1097,8 +827,7 @@ pub struct PentestRunArgs {
     /// landing test). Without this, a probe that kills its own session — e.g.
     /// session_replay's logout — leaves remaining probes unable to run.
     ///
-    /// Recommended for any scan with `--mutation-retries > 0` or scans with
-    /// SessionReplay / Csrf class templates.
+    /// Recommended for scans with SessionReplay / Csrf class templates.
     #[arg(
         long,
         help_heading = "Authentication",
@@ -1107,46 +836,17 @@ pub struct PentestRunArgs {
     )]
     pub creds_file: Option<PathBuf>,
 
-    /// Template language. `js` (default): AI generates copy-paste-runnable JS
-    /// templates that drive the bravos-cxg JS bridge — recommended for all interactive
-    /// pentests. `py`: Python probe path (legacy) — only built-in probes in
-    /// `pentest/payloads/`, no AI generation.
+    /// Probe language. Supplied probes are JavaScript that drives the bravos-cxg JS bridge.
     #[arg(
         long,
         default_value = "js",
-        help_heading = "AI Generation",
+        help_heading = "Probes",
         display_order = 27,
-        help = "Template language: js (default; required for Tauri/Electron) or py (legacy web)"
+        help = "Probe language: js (the only one supplied probes use)"
     )]
     pub template_lang: String,
 
-    /// Natural-language pentest goal. Used as context for both LLM-based hypothesis
-    /// ranking AND template generation. Be specific about which vuln classes,
-    /// endpoints, or claims you want tested.
-    ///
-    /// Examples:
-    ///   "test for IDOR in records and transactions APIs"
-    ///   "verify each declared @mitigates actually holds at runtime"
-    ///   "find unguarded admin endpoints accessible to non-admin tokens"
-    #[arg(
-        long,
-        help_heading = "AI Generation",
-        display_order = 23,
-        help = "Natural-language pentest goal (ranking + generation)"
-    )]
-    pub goal: Option<String>,
-
-    /// Exactly select imported hypotheses carrying this GuardLink id before ranking.
-    /// Unknown ids refuse before target contact. Requires JS generation on web/electron;
-    /// disables unrelated discovery, boundary and host probes. Not authorization.
-    #[arg(long, help_heading = "AI Generation")]
-    pub threat_id: Option<String>,
-
-    /// Reuse JS templates from a previously-generated session directory. Skips the
-    /// AI generation step entirely. Useful for re-running the same templates against
-    /// different targets, or after fixing engine bugs that affected template execution.
-    ///
-    /// Template directories are at `~/.cert-x-gen/templates/session-<timestamp>-<pid>/`.
+    /// Run the reviewed JS probes in this directory. bravos-cxg writes no probe itself.
     /// JS probes are discovered recursively, using scan's exclusions for build
     /// artifacts, dependencies, disabled templates and skeleton directories.
     /// Scanner templates are refused: convert them separately with
@@ -1155,71 +855,15 @@ pub struct PentestRunArgs {
     ///
     /// A template carrying no `// @attach_scheme: path` header is WITHHELD — never
     /// executed — and named in a `templates_withheld` caveat in report.json, because
-    /// it may have been generated under a same-named file's intent context. See
+    /// it may have been written for a same-named file's intent context. See
     /// `pentest/docs/ARCHITECTURE.md` for the rule and the remedy for each case.
     #[arg(
         long,
-        help_heading = "AI Generation",
+        help_heading = "Probes",
         display_order = 28,
-        help = "Reuse JS probes recursively (skip ranking and generation)"
+        help = "Directory of reviewed JS probes, read recursively"
     )]
     pub template_dir: Option<PathBuf>,
-
-    /// Maximum number of templates the LLM ranker is allowed to select per scan.
-    /// Each template = one AI generation call (~60-180s with claude/codex). Lower for
-    /// fast feedback loops; higher for engagement-grade coverage.
-    #[arg(
-        long,
-        default_value = "8",
-        help_heading = "AI Generation",
-        display_order = 24,
-        help = "Max templates the LLM ranker may select"
-    )]
-    pub max_templates: usize,
-
-    /// Maximum times the AI is allowed to mutate a template after AMBIGUOUS triage.
-    /// Environment-bound AMBIGUOUS (missing role, missing primitive) skip mutation
-    /// automatically; only payload-fixable ones consume retries.
-    /// 0 disables the loop entirely.
-    #[arg(
-        long,
-        default_value = "2",
-        help_heading = "AI Generation",
-        display_order = 25,
-        help = "Max AI mutation retries on AMBIGUOUS triage"
-    )]
-    pub mutation_retries: usize,
-
-    /// AI provider. `auto` prefers the editor bridge when $BUGB_BRIDGE_URL is set,
-    /// then the first available CLI tool (claude > codex > gemini), falling back to
-    /// ANTHROPIC_API_KEY / OPENAI_API_KEY HTTP APIs. Otherwise specify explicitly.
-    /// CLI providers don't need API keys — they use your existing CLI auth.
-    ///
-    /// Options: auto | bridge | claude | codex | gemini | anthropic | openai
-    ///
-    /// `bridge` posts each prompt to $BUGB_BRIDGE_URL (with Authorization: Bearer
-    /// $BUGB_BRIDGE_TOKEN when set) and reads the completion back — an editor/CI
-    /// integration point rather than a local CLI.
-    #[arg(
-        long,
-        default_value = "claude",
-        help_heading = "AI Generation",
-        display_order = 22,
-        help = "AI provider: auto|bridge|claude|codex|gemini|crush|anthropic|openai"
-    )]
-    pub ai_provider: String,
-
-    /// Enable AI-driven template generation. Without `--ai`, only built-in probes
-    /// from `pentest/payloads/` run. With `--ai`, the orchestrator invokes the
-    /// chosen `--ai-provider` to read the codebase and synthesize code-aware
-    /// templates per guardlink hypothesis.
-    #[arg(
-        long,
-        help_heading = "AI Generation",
-        display_order = 21,
-        help = "Enable AI-driven template generation"
-    )]
-    pub ai: bool,
 
     /// Show Chromium windows during scan instead of running headless. Useful for
     /// debugging probes, watching auth flows, or when WAF bot-detection is blocking
@@ -1270,7 +914,7 @@ pub struct PentestRunArgs {
     #[arg(
         long,
         default_value = "any",
-        help_heading = "AI Generation",
+        help_heading = "Probes",
         display_order = 29,
         help = "Hypothesis filter: any|unmitigated|mitigated"
     )]
@@ -1289,20 +933,6 @@ pub struct PentestRunArgs {
         help = "Authenticated API liveness endpoint (default /api/me; per-profile setting wins)"
     )]
     pub me_path: String,
-
-    /// Hard wall-clock timeout per AI generation call. The whole process tree is
-    /// killed if exceeded. Default 240s.
-    ///
-    /// Claude CLI typically takes 60-170s per template; Codex 90-220s; Gemini 30-180s.
-    /// Bump to 600+ for very large codebases the AI has to grep through.
-    #[arg(
-        long,
-        default_value = "240",
-        help_heading = "AI Generation",
-        display_order = 26,
-        help = "Hard timeout per AI generation call, seconds (default 240)"
-    )]
-    pub generation_timeout: u64,
 
     /// Skip periodic session health checks and re-authentication. Startup API
     /// verification still runs, so a dead or expired profile still exits 5; this
@@ -1337,7 +967,7 @@ pub struct PentestRunArgs {
     /// so payloads carry a callback URL — but bravos-cxg never learns whether it fired,
     /// so nothing here confirms anything: blind probes (SSRF, blind SQLi, blind
     /// XXE, blind cmd-injection) still fall back to status-code heuristics and
-    /// timing, and the AI prompt is instructed to mark them `confirmed=false`.
+    /// timing, and a probe must mark them `confirmed=false`.
     /// Reading the callback is the operator's job, in their own tooling.
     ///
     /// Want bravos-cxg to do the confirming? Use `--oast-interactsh` instead.
@@ -1461,39 +1091,24 @@ pub struct PentestRunArgs {
     /// app, drive their renderers over CDP, and additionally probe IPC channels,
     /// renderer configuration, and local data at rest.
     ///
-    /// `tauri`: map a Tauri app's IPC command and capability surface from source —
-    /// the `#[tauri::command]` handlers, their `generate_handler!` registration, and
-    /// the `capabilities/*.json` grants — and correlate it against the guardlink
-    /// threat model. This is a source-surface MAP, not a live probe: a Tauri app
-    /// exposes no CDP endpoint on macOS or Linux, so bravos-cxg cannot drive its webview the
-    /// way it drives an Electron renderer. `--target` is not required for it, and the
-    /// default report carries an `enumerated_not_live_probed` caveat. No command is
-    /// confirmed or refuted unless `--tauri-prove` opts into the in-process harness.
-    /// No --auth or app launch command is needed. Keep --template-lang js; py is rejected.
+    /// EXAMPLE:
     ///
-    /// EXAMPLES:
-    ///
-    ///     bravos-cxg pentest run --target-type electron --app-cmd "npm run electron:dev" \
-    ///       --codebase ./app-repo --target https://api.example.com --auth desk-1,desk-2
-    ///
-    ///     bravos-cxg pentest run --target-type tauri --codebase ./app-repo
-    // @comment -- "selects which substrate the orchestrator uses; an unknown value is rejected by clap so a typo can never silently downgrade a desktop scan to a web scan, nor a web scan to a source-only tauri map"
+    ///     bravos-cxg scan --scope https://api.example.com --templates ./probes \
+    ///       --target-type electron --app-cmd "npm run electron:dev" --auth desk-1,desk-2
+    // @comment -- "selects which substrate the orchestrator uses; an unknown value is rejected by clap so a typo can never silently downgrade a desktop scan to a web scan"
     // requires_if (not required_if_eq on app_cmd) is deliberate: clap's required_if_eq/
     // required_unless validation path skips the conflicts_with escape hatch, so pairing it
     // with app_cmd's conflicts_with would wrongly demand --app-cmd even when --app-binary
     // alone was supplied. requires_if instead feeds the required-arg resolution path that
     // does consult conflicts_with. See desktop_flag_tests::electron_with_app_binary_alone_parses.
-    // tauri is accepted here but needs no launch mechanism (it never starts the app) and no
-    // --target (it never navigates); both facts are enforced in the Python preflight, which
-    // is the single place target-type-conditional requirements live.
     #[arg(
         long,
         default_value = "web",
-        value_parser = ["web", "electron", "tauri"],
+        value_parser = ["web", "electron"],
         requires_if("electron", "app_cmd"),
         help_heading = "Target",
         display_order = 3,
-        help = "Target type: web, electron, or tauri (source map; optional --tauri-prove)"
+        help = "Target type: web or electron"
     )]
     pub target_type: String,
 
@@ -1538,40 +1153,6 @@ pub struct PentestRunArgs {
     )]
     pub host_scan_path: Option<String>,
 
-    /// For `--target-type tauri`: after mapping the IPC surface, build an in-process
-    /// proof harness against the app's own crate (Tauri's `test` feature) and drive
-    /// ranked commands through `get_ipc_response` with hostile arguments, feeding
-    /// confirmed / refuted / unevaluated into the findings. Needs a Rust toolchain; a
-    /// command the harness cannot drive is skipped with a reason, never refuted.
-    ///
-    /// Copies the app to the session's tauri-harness/ and runs cargo test using
-    /// a headless MockRuntime. Probes cover sentinel-based path traversal and
-    /// renderer-controlled authorization arguments. A confirmation proves observed
-    /// harness behavior; a refutation covers only attempted arguments. It does not
-    /// test live navigation, DOM behavior or clickjacking, nor reproduce the app's
-    /// full setup or capability configuration. Review caveats, ambiguous and
-    /// tauri_skipped_commands; build failures do not establish safety.
-    // @comment -- "opt-in because it builds the target crate (cargo test) and only applies to tauri; a plain tauri run stays a source-surface map. Forwarded to the Python orchestrator, which owns the harness."
-    #[arg(
-        long,
-        help_heading = "Target",
-        display_order = 7,
-        help = "tauri: prove commands in-process via Tauri's test harness"
-    )]
-    pub tauri_prove: bool,
-
-    /// Combined seconds budgeted for the `--tauri-prove` harness build and run.
-    ///
-    /// Used only for Tauri proof; default 1200. Example: --tauri-prove-timeout 1200
-    #[arg(
-        long,
-        default_value = "1200",
-        help_heading = "Target",
-        display_order = 8,
-        help = "Timeout (s) for the --tauri-prove harness build+run"
-    )]
-    pub tauri_prove_timeout: u64,
-
     /// Run cross-site probes (CSRF, CORS, clickjacking) from a loopback origin
     /// bravos-cxg controls, in the same browsing context as the identity under test.
     ///
@@ -1587,34 +1168,6 @@ pub struct PentestRunArgs {
         help = "Probe CSRF/CORS/clickjacking from a foreign origin cxg controls"
     )]
     pub attacker_origin: bool,
-
-    /// Generate templates for N hypotheses per AI call instead of one each.
-    ///
-    /// Measured: 130-220s per AI template, so 105 routes cost ~4.5 hours.
-    /// Default 1 is the existing per-hypothesis path, byte-for-byte.
-    // @comment -- "Clamped to 5 inside the generator rather than here, so the blast radius of one timed-out call stays bounded: a failed batch costs a re-run of that chunk individually, and at 5 the worst case is five regenerations rather than fifty. Cached and deterministically-emittable hypotheses are excluded before batching, so a fully-cached run makes zero calls whatever this is set to."
-    #[arg(
-        long,
-        help_heading = "Hypothesis filtering",
-        display_order = 10,
-        default_value_t = 1,
-        help = "Hypotheses per AI generation call (1 = today's behaviour)"
-    )]
-    pub batch_size: usize,
-
-    /// Emit probes with no AI call at all for unambiguous shapes.
-    ///
-    /// Covers cross-identity IDOR reads and missing collection authorization —
-    /// 47 of Juice Shop's 105 discovered routes. These probes read no source,
-    /// so they cannot cite a code-level cause; breadth, not depth.
-    // @comment -- "Opt-in because a deterministic probe is genuinely WEAKER than an AI-authored one: it cannot recognise an intentional design or name the guard that failed. An operator should choose that trade deliberately rather than inherit it from a default."
-    #[arg(
-        long,
-        help_heading = "Hypothesis filtering",
-        display_order = 11,
-        help = "Emit known-shape probes without an AI call (fast, source-blind)"
-    )]
-    pub deterministic_templates: bool,
 
     /// Let a probe hand a fact it discovered to a later probe.
     ///
@@ -1658,49 +1211,6 @@ pub struct PentestRunArgs {
         help = "Do not use a code graph for route discovery or ranking"
     )]
     pub no_code_graph: bool,
-
-    /// Test only the hypotheses whose route or enclosing function is listed in FILE.
-    ///
-    /// Entries are `METHOD /path` (`ANY` or `*` for every method; path templates
-    /// and concrete paths match each other; a trailing `*` is a prefix), `/path`,
-    /// `file::Function` or `file:Function`, one per line, or JSON — including a code
-    /// graph's route or attack-surface answer as written. Everything else is
-    /// excluded before ranking and reported with its reason. An EMPTY list means
-    /// nothing is in scope: the run exits 0 without contacting the target.
-    // @comment -- "Forwarded only, never parsed here: the orchestrator owns the entry grammar, the empty-means-skip rule and the refusals, so this layer restating any of them would give the two CLIs two definitions of what the list admits."
-    #[arg(
-        long,
-        value_name = "FILE",
-        help_heading = "Hypothesis filtering",
-        display_order = 13,
-        help = "Test only the routes/functions listed in FILE (empty list = skip the run)"
-    )]
-    pub only_routes: Option<PathBuf>,
-
-    /// One allowlist entry in the `--only-routes` line form. Repeatable.
-    #[arg(
-        long = "only-route",
-        value_name = "ENTRY",
-        help_heading = "Hypothesis filtering",
-        display_order = 14,
-        help = "One allowlist entry, e.g. 'GET /api/users/{id}' (repeatable)"
-    )]
-    pub only_route: Vec<String>,
-
-    /// Append the operator skills in FILE to AI generation and mutation prompts.
-    ///
-    /// Markdown written by a caller (bravos writes the skills its operator tagged
-    /// for template authoring). Appended last, under an untrusted heading: it is
-    /// advice on how to write a probe and never overrides the template rules.
-    // @comment -- "Forwarded only, never read here: the orchestrator owns the heading, the budget and the unreadable-file behaviour, so the two CLIs cannot disagree about what a skills file does."
-    #[arg(
-        long,
-        value_name = "FILE",
-        help_heading = "Hypothesis filtering",
-        display_order = 15,
-        help = "Append operator skills (untrusted guidance) to generation/mutation prompts"
-    )]
-    pub skills_file: Option<PathBuf>,
 
     /// Permit `cxg.socket`: raw TCP/TLS bytes with no HTTP client in between.
     ///
@@ -1834,17 +1344,15 @@ pub struct PentestRunArgs {
     pub output: Option<PathBuf>,
 }
 
-/// Inputs shared by automatic scan probes and explicit pentest runs.
+/// Inputs of the probe engine scan runs reviewed JS probes through.
 #[derive(clap::Args, Debug, Clone)]
 pub struct ProbeInputs {
-    /// Guarantee zero model calls. Plain scan already replays selected scanner
-    /// and JS probe templates without authoring. Explicit pentest runs require
-    /// --template-dir and disable ranking, generation and mutation.
-    #[arg(long, help_heading = "Generation")]
+    /// Guarantee zero model calls. bravos-cxg never authors a probe, so scan always
+    /// runs this way; the flag states it, and callers check that scan accepts it.
+    #[arg(long, help_heading = "Probes")]
     pub no_author: bool,
 
-    /// Source codebase root. Defaults to the current directory for scan;
-    /// pentest run requires an explicit value. Reads whitebox/findings.sarif
+    /// Source codebase root. Defaults to the current directory. Reads whitebox/findings.sarif
     /// when present and supplies source context to the engine.
     #[arg(
         long,
@@ -1863,7 +1371,6 @@ pub struct ProbeInputs {
     /// the actor for privesc-class probes.
     ///
     /// Empty means a first-class anonymous (no-login) web/Electron run, not interactive capture.
-    /// Tauri source maps and in-process proofs need no --auth profile.
     #[arg(
         long,
         default_value = "",
@@ -2094,7 +1601,6 @@ pub enum AuthSubcommand {
   Interpreted scripts detect none; target-kind declarations apply even without preflight.
   Scanning does not build the target: see bravos-cxg build --help for instrumented build options,
   then use --instrumented-manifest <PATH> for provenance of the binary it names.
-  Tauri IPC testing uses bravos-cxg pentest run --target-type tauri --codebase <repo>.
 
 DETAILED USAGE GUIDE:
 
@@ -2364,11 +1870,11 @@ Supplied JS probe contracts run automatically through the pentest engine with ze
   template-reported and engine-adjudicated verdict sources. Missing probe inputs are refused.
   --scope supplies the target; --codebase defaults to the current directory. Use --auth,
   --auth-dir, --auth-inputs, --scope-file and --session-dir for probe execution inputs.
-  All non-authoring pentest inputs are accepted for the probe engine, including CI,
+  The probe engine's inputs are accepted, including CI,
   containment, protocol, chaining, capture and timeout controls. They do not change
   scanner contracts; scanner-only runs do not use these probe-engine controls.
   Profile/scope inputs require a selected probe. Plain scan always disables authoring.
-  JS probes only; any-language probes are not yet supported. --pentest exposes authoring too.
+  JS probes only; any-language probes are not yet supported. bravos-cxg writes no probe itself.
 
 For more information, visit: https://cert-x-gen.io/docs"
 )]
@@ -2379,14 +1885,6 @@ pub struct ScanArgs {
 
     #[command(flatten)]
     pub probe_inputs: ProbeInputs,
-
-    /// Enable all `pentest run` options, including authoring and desktop targets.
-    /// Plain scan already runs supplied JS probe contracts with zero model calls. JS probes only;
-    /// any-language probes are not supported. Use --no-author --template-dir DIR
-    /// for zero model calls. Engine-confirmed verdicts remain pentest verdicts;
-    /// ordinary scan findings remain template-reported.
-    #[arg(long, help_heading = "Engine")]
-    pub pentest: bool,
 
     // ===== Target Selection =====
     #[arg(
@@ -3437,114 +2935,22 @@ mod desktop_flag_tests {
 
     #[test]
     fn rejects_unknown_target_type() {
-        // Sentinel is a value that is NOT a known substrate. "tauri" used to serve
-        // here and is now a valid source-surface target (see tauri_surface_map_parses),
-        // so this uses "gtk" to keep testing the same thing — clap rejects an unknown
-        // --target-type — rather than being quietly weakened into asserting a valid one
-        // is rejected.
-        assert!(parse(&[
-            "cxg",
-            "pentest",
-            "run",
-            "--codebase",
-            ".",
-            "--target",
-            "http://x",
-            "--target-type",
-            "gtk"
-        ])
-        .is_err());
-    }
-
-    #[test]
-    fn tauri_prove_flag_parses() {
-        let cli = parse(&[
-            "cxg",
-            "pentest",
-            "run",
-            "--codebase",
-            ".",
-            "--target-type",
-            "tauri",
-            "--tauri-prove",
-            "--tauri-prove-timeout",
-            "600",
-        ])
-        .expect("tauri --tauri-prove should parse");
-        if let Some(Commands::Pentest(p)) = cli.command {
-            if let PentestAction::Run(PentestRunArgs {
-                target_type,
-                tauri_prove,
-                tauri_prove_timeout,
-                ..
-            }) = p.action
-            {
-                assert_eq!(target_type, "tauri");
-                assert!(tauri_prove);
-                assert_eq!(tauri_prove_timeout, 600);
-                return;
-            }
+        // "tauri" was a source-surface map on the removed `pentest run`; it is now
+        // unknown like any other value, and "gtk" keeps the original sentinel.
+        for sentinel in ["gtk", "tauri"] {
+            assert!(parse(&[
+                "cxg",
+                "pentest",
+                "run",
+                "--codebase",
+                ".",
+                "--target",
+                "http://x",
+                "--target-type",
+                sentinel
+            ])
+            .is_err());
         }
-        panic!("expected pentest run");
-    }
-
-    #[test]
-    fn tauri_prove_defaults_off() {
-        let cli = parse(&[
-            "cxg",
-            "pentest",
-            "run",
-            "--codebase",
-            ".",
-            "--target-type",
-            "tauri",
-        ])
-        .expect("parse");
-        if let Some(Commands::Pentest(p)) = cli.command {
-            if let PentestAction::Run(PentestRunArgs {
-                tauri_prove,
-                tauri_prove_timeout,
-                ..
-            }) = p.action
-            {
-                assert!(!tauri_prove);
-                assert_eq!(tauri_prove_timeout, 1200);
-                return;
-            }
-        }
-        panic!("expected pentest run");
-    }
-
-    #[test]
-    fn tauri_surface_map_parses_without_a_target() {
-        // A tauri source-surface map navigates nowhere, so --target is optional for it;
-        // --target becoming Option<String> is what makes this parse. The Python preflight
-        // still refuses a web/electron run with no --target.
-        let cli = parse(&[
-            "cxg",
-            "pentest",
-            "run",
-            "--codebase",
-            ".",
-            "--target-type",
-            "tauri",
-        ])
-        .expect("tauri run should parse without --target");
-        if let Some(Commands::Pentest(p)) = cli.command {
-            if let PentestAction::Run(PentestRunArgs {
-                target_type,
-                target,
-                app_cmd,
-                ..
-            }) = p.action
-            {
-                assert_eq!(target_type, "tauri");
-                assert!(target.is_none(), "no --target was given");
-                assert!(app_cmd.is_none(), "tauri needs no launch command");
-                return;
-            }
-        }
-        panic!("expected pentest run");
     }
 
     #[test]
@@ -4404,7 +3810,6 @@ mod scan_front_door_tests {
                 assert_eq!(scan.arg, ["--pentest"]);
                 assert_eq!(scan.templates, ["baseline"]);
                 assert_eq!(scan.template_dir, Some(PathBuf::from("./pack")));
-                assert!(!scan.pentest);
             }
             _ => panic!("probe argument switched engines"),
         }
@@ -4415,25 +3820,25 @@ mod scan_front_door_tests {
     }
 
     #[test]
-    fn globals_and_switch_position_are_parsed_by_clap() {
-        let cli = Cli::try_parse_from([
-            "cxg",
-            "--config",
-            "scan",
-            "scan",
-            "--codebase",
-            ".",
-            "--target-type",
-            "tauri",
-            "--pentest",
-        ])
-        .unwrap();
+    fn globals_still_parse_and_the_pentest_switch_is_gone() {
+        let cli =
+            Cli::try_parse_from(["cxg", "--config", "scan", "scan", "--scope", "x.test"]).unwrap();
         assert_eq!(cli.config, Some(PathBuf::from("scan")));
-        assert!(
-            matches!(cli.command, Some(Commands::Pentest(PentestCommand {
-            action: PentestAction::Run(PentestRunArgs { target_type, target: None, .. })
-        })) if target_type == "tauri")
-        );
+        assert!(matches!(cli.command, Some(Commands::Scan(_))));
+        for removed in [
+            &["cxg", "scan", "--pentest"][..],
+            &["cxg", "scan", "--scope", "x.test", "--tauri-prove"][..],
+            &["cxg", "scan", "--scope", "x.test", "--goal", "g"][..],
+            &[
+                "cxg",
+                "scan",
+                "--scope",
+                "x.test",
+                "--deterministic-templates",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(removed).is_err(), "{removed:?}");
+        }
     }
 
     #[test]
@@ -4444,10 +3849,6 @@ mod scan_front_door_tests {
             "--scope",
             "http://localhost",
             "--oast-listener",
-            "--only-route",
-            "GET /a",
-            "--only-route",
-            "POST /b",
         ])
         .unwrap();
         let Some(Commands::Scan(scan)) = parsed.command else {
@@ -4455,7 +3856,6 @@ mod scan_front_door_tests {
         };
         let run = scan.probe_run.unwrap();
         assert_eq!(run.oast_listener.as_deref(), Some(""));
-        assert_eq!(run.only_route, ["GET /a", "POST /b"]);
     }
 
     #[test]
@@ -4483,7 +3883,6 @@ mod scan_front_door_tests {
             "--allow-grpc",
             "--grpc-descriptor-set",
             "descriptors.pb",
-            "--tauri-prove",
             "--host-scan-path",
             "/fixture/install",
         ])
@@ -4498,7 +3897,7 @@ mod scan_front_door_tests {
         assert_eq!(run.me_path, "/identity");
         assert_eq!(run.template_timeout, Some(1.25));
         assert_eq!(run.stall_timeout, Some(9.5));
-        assert!(run.destructive_ok && run.allow_grpc && run.tauri_prove);
+        assert!(run.destructive_ok && run.allow_grpc);
         assert_eq!(run.grpc_descriptor_set.as_deref(), Some("descriptors.pb"));
         assert_eq!(run.host_scan_path.as_deref(), Some("/fixture/install"));
         assert!(Cli::try_parse_from(["cxg", "scan", "--client-cert", "cert.pem"]).is_err());
@@ -4547,29 +3946,5 @@ mod scan_front_door_tests {
             Cli::try_parse_from(["cxg", "pentest", "run", "--target", "https://example.test"])
                 .is_err()
         );
-    }
-
-    #[test]
-    fn pentest_scan_requires_a_codebase_and_rejects_duplicate_targets() {
-        let error = Cli::try_parse_from(["cxg", "scan", "--pentest"]).unwrap_err();
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        assert!(error.to_string().contains("--codebase"));
-        assert!(Cli::try_parse_from([
-            "cxg",
-            "scan",
-            "--pentest",
-            "--codebase",
-            ".",
-            "--scope",
-            "https://a.test",
-            "--target",
-            "https://b.test",
-        ])
-        .unwrap_err()
-        .to_string()
-        .contains("one target"));
     }
 }

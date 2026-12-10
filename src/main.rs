@@ -319,6 +319,11 @@ async fn run_pentest_process(
     } else {
         None
     };
+    if !scan_dispatch && matches!(cmd.action, cli::PentestAction::Run(_)) {
+        return Err(Error::config(
+            "`pentest run` is not part of bravos-cxg: it writes no probe itself. Run reviewed probes with `bravos-cxg scan --scope <target> --templates <dir> --no-author`",
+        ));
+    }
     let home = pentest_home();
 
     let source_override = std::env::var_os("CXG_SOURCE").is_some();
@@ -592,20 +597,13 @@ async fn run_pentest_process(
             auth_numbers,
             creds_file,
             template_lang,
-            goal,
-            threat_id,
             template_dir,
-            max_templates,
-            mutation_retries,
-            ai_provider,
-            ai,
             headed,
             destructive_ok,
             attestation,
             output,
             mitigation_mode,
             me_path,
-            generation_timeout,
             skip_health_check,
             insecure_tls,
             proxy,
@@ -622,8 +620,6 @@ async fn run_pentest_process(
             app_cmd,
             app_binary,
             host_scan_path,
-            tauri_prove,
-            tauri_prove_timeout,
             attacker_origin,
             allow_raw_socket,
             capture_http,
@@ -632,23 +628,15 @@ async fn run_pentest_process(
             no_grpc_reflection,
             discover_routes,
             no_code_graph,
-            only_routes,
-            only_route,
-            skills_file,
             enable_chaining,
-            batch_size,
-            deterministic_templates,
             template_timeout,
             stall_timeout,
             no_restart,
             ci,
         }) => {
-            let mutation_retries = if no_author { 0 } else { mutation_retries };
-            let ai = ai && !no_author;
-            let deterministic_templates = deterministic_templates && !no_author;
             args.push("pentest".into());
             args.extend(["--codebase".into(), codebase.to_string_lossy().to_string()]);
-            // @comment -- "Forwarded only when the operator supplied it. --target is optional at clap level so a tauri source-surface map can omit it; a web/electron run with no --target is refused by the Python preflight, not here, so this never silently drops a target a live probe needed."
+            // @comment -- "Forwarded only when present. scan supplies it from --scope; a run with no --target is refused by the Python preflight, not here, so this never silently drops a target a live probe needed."
             if let Some(t) = target {
                 args.extend(["--target".into(), t]);
             }
@@ -662,23 +650,11 @@ async fn run_pentest_process(
                 args.extend(["--creds-file".into(), f.to_string_lossy().to_string()]);
             }
             args.extend(["--template-lang".into(), template_lang]);
-            if let Some(g) = goal {
-                args.extend(["--goal".into(), g]);
-            }
-            if let Some(id) = threat_id {
-                args.extend(["--threat-id".into(), id]);
-            }
             if let Some(d) = template_dir {
                 args.extend(["--template-dir".into(), d.to_string_lossy().to_string()]);
             }
             if no_author {
                 args.push("--no-author".into());
-            }
-            args.extend(["--max-templates".into(), max_templates.to_string()]);
-            args.extend(["--mutation-retries".into(), mutation_retries.to_string()]);
-            args.extend(["--ai-provider".into(), ai_provider]);
-            if ai {
-                args.push("--ai".into());
             }
             if headed {
                 args.push("--headed".into());
@@ -700,10 +676,6 @@ async fn run_pentest_process(
             }
             args.extend(["--mitigation-mode".into(), mitigation_mode]);
             args.extend(["--me-path".into(), me_path]);
-            args.extend([
-                "--generation-timeout".into(),
-                generation_timeout.to_string(),
-            ]);
             if insecure_tls {
                 args.push("--insecure-tls".into());
             }
@@ -767,14 +739,6 @@ async fn run_pentest_process(
                 args.push("--host-scan-path".into());
                 args.push(v);
             }
-            // @comment -- "Forwarded only when the operator opted in; a plain tauri run stays a source-surface map. The timeout rides along only when proving is on, so the orchestrator's own default governs every other run."
-            if tauri_prove {
-                args.push("--tauri-prove".into());
-                args.extend([
-                    "--tauri-prove-timeout".into(),
-                    tauri_prove_timeout.to_string(),
-                ]);
-            }
             // @comment -- "Both are pushed only when set, matching every other boolean here: an absent flag leaves the orchestrator's own default in force rather than this layer restating it, so the two CLIs cannot drift apart on what 'off' means."
             if attacker_origin {
                 args.push("--attacker-origin".into());
@@ -802,28 +766,12 @@ async fn run_pentest_process(
             if no_code_graph {
                 args.push("--no-code-graph".into());
             }
-            if let Some(f) = only_routes {
-                args.extend(["--only-routes".into(), f.to_string_lossy().to_string()]);
-            }
-            for entry in only_route {
-                args.extend(["--only-route".into(), entry]);
-            }
-            if let Some(f) = skills_file {
-                args.extend(["--skills-file".into(), f.to_string_lossy().to_string()]);
-            }
             if enable_chaining {
                 args.push("--enable-chaining".into());
             }
             if let Some(path) = auth_inputs {
                 args.push("--auth-inputs".into());
                 args.push(path.display().to_string());
-            }
-            if batch_size > 1 {
-                args.push("--batch-size".into());
-                args.push(batch_size.to_string());
-            }
-            if deterministic_templates {
-                args.push("--deterministic-templates".into());
             }
             // @comment -- "forwards the two dispatch bounds and the recovery opt-out only when the operator actually set them, so an unset flag leaves the orchestrator's own default in force rather than this layer restating it — one default, in one place, that the two CLIs cannot drift apart on"
             if let Some(v) = template_timeout {

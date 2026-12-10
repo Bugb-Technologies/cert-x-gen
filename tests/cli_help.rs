@@ -28,18 +28,23 @@ fn contains_all(args: &[&str], expected: &[&str]) {
 }
 
 #[test]
-fn root_help_introduces_cli_and_tauri_workflows() {
+fn root_help_introduces_cli_and_reviewed_probe_workflows() {
     contains_all(
         &["--help"],
         &[
             "cli://<binary>",
             "CLI Security Baseline",
             "git clone https://github.com/Bugb-Technologies/cert-x-gen-templates",
-            "bravos-cxg pentest run --target-type tauri --codebase ./app-repo",
-            "--tauri-prove",
-            "no live webview",
+            "bravos-cxg scan --scope https://app.example.com --templates ./probes --auth admin --no-author",
         ],
     );
+    let root = help(&["--help"]);
+    for gone in ["tauri", "pentest run", "--ai", "mutation"] {
+        assert!(
+            !root.contains(gone),
+            "root help still mentions {gone:?}:\n{root}"
+        );
+    }
 }
 
 #[test]
@@ -72,44 +77,24 @@ fn scan_help_explains_cli_setup_inputs_and_verdict_limits() {
     );
 }
 
+/// `pentest` holds auth and setup only; probes run through `scan`.
 #[test]
-fn pentest_help_distinguishes_target_requirements_and_tauri_proof() {
+fn pentest_help_points_at_scan_for_probes() {
     contains_all(
         &["pentest", "--help"],
         &[
-            "web: live browser probes; --codebase and --target required, --auth optional",
-            "electron: live desktop probes; also requires --app-cmd or --app-binary",
-            "GuardLink",
-            "whitebox/findings.sarif",
-            "no --target, --auth or launch command needed",
-            "enumerated_not_live_probed",
-            "empty findings list does not establish safety",
-            "--tauri-prove --tauri-prove-timeout 1200",
-            "bravos-cxg scan --scope cli://<binary>",
+            "Auth sessions and setup for scan's probe engine",
+            "bravos-cxg writes none itself",
+            "bravos-cxg scan --scope https://app.example.com --templates ./probes --auth admin --no-author",
         ],
     );
-    contains_all(
-        &["pentest", "run", "--help"],
-        &[
-            "bravos-cxg pentest install",
-            "guardlink sarif . -p my-app -o whitebox/findings.sarif",
-            "bravos-cxg pentest run --target-type tauri --codebase ./app-repo",
-            "no --target, --auth or app launch command is needed",
-            "legacy py pipeline rejects Tauri",
-            "enumerated_not_live_probed",
-            "No command is confirmed or refuted unless `--tauri-prove`",
-            "--tauri-prove --tauri-prove-timeout 1200",
-            "Rust toolchain",
-            "MockRuntime",
-            "cargo test",
-            "path traversal",
-            "renderer-controlled authorization arguments",
-            "refutation covers only attempted arguments",
-            "full setup or capability configuration",
-            "tauri_skipped_commands",
-            "build failures do not establish safety",
-        ],
-    );
+    let pentest = help(&["pentest", "--help"]);
+    for gone in ["tauri", "pentest run", "--ai", "mutation"] {
+        assert!(
+            !pentest.contains(gone),
+            "pentest help still mentions {gone:?}:\n{pentest}"
+        );
+    }
 }
 
 #[test]
@@ -118,8 +103,7 @@ fn related_help_explains_auth_capabilities_and_template_discovery() {
         &["pentest", "auth", "--help"],
         &[
             "Capture supports web and Electron only",
-            "Tauri source maps and in-process proofs need no captured profile",
-            "select tauri on `bravos-cxg pentest run` instead",
+            "Local CLI scans need no browser auth profile",
         ],
     );
     contains_all(
