@@ -357,7 +357,7 @@ fn remove_config_entry(path: &PathBuf, servers_key: &str) -> Result<bool> {
 
 // ─── Public commands ─────────────────────────────────────────────────
 
-/// `cxg mcp install [--client claude-desktop,cursor,...]`
+/// `bravos-cxg mcp install [--client claude-desktop,cursor,...]`
 pub async fn run_install(client_filter: Option<String>) -> Result<()> {
     use console::style;
 
@@ -457,7 +457,7 @@ pub async fn run_install(client_filter: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// `cxg mcp uninstall [--client claude-desktop,cursor,...]`
+/// `bravos-cxg mcp uninstall [--client claude-desktop,cursor,...]`
 pub async fn run_uninstall(client_filter: Option<String>) -> Result<()> {
     use console::style;
 
@@ -515,7 +515,7 @@ pub async fn run_uninstall(client_filter: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// `cxg mcp status`
+/// `bravos-cxg mcp status`
 pub async fn run_status() -> Result<()> {
     use console::style;
 

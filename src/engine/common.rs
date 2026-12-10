@@ -974,7 +974,7 @@ const RUST_OVERFLOW_CHECK_MARKERS: &[&str] = &[
 ];
 
 /// The label [`RUST_OVERFLOW_CHECK_MARKERS`] reports, and the instrumentation
-/// `cxg build --instrument` records for `-C overflow-checks=on`.
+/// `bravos-cxg build --instrument` records for `-C overflow-checks=on`.
 pub const RUST_OVERFLOW_CHECKS_LABEL: &str = "rust-overflow-checks";
 
 /// Section names that mean the build carries DWARF debug info, and so can
@@ -1257,8 +1257,8 @@ pub fn oracles_are_build_independent(declared: &[String]) -> bool {
 /// What instrumentation this target carries, preferring **provenance** over
 /// inspection.
 ///
-/// When cxg built the binary itself -- `cxg build --instrument`, whose manifest
-/// the operator handed back with `cxg scan --instrumented-manifest` -- it does
+/// When cxg built the binary itself -- `bravos-cxg build --instrument`, whose manifest
+/// the operator handed back with `bravos-cxg scan --instrumented-manifest` -- it does
 /// not have to re-derive the answer from the artefact. It passed the flags, it
 /// read the produced binary back before it was willing to call the build
 /// instrumented, and that record is strictly better evidence than a second

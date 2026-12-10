@@ -35,7 +35,7 @@ fn root_help_introduces_cli_and_tauri_workflows() {
             "cli://<binary>",
             "CLI Security Baseline",
             "git clone https://github.com/Bugb-Technologies/cert-x-gen-templates",
-            "cxg pentest run --target-type tauri --codebase ./app-repo",
+            "bravos-cxg pentest run --target-type tauri --codebase ./app-repo",
             "--tauri-prove",
             "no live webview",
         ],
@@ -85,15 +85,15 @@ fn pentest_help_distinguishes_target_requirements_and_tauri_proof() {
             "enumerated_not_live_probed",
             "empty findings list does not establish safety",
             "--tauri-prove --tauri-prove-timeout 1200",
-            "cxg scan --scope cli://<binary>",
+            "bravos-cxg scan --scope cli://<binary>",
         ],
     );
     contains_all(
         &["pentest", "run", "--help"],
         &[
-            "cxg pentest install",
+            "bravos-cxg pentest install",
             "guardlink sarif . -p my-app -o whitebox/findings.sarif",
-            "cxg pentest run --target-type tauri --codebase ./app-repo",
+            "bravos-cxg pentest run --target-type tauri --codebase ./app-repo",
             "no --target, --auth or app launch command is needed",
             "legacy py pipeline rejects Tauri",
             "enumerated_not_live_probed",
@@ -119,7 +119,7 @@ fn related_help_explains_auth_capabilities_and_template_discovery() {
         &[
             "Capture supports web and Electron only",
             "Tauri source maps and in-process proofs need no captured profile",
-            "select tauri on `cxg pentest run` instead",
+            "select tauri on `bravos-cxg pentest run` instead",
         ],
     );
     contains_all(
@@ -128,7 +128,7 @@ fn related_help_explains_auth_capabilities_and_template_discovery() {
             "no target contact",
             "protocol features",
             "not target-type support",
-            "cxg pentest capabilities",
+            "bravos-cxg pentest capabilities",
         ],
     );
     for args in [

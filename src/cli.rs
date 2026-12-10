@@ -394,7 +394,7 @@ pub enum Commands {
 
     /// Build a target with instrumentation so a scan can earn its verdict
     ///
-    /// `cxg scan` inspects a binary and refuses; it never builds the target.
+    /// `bravos-cxg scan` inspects a binary and refuses; it never builds the target.
     /// This is the deliberate opt-in on the other side of that line, and it is
     /// a separate verb rather than a scan flag for three reasons: building
     /// runs the project's own build system (`build.rs`, `configure`, arbitrary
@@ -440,8 +440,8 @@ pub enum Commands {
     ///   • Retry-with-mutation on AMBIGUOUS triage (max N retries, env-bound skip)
     ///   • Scope enforcement (URL/method allowlist, per-endpoint budget, 5xx hard-kill)
     ///   • Cookie-jar primitives in templates (HttpOnly-aware via Playwright)
-    ///   • Out-of-band callbacks in two modes: inject a canary cxg cannot read
-    ///     (`--oast`), or register one cxg owns and polls (`--oast-interactsh`) —
+    ///   • Out-of-band callbacks in two modes: inject a canary bravos-cxg cannot read
+    ///     (`--oast`), or register one bravos-cxg owns and polls (`--oast-interactsh`) —
     ///     only the second yields an in-band blind-vuln confirmation
     ///   • Per-profile custom headers (WAF bypass, internal-test headers)
     ///   • Split report: confirmed_findings vs mitigation_verifications vs ambiguous
@@ -452,7 +452,7 @@ pub enum Commands {
     /// oracles, template headers and env vars, and the scan flags it accepts.
     ///
     /// Contacts no target. Callers should read `--json` instead of parsing
-    /// `cxg scan --help`.
+    /// `bravos-cxg scan --help`.
     Capabilities {
         /// Print the report as JSON
         #[arg(long)]
@@ -462,18 +462,18 @@ pub enum Commands {
     /// Keep the identities templates test with.
     ///
     /// A template names roles (`@requires_identities: {"attacker":"alice"}`);
-    /// this store holds each profile's headers and cookies, and `cxg scan
+    /// this store holds each profile's headers and cookies, and `bravos-cxg scan
     /// --auth alice` hands them to the template in `CERT_X_GEN_IDENTITIES`,
     /// the same way for every language. No browser: capture a session
     /// elsewhere and import its storage_state, or add headers and cookies.
-    /// Profiles are shared with `cxg pentest auth`.
+    /// Profiles are shared with `bravos-cxg pentest auth`.
     Auth(AuthCommand),
 
     /// Display version information
     Version,
 }
 
-/// `cxg auth`
+/// `bravos-cxg auth`
 #[derive(Debug, Clone, Parser)]
 pub struct AuthCommand {
     #[command(subcommand)]
@@ -484,13 +484,13 @@ pub struct AuthCommand {
     pub auth_dir: Option<PathBuf>,
 }
 
-/// `cxg auth` subcommands
+/// `bravos-cxg auth` subcommands
 #[derive(Debug, Clone, Subcommand)]
 pub enum AuthAction {
     /// Save an identity from headers and cookies.
     ///
-    ///     cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
-    ///     cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
+    ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
+    ///     bravos-cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
     Add {
         /// Profile name (letters, digits, '.', '_', '-')
         #[arg(long)]
@@ -513,7 +513,7 @@ pub enum AuthAction {
     },
     /// Import a browser session exported as a Playwright storage_state.
     ///
-    ///     cxg auth import --profile alice --target https://uat.example.com --storage-state state.json
+    ///     bravos-cxg auth import --profile alice --target https://uat.example.com --storage-state state.json
     Import {
         /// Profile name
         #[arg(long)]
@@ -560,7 +560,7 @@ pub enum AuthAction {
     },
 }
 
-/// `cxg build` — produce an instrumented build of a compiled target.
+/// `bravos-cxg build` — produce an instrumented build of a compiled target.
 ///
 /// Cargo/Rust is the only back end today; every other recognised build system
 /// skips with `build-system-not-implemented`, which is the honest answer
@@ -719,21 +719,21 @@ pub enum PentestAction {
     /// Print installed orchestrator capabilities as JSON (no target contact).
     ///
     /// Reports protocol features such as exact-threat-id, not target-type support or
-    /// evidence that a target was tested. See `cxg pentest run --help` for web,
-    /// Electron and Tauri targets; local CLI binaries use `cxg scan --scope cli://<binary>`.
-    /// Requires `cxg pentest install` first. Example: cxg pentest capabilities
+    /// evidence that a target was tested. See `bravos-cxg pentest run --help` for web,
+    /// Electron and Tauri targets; local CLI binaries use `bravos-cxg scan --scope cli://<binary>`.
+    /// Requires `bravos-cxg pentest install` first. Example: bravos-cxg pentest capabilities
     Capabilities,
 
     /// Capture — or, via a subcommand, import/verify — an authenticated session profile
     ///
     /// Capture supports web and Electron only. Tauri source maps and in-process
-    /// proofs need no captured profile; use `cxg pentest run --target-type tauri
+    /// proofs need no captured profile; use `bravos-cxg pentest run --target-type tauri
     /// --codebase ./app-repo`. Local CLI scans need no browser auth profile either.
     ///
     /// With no subcommand this captures interactively: it spawns a real headed Chromium
     /// window. You log in by ANY means — username/password, SSO redirect, MFA prompt,
     /// hardware key, magic link, OAuth popup. When the app dashboard is showing, press
-    /// ENTER in the terminal (or close the browser) and cxg snapshots cookies +
+    /// ENTER in the terminal (or close the browser) and bravos-cxg snapshots cookies +
     /// localStorage + sessionStorage from every origin the browser touched. The profile
     /// is saved at `~/.cert-x-gen/auth/<profile>.json` plus metadata at
     /// `<profile>.meta.json`.
@@ -743,34 +743,34 @@ pub enum PentestAction {
     /// the final URL/page looks like a login or the app dashboard.
     ///
     /// Use `--auth-numbers N` for chained-auth scenarios (e.g. IDOR testing needs two
-    /// different identities). cxg prompts for a human-readable label for each capture.
+    /// different identities). bravos-cxg prompts for a human-readable label for each capture.
     ///
     /// For CI, where no human can drive a browser, use the subcommands instead:
-    ///   `cxg pentest auth import` replays a session captured once and exported as a
-    ///   Playwright storage_state, with no browser; `cxg pentest auth verify` checks a
+    ///   `bravos-cxg pentest auth import` replays a session captured once and exported as a
+    ///   Playwright storage_state, with no browser; `bravos-cxg pentest auth verify` checks a
     ///   saved session is still alive (exit 0 alive / non-zero dead) before a run spends
     ///   any AI budget.
     ///
     /// Examples:
     ///     # Single interactive capture (no subcommand)
-    ///     cxg pentest auth --target https://app.example.com --profile admin
+    ///     bravos-cxg pentest auth --target https://app.example.com --profile admin
     ///
     ///     # Two identities for chained-auth (e.g. IDOR victim + attacker)
-    ///     cxg pentest auth --target https://app.example.com --profile pentest --auth-numbers 2
+    ///     bravos-cxg pentest auth --target https://app.example.com --profile pentest --auth-numbers 2
     ///
     ///     # Scripted login (no browser pop-up)
-    ///     cxg pentest auth --target https://app.example.com --profile bot \
+    ///     bravos-cxg pentest auth --target https://app.example.com --profile bot \
     ///       --creds 'user@example.com:hunter2' --login-path /api/auth/login
     ///
     ///     # Capture a profile that sends a WAF-bypass header on every request
-    ///     cxg pentest auth --target https://app.example.com --profile pentest \
+    ///     bravos-cxg pentest auth --target https://app.example.com --profile pentest \
     ///       --header "x-test-automation:abc123xyz"
     ///
     ///     # CI: import a session captured once, then verify it before a run
-    ///     cxg pentest auth import --profile pentest --target https://staging.app \
+    ///     bravos-cxg pentest auth import --profile pentest --target https://staging.app \
     ///       --storage-state ./pentest.storage.json
-    ///     cxg pentest auth verify --profile pentest
-    // @comment -- "auth carries the interactive-capture flags AND hosts the CI subcommands (import/verify). args_conflicts_with_subcommands keeps the two modes from being mixed on one line. This mirrors the Python surface, where cxg_pentest.py forwards `auth <rest>` verbatim to auth.py's own login|import|verify|list subparsers; bare `cxg pentest auth ...` maps to `auth login` exactly as before. --target/--profile are Option here rather than required-at-clap ONLY because clap's derive does not honour subcommand_negates_reqs (the builder method works, the #[command(...)] attribute is a no-op in clap 4.5), so a required --target would wrongly be demanded of `auth import`/`auth verify` too. Their required-ness for the capture path is enforced in main.rs's None branch, so the capture happy path and its errors are unchanged."
+    ///     bravos-cxg pentest auth verify --profile pentest
+    // @comment -- "auth carries the interactive-capture flags AND hosts the CI subcommands (import/verify). args_conflicts_with_subcommands keeps the two modes from being mixed on one line. This mirrors the Python surface, where cxg_pentest.py forwards `auth <rest>` verbatim to auth.py's own login|import|verify|list subparsers; bare `bravos-cxg pentest auth ...` maps to `auth login` exactly as before. --target/--profile are Option here rather than required-at-clap ONLY because clap's derive does not honour subcommand_negates_reqs (the builder method works, the #[command(...)] attribute is a no-op in clap 4.5), so a required --target would wrongly be demanded of `auth import`/`auth verify` too. Their required-ness for the capture path is enforced in main.rs's None branch, so the capture happy path and its errors are unchanged."
     #[command(args_conflicts_with_subcommands = true)]
     Auth {
         /// Target URL where login happens (e.g. https://app.example.com).
@@ -784,7 +784,7 @@ pub enum PentestAction {
 
         /// Profile name. If --auth-numbers > 1, this is the PREFIX and final profiles
         /// are named `<profile>-1`, `<profile>-2`, etc. Use a stable name so subsequent
-        /// `cxg pentest run --auth <profile>` invocations can reload it.
+        /// `bravos-cxg pentest run --auth <profile>` invocations can reload it.
         ///
         /// Required for interactive capture (no subcommand).
         #[arg(long)]
@@ -824,7 +824,7 @@ pub enum PentestAction {
         /// Custom HTTP header `NAME:VALUE` sent on every outbound request from this
         /// profile's browser context — including login, every scan probe, every health
         /// check. Repeatable for multiple headers. Saved with the profile so future
-        /// `cxg pentest run --auth <profile>` invocations reuse them automatically.
+        /// `bravos-cxg pentest run --auth <profile>` invocations reuse them automatically.
         ///
         /// Use case: WAF-bypass tokens granted by infra (e.g. `x-test-automation`),
         /// internal-test headers, custom forwarding hints.
@@ -868,7 +868,7 @@ pub enum PentestAction {
         /// session state instead of a browser's.
         ///
         /// Auth capture does not support Tauri. Its source map and optional in-process
-        /// proof need no captured profile; select tauri on `cxg pentest run` instead.
+        /// proof need no captured profile; select tauri on `bravos-cxg pentest run` instead.
         // @comment -- "selects which substrate auth capture launches against; an unknown value is rejected by clap so a typo can never silently downgrade a desktop capture to a web capture"
         // requires_if (not required_if_eq on app_cmd) is deliberate: clap's required_if_eq/
         // required_unless validation path skips the conflicts_with escape hatch, so pairing it
@@ -881,7 +881,7 @@ pub enum PentestAction {
         /// Command that launches the desktop app, e.g. "npm run electron:dev".
         ///
         /// Required with `--target-type electron` unless `--app-binary` is given.
-        /// cxg appends `--remote-debugging-port` and a per-identity `--user-data-dir`.
+        /// bravos-cxg appends `--remote-debugging-port` and a per-identity `--user-data-dir`.
         // @comment -- "operator-supplied launch command forwarded to the orchestrator, which splits and executes it as a child process per identity"
         // @g.source (#operator_app_cmd) -- "command string supplied by the operator on the command line"
         #[arg(long, conflicts_with = "app_binary")]
@@ -896,7 +896,7 @@ pub enum PentestAction {
 
         /// Non-interactive CI subcommand (`import` or `verify`). Absent = interactive
         /// capture using the flags above.
-        // @comment -- "optional so bare `cxg pentest auth --target ... --profile ...` still means interactive capture; present it routes to the browser-free import/verify paths auth.py exposes for CI"
+        // @comment -- "optional so bare `bravos-cxg pentest auth --target ... --profile ...` still means interactive capture; present it routes to the browser-free import/verify paths auth.py exposes for CI"
         #[command(subcommand)]
         auth_sub: Option<AuthSubcommand>,
 
@@ -908,7 +908,7 @@ pub enum PentestAction {
     /// List saved auth profiles under ~/.cert-x-gen/auth/
     ///
     /// Shows profile name, label, target URL, and whether extra_headers are present.
-    /// Useful before running `cxg pentest run --auth <name>` to confirm which profile
+    /// Useful before running `bravos-cxg pentest run --auth <name>` to confirm which profile
     /// you'll be scanning as.
     AuthList {
         /// Read saved profiles from this directory.
@@ -925,7 +925,7 @@ pub enum PentestAction {
     /// in the audit log header.
     ///
     /// Example:
-    ///     cxg pentest scope-init -o my-engagement-scope.yaml
+    ///     bravos-cxg pentest scope-init -o my-engagement-scope.yaml
     ScopeInit {
         /// Output file path. Default: scope.yaml in the current directory.
         #[arg(short, long, default_value = "scope.yaml")]
@@ -936,7 +936,7 @@ pub enum PentestAction {
     ///
     /// Targets: web and Electron use live probes. Tauri maps IPC commands and JSON
     /// capability grants from source, correlated with the GuardLink threat model.
-    /// Install with `cxg pentest install` and generate `whitebox/findings.sarif`
+    /// Install with `bravos-cxg pentest install` and generate `whitebox/findings.sarif`
     /// with `guardlink sarif . -p my-app -o whitebox/findings.sarif` in the app repository.
     /// Tauri requires --codebase; no --target, --auth or app launch command is needed.
     /// Keep the default --template-lang js: the legacy py pipeline rejects Tauri.
@@ -953,7 +953,7 @@ pub enum PentestAction {
     ///   [2]  LLM-rank hypotheses against --goal + profile coverage; AI generates JS
     ///        templates that read source via Claude/Codex/Gemini's own Read/Grep tools
     ///   [3]  Load + statically validate templates (`validator.py`)
-    ///   [4]  Open N parallel authenticated Chromium contexts; inject the cxg JS bridge
+    ///   [4]  Open N parallel authenticated Chromium contexts; inject the bravos-cxg JS bridge
     ///   [5]  Run each template; triage findings (CONFIRMED / REFUTED / AMBIGUOUS);
     ///        mutate-and-retry on payload-fixable AMBIGUOUS, skip environment-bound
     ///   [6]  Write `report.json` and `audit.jsonl` to --session-dir
@@ -964,30 +964,30 @@ pub enum PentestAction {
     ///
     /// Examples:
     ///     # Single-profile read-only scan with default settings
-    ///     cxg pentest run --codebase ./repo --target http://localhost:8000 \
+    ///     bravos-cxg pentest run --codebase ./repo --target http://localhost:8000 \
     ///       --auth admin --ai --ai-provider claude
     ///
     ///     # Two identities for IDOR/chained-auth, AI off → built-in probes only
-    ///     cxg pentest run --codebase ./repo --target http://localhost:8000 \
+    ///     bravos-cxg pentest run --codebase ./repo --target http://localhost:8000 \
     ///       --auth victim,attacker
     ///
     ///     # Verify mitigations only (skips unmitigated threats so you can confirm
     ///     # declared defenses hold at runtime). Useful for well-annotated codebases.
-    ///     cxg pentest run --codebase ./repo --target https://staging.app \
+    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
     ///       --auth pentest --ai --ai-provider claude \
     ///       --mitigation-mode mitigated --max-templates 16
     ///
-    ///     # SSRF testing against a canary cxg OWNS — it registers the interactsh
+    ///     # SSRF testing against a canary bravos-cxg OWNS — it registers the interactsh
     ///     # session and polls it, so a callback becomes a confirmed finding
-    ///     cxg pentest run --codebase ./repo --target https://staging.app \
+    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
     ///       --auth pentest --ai --ai-provider claude \
     ///       --oast-interactsh \
     ///       --goal "verify SSRF on /slack/proxy via OAST callback"
     ///
-    ///     # Same probes, but against a canary cxg can only inject into (e.g. a Burp
+    ///     # Same probes, but against a canary bravos-cxg can only inject into (e.g. a Burp
     ///     # Collaborator host). Templates build the URL; YOU read the hit in
-    ///     # Collaborator. Findings stay unconfirmed as far as cxg is concerned.
-    ///     cxg pentest run --codebase ./repo --target https://staging.app \
+    ///     # Collaborator. Findings stay unconfirmed as far as bravos-cxg is concerned.
+    ///     bravos-cxg pentest run --codebase ./repo --target https://staging.app \
     ///       --auth pentest --ai --ai-provider claude \
     ///       --oast c4ca4238a0b92.oastify.com \
     ///       --goal "test SSRF on /slack/proxy; check Collaborator for callbacks"
@@ -1001,7 +1001,7 @@ pub enum PentestAction {
     ///   3 → scan was hard-killed (5xx streak, scope violation) OR, under
     ///       `--no-restart`, a desktop target died mid-scan and was not relaunched
     ///   4 → mis-specified run, refused at pre-flight before any probing: a
-    ///       `--scope-file` cxg cannot read (missing, unreadable, invalid YAML,
+    ///       `--scope-file` bravos-cxg cannot read (missing, unreadable, invalid YAML,
     ///       not a mapping, empty file, or PyYAML absent), `--scope-file` with
     ///       `--template-lang py`, `--target-type electron` without `--app-cmd`/
     ///       `--app-binary`, `--oast` together with `--oast-interactsh`, or an auth
@@ -1108,7 +1108,7 @@ pub struct PentestRunArgs {
     pub creds_file: Option<PathBuf>,
 
     /// Template language. `js` (default): AI generates copy-paste-runnable JS
-    /// templates that drive the cxg JS bridge — recommended for all interactive
+    /// templates that drive the bravos-cxg JS bridge — recommended for all interactive
     /// pentests. `py`: Python probe path (legacy) — only built-in probes in
     /// `pentest/payloads/`, no AI generation.
     #[arg(
@@ -1151,7 +1151,7 @@ pub struct PentestRunArgs {
     /// artifacts, dependencies, disabled templates and skeleton directories.
     /// Scanner templates are refused: convert them separately with
     /// `guardlink translate --from <template> --contract probe` using a GuardLink
-    /// version that supports probe translation. cxg never converts on replay.
+    /// version that supports probe translation. bravos-cxg never converts on replay.
     ///
     /// A template carrying no `// @attach_scheme: path` header is WITHHELD — never
     /// executed — and named in a `templates_withheld` caveat in report.json, because
@@ -1331,16 +1331,16 @@ pub struct PentestRunArgs {
     #[arg(long, requires = "client_cert")]
     pub client_key: Option<PathBuf>,
 
-    /// An external out-of-band callback host cxg can INJECT INTO but cannot read
+    /// An external out-of-band callback host bravos-cxg can INJECT INTO but cannot read
     /// back (Burp Collaborator, a canary you host, an interactsh domain you
     /// generated yourself). Exposed to templates as `cxg.oast.url(label, scheme?)`
-    /// so payloads carry a callback URL — but cxg never learns whether it fired,
+    /// so payloads carry a callback URL — but bravos-cxg never learns whether it fired,
     /// so nothing here confirms anything: blind probes (SSRF, blind SQLi, blind
     /// XXE, blind cmd-injection) still fall back to status-code heuristics and
     /// timing, and the AI prompt is instructed to mark them `confirmed=false`.
     /// Reading the callback is the operator's job, in their own tooling.
     ///
-    /// Want cxg to do the confirming? Use `--oast-interactsh` instead.
+    /// Want bravos-cxg to do the confirming? Use `--oast-interactsh` instead.
     ///
     /// Example: `--oast c4ca4238a0b923820dcc.oastify.com`
     ///
@@ -1348,7 +1348,7 @@ pub struct PentestRunArgs {
     /// `interactsh-client` in another terminal first and paste the hostname it
     /// prints — that terminal is the only place these callbacks become visible.
     ///
-    /// (With `--oast-interactsh` there is no second terminal: cxg is the client.)
+    /// (With `--oast-interactsh` there is no second terminal: bravos-cxg is the client.)
     // @comment -- "operator-supplied callback host injected into payloads; kept exactly as it was, value and all, because every existing invocation and every template calling cxg.oast.url() depends on it"
     // @comment -- "help text deliberately no longer claims 'definitive blind-vuln confirmation': cxg holds no session for a host it was merely handed, so it cannot poll it, and an operator who read the old wording would take an unconfirmed finding for a confirmed one"
     #[arg(
@@ -1360,18 +1360,18 @@ pub struct PentestRunArgs {
     )]
     pub oast: Option<String>,
 
-    /// Register an interactsh session cxg OWNS and poll it — the mode that can
-    /// actually confirm a blind vulnerability. Because cxg registered the session
+    /// Register an interactsh session bravos-cxg OWNS and poll it — the mode that can
+    /// actually confirm a blind vulnerability. Because bravos-cxg registered the session
     /// it holds the correlation id, so templates can call `cxg.oast.poll(label)`,
     /// read the interactions back in-band, and a callback becomes a genuine
-    /// `confirmed=true` finding with the interaction recorded as evidence. cxg is
+    /// `confirmed=true` finding with the interaction recorded as evidence. bravos-cxg is
     /// the interactsh client here; you do not run one alongside it.
     ///
     /// The optional value is the interactsh server to register against; omit it to
     /// use interactsh's default public servers.
     ///
     /// Mutually exclusive with `--oast`. Two canaries would split payloads between
-    /// a host cxg can poll and one it cannot, so "was this confirmed?" would have
+    /// a host bravos-cxg can poll and one it cannot, so "was this confirmed?" would have
     /// no single answer per finding.
     ///
     /// Examples: `--oast-interactsh` (default servers), or
@@ -1392,14 +1392,14 @@ pub struct PentestRunArgs {
     )]
     pub oast_interactsh: Option<String>,
 
-    /// Host a built-in OAST callback cxg OWNS and poll it, bound to an interface
+    /// Host a built-in OAST callback bravos-cxg OWNS and poll it, bound to an interface
     /// the TARGET can reach rather than to loopback — the mode that confirms a
     /// blind vulnerability (SSRF, XXE, command injection, SSTI, NoSQL, LDAP,
     /// deserialization) against a target with no internet egress, such as an
     /// `env up` sandbox or internal staging, where `--oast-interactsh` cannot
     /// (its public servers need egress) and `--oast` cannot be read back.
     ///
-    /// cxg holds the listener, so templates call `cxg.oast.poll(label)` and a
+    /// bravos-cxg holds the listener, so templates call `cxg.oast.poll(label)` and a
     /// callback becomes a `confirmed=true` finding with the interaction as
     /// evidence. The label rides in the URL path (`http://<host>/<label>`), not a
     /// subdomain, because the bind address has no wildcard DNS under it.
@@ -1465,7 +1465,7 @@ pub struct PentestRunArgs {
     /// the `#[tauri::command]` handlers, their `generate_handler!` registration, and
     /// the `capabilities/*.json` grants — and correlate it against the guardlink
     /// threat model. This is a source-surface MAP, not a live probe: a Tauri app
-    /// exposes no CDP endpoint on macOS or Linux, so cxg cannot drive its webview the
+    /// exposes no CDP endpoint on macOS or Linux, so bravos-cxg cannot drive its webview the
     /// way it drives an Electron renderer. `--target` is not required for it, and the
     /// default report carries an `enumerated_not_live_probed` caveat. No command is
     /// confirmed or refuted unless `--tauri-prove` opts into the in-process harness.
@@ -1473,10 +1473,10 @@ pub struct PentestRunArgs {
     ///
     /// EXAMPLES:
     ///
-    ///     cxg pentest run --target-type electron --app-cmd "npm run electron:dev" \
+    ///     bravos-cxg pentest run --target-type electron --app-cmd "npm run electron:dev" \
     ///       --codebase ./app-repo --target https://api.example.com --auth desk-1,desk-2
     ///
-    ///     cxg pentest run --target-type tauri --codebase ./app-repo
+    ///     bravos-cxg pentest run --target-type tauri --codebase ./app-repo
     // @comment -- "selects which substrate the orchestrator uses; an unknown value is rejected by clap so a typo can never silently downgrade a desktop scan to a web scan, nor a web scan to a source-only tauri map"
     // requires_if (not required_if_eq on app_cmd) is deliberate: clap's required_if_eq/
     // required_unless validation path skips the conflicts_with escape hatch, so pairing it
@@ -1500,7 +1500,7 @@ pub struct PentestRunArgs {
     /// Command that launches the desktop app, e.g. "npm run electron:dev".
     ///
     /// Required with `--target-type electron` unless `--app-binary` is given.
-    /// cxg appends `--remote-debugging-port` and a per-identity `--user-data-dir`.
+    /// bravos-cxg appends `--remote-debugging-port` and a per-identity `--user-data-dir`.
     // @comment -- "operator-supplied launch command forwarded to the orchestrator, which splits and executes it as a child process per identity"
     // @g.source (#operator_app_cmd) -- "command string supplied by the operator on the command line"
     #[arg(
@@ -1527,7 +1527,7 @@ pub struct PentestRunArgs {
 
     /// Additionally scan a real installation directory for data at rest.
     ///
-    /// By default host probes read only the isolated user-data directories cxg
+    /// By default host probes read only the isolated user-data directories bravos-cxg
     /// created itself. Pass this to opt in to scanning an existing install.
     // @comment -- "opt-in expansion of host-probe scan scope beyond cxg-created directories, since reading an operator's real install is host-level access"
     #[arg(
@@ -1573,11 +1573,11 @@ pub struct PentestRunArgs {
     pub tauri_prove_timeout: u64,
 
     /// Run cross-site probes (CSRF, CORS, clickjacking) from a loopback origin
-    /// cxg controls, in the same browsing context as the identity under test.
+    /// bravos-cxg controls, in the same browsing context as the identity under test.
     ///
     /// Without this, those classes are reported as NOT PROBED rather than tested
     /// from the target's own origin. A same-origin probe of them is unsound: an
-    /// app defended only by an Origin check accepts cxg's own-origin request, so
+    /// app defended only by an Origin check accepts bravos-cxg's own-origin request, so
     /// the probe confirms an attack a real cross-site attacker could never land.
     // @comment -- "Opt-in because it binds a listening socket on the operator's machine and performs REAL cross-site state changes against their application. Both are consequences an operator should choose rather than discover, which is why this is a flag and not a default even though it strictly improves verdict quality."
     #[arg(
@@ -1618,7 +1618,7 @@ pub struct PentestRunArgs {
 
     /// Let a probe hand a fact it discovered to a later probe.
     ///
-    /// Templates declare `@provides: <name>` / `@requires_artifact: <name>`; cxg
+    /// Templates declare `@provides: <name>` / `@requires_artifact: <name>`; bravos-cxg
     /// orders providers before consumers and passes the value through a per-run
     /// store. Edges are also derived automatically from guardlink `@flows`.
     // @comment -- "Opt-in because it CHANGES TEMPLATE ORDER: a consumer waits for its provider, and one that declares an artifact nobody provides is skipped rather than run. With the flag off the order is the plain destructive_priority sort it has always been, so an existing run is unaffected."
@@ -1723,7 +1723,7 @@ pub struct PentestRunArgs {
 
     /// Permit native gRPC over HTTP/2, for services with no gRPC-Web proxy in
     /// front of them. Requires grpcio. The call carries the identity's
-    /// --header values as gRPC metadata; cxg cannot borrow the browser
+    /// --header values as gRPC metadata; bravos-cxg cannot borrow the browser
     /// session on this transport.
     // @comment -- "Permission, distinct from the substrate capability that says a native gRPC call is POSSIBLE from this process. cxg.grpc dials a host:port from outside the browser where no same-origin policy contains it, so an operator opts into that reach rather than inheriting it from --target-type. Without it, hypotheses whose route is a gRPC method go to review_only_threats instead of consuming a template slot they could never conclude."
     // @comment -- "NOT the switch for gRPC-Web, which is an ordinary HTTP POST cxg.raw already sends on every run with no flag. This covers a BARE gRPC service, which nothing in cxg could reach at all before."
@@ -1855,7 +1855,7 @@ pub struct ProbeInputs {
     )]
     pub codebase: PathBuf,
 
-    /// Comma-separated auth profile names saved with `cxg auth` or `cxg pentest auth`.
+    /// Comma-separated auth profile names saved with `bravos-cxg auth` or `bravos-cxg pentest auth`.
     /// Scanner templates in any language test as these through
     /// `CERT_X_GEN_IDENTITIES`, and may use no other saved profile.
     /// Probes that need multiple identities (IDOR cross-user, session-replay-against-
@@ -1875,12 +1875,12 @@ pub struct ProbeInputs {
 
     /// Path to scope.yaml. Default: safe permissive defaults (any URL, GET/POST/HEAD/
     /// OPTIONS, 30 reqs/endpoint, 1500 reqs total, kill on 8-streak 5xx).
-    /// Generate one with `cxg pentest scope-init`.
+    /// Generate one with `bravos-cxg pentest scope-init`.
     ///
     /// If this flag is given and the file cannot be read — path does not exist,
     /// unreadable, invalid YAML, not a mapping, empty, or PyYAML not installed —
     /// the run is REFUSED with exit 4. It does not fall back to the defaults:
-    /// a bound cxg cannot read is not the same as no bound. Omitting the flag
+    /// a bound bravos-cxg cannot read is not the same as no bound. Omitting the flag
     /// entirely is the supported way to run on the defaults.
     ///
     /// An empty value never reaches that check and is not ignored either:
@@ -1905,7 +1905,7 @@ pub struct ProbeInputs {
     /// Read auth profiles from this directory instead of ~/.cert-x-gen/auth.
     ///
     /// A CI pipeline restores a bundle of profiles (imported via
-    /// `cxg pentest auth import --auth-dir <dir>`) into its own directory and
+    /// `bravos-cxg pentest auth import --auth-dir <dir>`) into its own directory and
     /// points the run at the same directory here, so pre-flight, the engine, and
     /// the health monitor all read the restored bundle rather than the operator's
     /// home store.
@@ -1943,23 +1943,23 @@ pub enum AuthSubcommand {
     /// The CI-replay primitive: a human captures a session once locally (SSO, MFA and
     /// all), exports the Playwright storage_state, and every pipeline run injects it
     /// here without a display or a human. The written profile is byte-for-byte what an
-    /// interactive capture produces, so a later `cxg pentest run --auth <profile>`
+    /// interactive capture produces, so a later `bravos-cxg pentest run --auth <profile>`
     /// cannot tell an imported profile from a captured one.
     ///
     /// Examples:
     ///     # From a file on disk
-    ///     cxg pentest auth import --profile pentest --target https://staging.app \
+    ///     bravos-cxg pentest auth import --profile pentest --target https://staging.app \
     ///       --storage-state ./pentest.storage.json
     ///
     ///     # From stdin (a CI secret piped straight in, never written to disk in the clear)
-    ///     cat "$SESSION_SECRET" | cxg pentest auth import --profile pentest \
+    ///     cat "$SESSION_SECRET" | bravos-cxg pentest auth import --profile pentest \
     ///       --target https://staging.app --storage-state -
     ///
     ///     # From the base64 env var, into a restored bundle dir, CI-strict
-    ///     cxg pentest auth import --profile pentest --target https://staging.app \
+    ///     bravos-cxg pentest auth import --profile pentest --target https://staging.app \
     ///       --auth-dir ./ci-auth --ci
     Import {
-        /// Profile name. A subsequent `cxg pentest run --auth <profile>` loads it
+        /// Profile name. A subsequent `bravos-cxg pentest run --auth <profile>` loads it
         /// exactly like a captured one.
         #[arg(long)]
         profile: String,
@@ -2039,7 +2039,7 @@ pub enum AuthSubcommand {
     /// and re-captures (or re-imports) when it fails.
     ///
     /// Example:
-    ///     cxg pentest auth verify --profile pentest || echo "session expired, re-import"
+    ///     bravos-cxg pentest auth verify --profile pentest || echo "session expired, re-import"
     Verify {
         /// Profile name to verify.
         #[arg(long)]
@@ -3009,7 +3009,7 @@ pub enum TemplateAction {
     ///
     /// CLI Security Baseline: clone cert-x-gen-templates yourself, then list
     /// templates/cli-baseline with `--tags cli`. The pack is not in this
-    /// repository's skeletons. Inspect a result with `cxg template info <template-id>`.
+    /// repository's skeletons. Inspect a result with `bravos-cxg template info <template-id>`.
     List {
         /// Filter by programming language
         #[arg(long, value_enum, value_name = "LANG")]
@@ -3081,7 +3081,7 @@ pub enum TemplateAction {
         debug: bool,
     },
 
-    /// Show the template directories used by cxg
+    /// Show the template directories used by bravos-cxg
     Pwd,
 
     /// Display the skeleton/scaffold template for a language.
@@ -3094,7 +3094,7 @@ pub enum TemplateAction {
         language: LanguageArg,
     },
 
-    /// Add a local template file into the cxg template directory
+    /// Add a local template file into the bravos-cxg template directory
     Add {
         /// Path to the template file to add
         #[arg(value_name = "FILE")]

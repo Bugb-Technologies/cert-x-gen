@@ -1,9 +1,9 @@
 //! MCP (Model Context Protocol) server for CERT-X-GEN
 //!
 //! Four tools on the scan contract: `cxg_capabilities`, `cxg_template_validate`,
-//! `cxg_run` and `cxg_result`. A run is the `cxg scan` binary itself.
-//! Run with: `cxg mcp` (stdio transport)
-//! Install with: `cxg mcp install`
+//! `cxg_run` and `cxg_result`. A run is the `bravos-cxg scan` binary itself.
+//! Run with: `bravos-cxg mcp` (stdio transport)
+//! Install with: `bravos-cxg mcp install`
 
 pub mod installer;
 pub mod server;

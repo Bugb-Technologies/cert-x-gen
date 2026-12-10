@@ -224,7 +224,7 @@ impl ScopeConfig {
 /// `scope._scope_file_refusal`: the path, the reason and the next action.
 pub fn refusal(path: &str, reason: &str) -> String {
     format!(
-        "--scope-file {path} {reason}.\n    Refusing to run: a scope file cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on cxg's built-in defaults."
+        "--scope-file {path} {reason}.\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
     )
 }
 

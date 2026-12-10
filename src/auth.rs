@@ -1,11 +1,11 @@
 //! The identity store templates read their credentials from.
 //!
 //! A template names roles (`attacker`, `victim`, `anonymous`), never secrets.
-//! `cxg auth` keeps the credentials, and a scan hands each role's credentials
+//! `bravos-cxg auth` keeps the credentials, and a scan hands each role's credentials
 //! to the template in `CERT_X_GEN_IDENTITIES`, the same way for all 12
 //! languages.
 //!
-//! The on-disk format is the one `cxg pentest auth` already writes, so a
+//! The on-disk format is the one `bravos-cxg pentest auth` already writes, so a
 //! profile imported by either command works with both:
 //!
 //! * `<dir>/<name>.meta.json`: target, `extra_headers`, `kind` and the
@@ -227,7 +227,7 @@ impl AuthStore {
 impl Profile {
     /// `sha256:<hex>` over the identity's credentials, in canonical JSON.
     ///
-    /// With a saved session this is the same value `cxg pentest auth` records
+    /// With a saved session this is the same value `bravos-cxg pentest auth` records
     /// (a hash of the storage_state alone). A headers-only identity hashes its
     /// headers. One-way: it names a session without carrying any secret.
     pub fn fingerprint(&self) -> String {

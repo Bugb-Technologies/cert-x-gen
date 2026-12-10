@@ -1,4 +1,4 @@
-//! `cxg auth`: add, import, list, verify and remove identities.
+//! `bravos-cxg auth`: add, import, list, verify and remove identities.
 //!
 //! The store itself is `cert_x_gen::auth`. Nothing here prints a header,
 //! cookie or token value: output names profiles, header names, cookie counts
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
 
-/// Run one `cxg auth` command and return the process exit code.
+/// Run one `bravos-cxg auth` command and return the process exit code.
 pub async fn run(cmd: AuthCommand) -> Result<i32> {
     let store = AuthStore::new(cmd.auth_dir);
     match cmd.action {

@@ -3,7 +3,7 @@
 This directory contains **skeleton templates** that are embedded into the `cxg` binary at compile time.
 
 These skeletons are used by:
-- `cxg template create` - Scaffold new templates in any of the 12 supported languages
+- `bravos-cxg template create` - Scaffold new templates in any of the 12 supported languages
 
 ## Detection Templates
 
@@ -16,10 +16,10 @@ Detection templates (the actual security checks) are maintained in a separate re
 ```bash
 # cxg never downloads templates: clone them yourself
 git clone https://github.com/Bugb-Technologies/cert-x-gen-templates
-cxg scan --scope example.com --template-dir ./cert-x-gen-templates/templates
+bravos-cxg scan --scope example.com --template-dir ./cert-x-gen-templates/templates
 
 # Check template status
-cxg template list
+bravos-cxg template list
 ```
 
 ### For Developers
@@ -29,7 +29,7 @@ cxg template list
 git clone https://github.com/Bugb-Technologies/cert-x-gen-templates.git
 
 # Use local templates for development
-cxg scan --scope example.com --template-dir /path/to/cert-x-gen-templates/templates
+bravos-cxg scan --scope example.com --template-dir /path/to/cert-x-gen-templates/templates
 ```
 
 ## Skeleton Files

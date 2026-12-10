@@ -309,7 +309,7 @@ pub struct Context {
     /// labels it verified in the produced artefact, keyed by that binary's
     /// path.
     ///
-    /// Populated only by `cxg scan --instrumented-manifest`, and empty
+    /// Populated only by `bravos-cxg scan --instrumented-manifest`, and empty
     /// otherwise -- which is the case that behaves exactly as cxg did before
     /// this existed. Where a record is present it is used **in preference to
     /// re-inspecting the file**: cxg passed the flags and read the artefact
@@ -319,7 +319,7 @@ pub struct Context {
     #[serde(default)]
     pub instrumentation_provenance: BTreeMap<String, Vec<String>>,
 
-    /// Profiles the operator supplied with `cxg scan --auth`. A template may
+    /// Profiles the operator supplied with `bravos-cxg scan --auth`. A template may
     /// only test as these (plus `anonymous`); asking for any other is
     /// "could not test", so a template cannot pick up a credential the
     /// operator did not hand to this run.
@@ -839,7 +839,7 @@ pub struct TemplateMetadata {
     pub runtimes: Vec<String>,
 
     /// Roles the template tests as, from `@requires_identities`: a JSON
-    /// object mapping each role to a saved `cxg auth` profile, `anonymous`
+    /// object mapping each role to a saved `bravos-cxg auth` profile, `anonymous`
     /// meaning no credentials. Kept raw; the executor parses it and records
     /// the template as skipped when it is malformed or a profile was not
     /// supplied with `--auth`.

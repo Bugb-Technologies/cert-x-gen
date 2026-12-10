@@ -1,9 +1,9 @@
 //! White-box build assist: produce an **instrumented** build of a target, or
 //! say honestly why one could not be produced.
 //!
-//! `cxg scan` inspects a binary and refuses; it never builds the target. This
+//! `bravos-cxg scan` inspects a binary and refuses; it never builds the target. This
 //! module is the deliberate opt-in on the other side of that line, reached
-//! only through the separate `cxg build --instrument` verb. Building a project
+//! only through the separate `bravos-cxg build --instrument` verb. Building a project
 //! runs that project's build system -- `build.rs`, `configure`, arbitrary
 //! `Makefile` recipes -- as the invoking user, which is a different trust
 //! decision from reading a file, and it costs minutes and gigabytes. Both are
@@ -108,7 +108,7 @@ pub fn build_system_markers_looked_for() -> Vec<String> {
     seen
 }
 
-/// What the operator asked `cxg build --instrument` to do.
+/// What the operator asked `bravos-cxg build --instrument` to do.
 #[derive(Debug, Clone)]
 pub struct InstrumentRequest {
     /// The project directory whose build system will be driven.
@@ -132,7 +132,7 @@ pub struct InstrumentRequest {
     pub build_std: bool,
 }
 
-/// The single JSON object `cxg build --instrument` prints.
+/// The single JSON object `bravos-cxg build --instrument` prints.
 ///
 /// Two shapes, distinguished by `status`, and nothing in between -- see the
 /// module documentation.
@@ -176,7 +176,7 @@ pub struct Instrumented {
     /// The instrumentation labels **read back out of the produced binary**.
     ///
     /// This is what makes the manifest evidence rather than an intention: it
-    /// is what the artefact carries, not what cxg asked for. `cxg scan
+    /// is what the artefact carries, not what cxg asked for. `bravos-cxg scan
     /// --instrumented-manifest` trusts this in preference to re-sniffing the
     /// file.
     pub instrumentation: Vec<String>,
@@ -391,8 +391,8 @@ mod tests {
         );
     }
 
-    /// The manifest is a wire format: `cxg scan --instrumented-manifest` reads
-    /// back what `cxg build --instrument` wrote, so the two shapes have to
+    /// The manifest is a wire format: `bravos-cxg scan --instrumented-manifest` reads
+    /// back what `bravos-cxg build --instrument` wrote, so the two shapes have to
     /// survive a round trip and stay distinguishable by `status` alone.
     #[test]
     fn both_manifest_shapes_round_trip_through_json() {

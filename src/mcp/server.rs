@@ -5,7 +5,7 @@
 //!   environment, auth providers, scan flags).
 //! - `cxg_template_validate`: static validation of template source or a file.
 //! - `cxg_run`: run reviewed template files against a declared target. The
-//!   run goes through the same `cxg scan` the CLI runs, so the scope route,
+//!   run goes through the same `bravos-cxg scan` the CLI runs, so the scope route,
 //!   identities and verdict ledger are identical.
 //! - `cxg_result`: read a run's result back by its id.
 //!
@@ -31,7 +31,7 @@ pub struct CapabilitiesRequest {}
 /// Parameters for `cxg_template_validate`. Give `path`, or `code` with `language`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TemplateValidateRequest {
-    /// A template file or directory to validate (runs `cxg template validate --json`)
+    /// A template file or directory to validate (runs `bravos-cxg template validate --json`)
     pub path: Option<String>,
     /// Template source code to validate
     pub code: Option<String>,
@@ -48,7 +48,7 @@ pub struct RunRequest {
     pub target: String,
     /// Template files to run (paths). Only these run.
     pub templates: Vec<String>,
-    /// Saved `cxg auth` profiles the templates may test as
+    /// Saved `bravos-cxg auth` profiles the templates may test as
     pub auth: Option<Vec<String>>,
     /// Profile store directory (default ~/.cert-x-gen/auth)
     pub auth_dir: Option<String>,
@@ -119,8 +119,9 @@ fn text(value: &Value) -> CallToolResult {
 /// Run this same binary with `args`, returning (exit code, stdout, stderr).
 // @comment -- "the MCP server runs cxg's own CLI as a child, so a tool call gets exactly the CLI's scope route, identity handling and verdict ledger; arguments are passed as a vector, never through a shell"
 async fn cxg(args: &[String]) -> Result<(i32, String, String), ErrorData> {
-    let exe = std::env::current_exe()
-        .map_err(|e| ErrorData::internal_error(format!("cannot find the cxg binary: {e}"), None))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        ErrorData::internal_error(format!("cannot find the bravos-cxg binary: {e}"), None)
+    })?;
     let output = tokio::process::Command::new(exe)
         .args(["--disable-update-check", "--no-color"])
         .args(args)
@@ -129,7 +130,7 @@ async fn cxg(args: &[String]) -> Result<(i32, String, String), ErrorData> {
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| ErrorData::internal_error(format!("cxg did not start: {e}"), None))?;
+        .map_err(|e| ErrorData::internal_error(format!("bravos-cxg did not start: {e}"), None))?;
     Ok((
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -353,7 +354,7 @@ impl CxgMcpServer {
         let Some(report) = report else {
             return Ok(text(&json!({
                 "run_id": run_id, "exit_code": code,
-                "error": "cxg wrote no report",
+                "error": "bravos-cxg wrote no report",
                 "stderr": stderr.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>(),
             })));
         };
@@ -390,7 +391,7 @@ impl ServerHandler for CxgMcpServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
             instructions: Some(
-                "cxg runs security test templates (in any of 12 languages) that you or GuardLink \
+                "bravos-cxg runs security test templates (in any of 12 languages) that you or GuardLink \
                  translate wrote, against a target the person declared, and returns an honest \
                  verdict for each: confirmed, refuted, or could not test with a reason. It calls \
                  no model and writes no template. Start with cxg_capabilities. Check a template \

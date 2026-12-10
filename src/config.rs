@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn test_generated_config_has_no_sandbox_section() {
-        // `cxg config generate` serializes Config::default(); it must not put the
+        // `bravos-cxg config generate` serializes Config::default(); it must not put the
         // section back into every new config file.
         let yaml = serde_yaml::to_string(&Config::default()).expect("serialize");
         assert!(

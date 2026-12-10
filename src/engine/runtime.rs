@@ -8,14 +8,14 @@
 //! "could not test", never as "refuted" or as a scan error.
 //!
 //! The lookup is a `PATH` search, not an execution. A declared name is never
-//! run here; only `cxg capabilities` asks a language runtime for its version.
+//! run here; only `bravos-cxg capabilities` asks a language runtime for its version.
 
 use crate::types::TemplateLanguage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// Every language, in the order `cxg capabilities` reports them.
+/// Every language, in the order `bravos-cxg capabilities` reports them.
 pub const LANGUAGES: [TemplateLanguage; 12] = [
     TemplateLanguage::Yaml,
     TemplateLanguage::Python,
