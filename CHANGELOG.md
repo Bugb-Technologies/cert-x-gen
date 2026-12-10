@@ -40,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method it measured, and only when one finding claims it; otherwise the verdict names the
   binding that failed. When a kit declared another class, the SQL-injection oracle that fired
   relabels the finding (`oracle_routed_from`, `original_claim`).
+- Native kit runtime: `cxg.oracle` (marker, content, redirect, cors, massAssign, userEnum,
+  ipHeader, bizLogic and excludedRecords), ported from `pentest/class_oracles.py` and
+  `pentest/excluded_records_oracle.py`. cxg chooses every nonce, marker, redirect host,
+  attacker Origin and absent account, and the proofs for SSTI, command injection, SSRF, XXE,
+  path traversal, open redirect, CORS, mass assignment, user enumeration, IP-header bypass
+  and business logic now read those records. `excludedRecords` reads each arm with that
+  identity's own credentials at the service origin, and a filtered list can refute a
+  cross-identity claim with no refusal to observe. Triage now also applies the engine's
+  missing-authentication verdict as Python does: a guest refused where the entitled control
+  was served is a proven mitigation, no longer held as ambiguous.
 
 - `cxg capabilities [--json]` reports the template contract version (1), each of the 12
   languages with its runtime and whether it is installed, the verdicts and which of them

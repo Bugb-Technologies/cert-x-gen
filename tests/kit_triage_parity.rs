@@ -34,6 +34,8 @@ fn rust_triage_matches_python_on_every_vector() {
             session_liveness: serde_json::from_value(fx["liveness"][ix(4)].clone()).unwrap(),
             http_interference: serde_json::from_value(fx["interference"][ix(5)].clone()).unwrap(),
             oracle_binding_failure: None,
+            missing_authn: None,
+            excluded_records: None,
         };
         let got = classify(&finding, &ctx);
         // A fired engine oracle may relabel the finding: Python leaves the proven class in
@@ -293,4 +295,250 @@ fn oracle_endpoint_binding_matches_python() {
         wrong.join("\n")
     );
     assert!(rows.len() > 200);
+}
+
+fn fixture() -> Value {
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/kit-triage/vectors.json"
+    ))
+    .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn class_oracle_proofs_match_python() {
+    let fx = fixture();
+    let c = &fx["class_oracle"];
+    let vectors = c["vectors"].as_array().unwrap();
+    assert!(vectors.len() > 500, "the fixture shrank: {}", vectors.len());
+    let mut mismatches = Vec::new();
+    let mut proven = 0;
+    for v in vectors {
+        let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
+        finding.insert(
+            "evidence".into(),
+            c["evidences"][v[0].as_u64().unwrap() as usize].clone(),
+        );
+        finding.insert("vuln_class".into(), v[1].clone());
+        finding.insert("confirmed".into(), v[2].clone());
+        let got = classify(&finding, &Context::default());
+        let want = json!([
+            v[3],
+            fx["reasons"][v[4].as_u64().unwrap() as usize],
+            v[5],
+            v[6],
+            v[7],
+            v[8]
+        ]);
+        let have = json!([
+            got.kind,
+            got.reason,
+            got.reason_kind,
+            got.proof_status.as_str(),
+            got.routed_to
+                .clone()
+                .map(Value::from)
+                .unwrap_or_else(|| v[1].clone()),
+            if got.routed_to.is_some() {
+                v[1].clone()
+            } else {
+                Value::Null
+            }
+        ]);
+        if want[0] == "confirmed" && want[3] == "proven" {
+            proven += 1;
+        }
+        if have != want {
+            mismatches.push(format!(
+                "finding {}\n  python {want}\n  rust   {have}",
+                Value::Object(finding)
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} differ; first ones:\n{}",
+        mismatches.len(),
+        vectors.len(),
+        mismatches[..mismatches.len().min(6)].join("\n")
+    );
+    assert!(proven > 20, "only {proven} class-oracle proofs");
+}
+
+#[test]
+fn missing_authn_and_filtered_list_verdicts_match_python() {
+    let fx = fixture();
+    let c = &fx["context"];
+    let vectors = c["vectors"].as_array().unwrap();
+    assert!(
+        vectors.len() > 5000,
+        "the fixture shrank: {}",
+        vectors.len()
+    );
+    let pick = |name: &str, i: &Value| {
+        Some(c[name][i.as_u64().unwrap() as usize].clone()).filter(|v| !v.is_null())
+    };
+    let mut mismatches = Vec::new();
+    for v in vectors {
+        let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
+        finding.insert(
+            "evidence".into(),
+            c["evidences"][v[0].as_u64().unwrap() as usize].clone(),
+        );
+        finding.insert("vuln_class".into(), v[1].clone());
+        finding.insert("confirmed".into(), v[2].clone());
+        let ctx = Context {
+            refusal_control: Some(fx["controls"][v[3].as_u64().unwrap() as usize].clone())
+                .filter(|c| !c.is_null()),
+            session_liveness: serde_json::from_value(
+                fx["liveness"][v[4].as_u64().unwrap() as usize].clone(),
+            )
+            .unwrap(),
+            missing_authn: pick("missing_authn", &v[5]),
+            excluded_records: pick("excluded_records", &v[6]),
+            oracle_binding_failure: pick("binding_failures", &v[7])
+                .map(|f| f.as_str().unwrap().to_string()),
+            ..Default::default()
+        };
+        let got = classify(&finding, &ctx);
+        let want = json!([
+            v[8],
+            fx["reasons"][v[9].as_u64().unwrap() as usize],
+            v[10],
+            v[11]
+        ]);
+        let have = json!([
+            got.kind,
+            got.reason,
+            got.reason_kind,
+            got.proof_status.as_str()
+        ]);
+        if have != want {
+            mismatches.push(format!(
+                "finding {} vector {v}\n  python {want}\n  rust   {have}",
+                Value::Object(finding)
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} differ; first ones:\n{}",
+        mismatches.len(),
+        vectors.len(),
+        mismatches[..mismatches.len().min(6)].join("\n")
+    );
+}
+
+#[test]
+fn the_class_oracle_evaluators_match_python() {
+    use cert_x_gen::kit_runtime::{class_oracle as co, excluded_records as ero};
+    let fx = fixture();
+    let cases = fx["class_oracle"]["evaluators"].as_array().unwrap();
+    assert!(cases.len() > 80, "the fixture shrank: {}", cases.len());
+    let mut wrong = Vec::new();
+    for case in cases {
+        let a = case[1].as_array().unwrap();
+        let s = |i: usize| a[i].as_str().unwrap_or_default();
+        let got: Value = match case[0].as_str().unwrap() {
+            "marker" => json!({"ok": co::evaluate_marker_echo(s(0), s(1), s(2), s(3), s(4))}),
+            "content" => {
+                json!({"ok": co::evaluate_content_readback(s(0), s(1), s(2), s(3), s(4), s(5))})
+            }
+            "redirect" => json!({"ok": co::evaluate_open_redirect(s(0), s(1), &a[2])}),
+            "authority" => json!({"ok": {"authority": co::location_authority(s(0))}}),
+            "cors" => json!({"ok": co::evaluate_cors(a[0].as_str(), a[1].as_str(), s(2))}),
+            "massAssign" => {
+                let readback = if a[1] == true { Ok(&a[0]) } else { Err(s(2)) };
+                json!({"ok": co::evaluate_mass_assignment(readback, s(3), s(4))})
+            }
+            "userEnum" => json!({"ok": co::evaluate_user_enumeration(
+                s(0), &a[1], s(2), &a[3], s(4), s(5))}),
+            "ipHeader" => json!({"ok": co::evaluate_ip_header_bypass(&a[0], &a[1], s(2), s(3))}),
+            "bizLogic" => {
+                let readback = if a[2] == true { Ok(&a[0]) } else { Err(s(3)) };
+                match co::evaluate_business_logic(readback, s(4), &a[1]) {
+                    Ok(v) => json!({"ok": v}),
+                    Err(_) => json!({"raises": true}),
+                }
+            }
+            "extract" => json!({"ok": {"value": co::extract_field(&a[0], s(1))}}),
+            "excluded" => json!({"ok": ero::evaluate(&a[0], &a[1], &a[2], &a[3])}),
+            "combine" => {
+                let list: Vec<Value> = a[0].as_array().unwrap().clone();
+                json!({"ok": {"value": ero::combine(&list).unwrap_or(Value::Null)}})
+            }
+            other => panic!("unknown evaluator {other}"),
+        };
+        if !same(&got, &case[2]) {
+            wrong.push(format!(
+                "{} {}\n  python {}\n  rust   {got}",
+                case[0], case[1], case[2]
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn class_oracle_binding_matches_python() {
+    use cert_x_gen::kit_runtime::oracle_bind::{binding_failure, matches_finding};
+    let fx = fixture();
+    let b = &fx["binding_origin"];
+    let target = b["target"].as_str().unwrap();
+    let observations = b["observations"].as_array().unwrap();
+    let finding = |i: &Value| {
+        b["findings"][i.as_u64().unwrap() as usize]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let mut wrong = Vec::new();
+    for row in b["matches"].as_array().unwrap() {
+        let f = finding(&row[0]);
+        let obs = &observations[row[1].as_u64().unwrap() as usize];
+        let request = obs["request"].as_object().cloned().unwrap_or_default();
+        if matches_finding(target, &f, &request) != row[2].as_bool().unwrap() {
+            wrong.push(format!(
+                "finding {f:?} request {request:?} python {}",
+                row[2]
+            ));
+        }
+    }
+    let failures = b["failures"].as_array().unwrap();
+    for row in failures {
+        let f = finding(&row[0]);
+        let seen: Vec<Value> = row[2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| observations[i.as_u64().unwrap() as usize].clone())
+            .collect();
+        let got = binding_failure(
+            target,
+            &f,
+            row[1].as_str().unwrap(),
+            &seen,
+            std::slice::from_ref(&f),
+        );
+        let have = got.map(Value::from).unwrap_or(Value::Null);
+        if have != row[3] {
+            wrong.push(format!(
+                "finding {f:?} class {} observations {}\n  python {}\n  rust   {have}",
+                row[1], row[2], row[3]
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert!(failures.iter().filter(|r| !r[3].is_null()).count() > 10);
 }

@@ -93,6 +93,12 @@ async function sendSqli(op, args, argc) {
   return await call('sqli', { sqli_op: op, args: args || {} });
 }
 
+// cxg.oracle: the engine-owned class oracles. As in the browser bridge, a kit passes one
+// args object of request shapes; the engine chooses every nonce and decides the verdict.
+const sendOracle = (op) => async function (args) {
+  return await call('oracle', { oracle_op: op, args: args || {} });
+};
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -122,6 +128,8 @@ const cxg = {
     extract: function (args) { return sendSqli('extract', args, arguments.length); },
     boolean: function (args) { return sendSqli('boolean', args, arguments.length); },
   },
+  oracle: Object.fromEntries(['marker', 'content', 'redirect', 'cors', 'massAssign',
+    'userEnum', 'ipHeader', 'bizLogic', 'excludedRecords'].map((op) => [op, sendOracle(op)])),
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

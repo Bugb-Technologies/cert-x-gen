@@ -225,7 +225,7 @@ async function cxgProbe(cxg) {
       followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
 }
 "#).unwrap();
-    fs::write(kits.join("oracle.js"), "// @id: needs-oracle\n// @vuln_class: idor\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.oracle.excludedRecords({}); return []; }\n").unwrap();
+    fs::write(kits.join("race.js"), "// @id: needs-race\n// @vuln_class: race_condition\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.race.burst({}); return []; }\n").unwrap();
     let sql_kit = |id: &str, class: &str, op: &str, args: &str, endpoint: &str| {
         format!(
             r#"// @id: {id}
@@ -392,14 +392,15 @@ async function cxgProbe(cxg) {{
     assert_eq!(record["verdict"], "confirmed");
     assert_eq!(record["control"], "alice");
     assert_eq!(record["guest_status"], 200);
-    // The guest was refused, so the kit's own "confirmed" is not promoted.
-    let closed = report["ambiguous"]
+    // The guest was refused and alice was served: the engine's own replay refutes the
+    // kit's "confirmed", as Python's classify(missing_authn=...) does.
+    let closed = report["mitigation_verifications"]
         .as_array()
         .unwrap()
         .iter()
         .find(|f| f["id"] == "private-closed")
-        .unwrap_or_else(|| panic!("private-closed is held: {report:#}"));
-    assert_eq!(closed["proof_status"], "unverified");
+        .unwrap_or_else(|| panic!("private-closed is refuted: {report:#}"));
+    assert_eq!(closed["proof_status"], "proven");
     assert_eq!(
         closed["evidence"]["_cxg_missing_authn"]["verdict"],
         "refuted"
@@ -462,13 +463,13 @@ async function cxgProbe(cxg) {{
         "{unbound:#}"
     );
     // A namespace the native runtime does not implement is skipped by name, never run.
-    assert!(status("needs-oracle").is_none());
+    assert!(status("needs-race").is_none());
     assert!(report["not_run"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["template"] == "needs-oracle"
-            && r["reason"].as_str().unwrap_or("").contains("cxg.oracle")));
+        .any(|r| r["template"] == "needs-race"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.race")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]
@@ -495,4 +496,248 @@ async function cxgProbe(cxg) {{
         "{audit}"
     );
     assert!(!audit.contains("example.com"));
+}
+
+/// The class-oracle app: `/render?t=A*B` evaluates the product (a template sink) and echoes
+/// anything else, `/next?u=H` redirects to `https://H/`, `/cors` reflects any Origin with
+/// credentials, `/api/notes` lists every identity's notes (a filtered-list IDOR),
+/// `/api/notes-fixed` lists only the caller's, and `/api/my-notes` is the caller's own list.
+fn serve_oracles() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (mut auth, mut origin) = (String::new(), String::new());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("authorization:") {
+                    auth = v.trim().to_string();
+                }
+                if lower.starts_with("origin:") {
+                    origin = line["origin:".len()..].trim().to_string();
+                }
+            }
+            let who = auth.strip_prefix("bearer ").unwrap_or("").to_string();
+            let note = |owner: &str| match owner {
+                "alice" => r#"{"id":"n1","owner":"alice"}"#,
+                _ => r#"{"id":"n2","owner":"bob"}"#,
+            };
+            let (route, query) = path.split_once('?').unwrap_or((path.as_str(), ""));
+            let value = unescape(query.split_once('=').map(|(_, v)| v).unwrap_or(""));
+            let mut extra = String::new();
+            let (code, body) = match route {
+                "/me" if !who.is_empty() => (200, "{}".to_string()),
+                "/me" => (401, "{}".to_string()),
+                "/render" => {
+                    let product = value.split_once('*').and_then(|(a, b)| {
+                        Some(a.trim().parse::<u128>().ok()? * b.trim().parse::<u128>().ok()?)
+                    });
+                    (
+                        200,
+                        format!("Hello {}", product.map(|p| p.to_string()).unwrap_or(value)),
+                    )
+                }
+                "/next" => {
+                    extra = format!("Location: https://{value}/\r\n");
+                    (302, "{}".to_string())
+                }
+                "/cors" => {
+                    extra = format!(
+                        "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\n"
+                    );
+                    (200, "{}".to_string())
+                }
+                "/api/notes" if !who.is_empty() => {
+                    (200, format!("[{},{}]", note("alice"), note("bob")))
+                }
+                "/api/notes-fixed" | "/api/my-notes" if !who.is_empty() => {
+                    (200, format!("[{}]", note(&who)))
+                }
+                _ => (404, "{}".to_string()),
+            };
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn the_engine_owned_class_oracles_decide_in_the_native_runtime() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve_oracles();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    let kit = |id: &str, class: &str, call: &str, endpoint: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: {class}
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const r = await cxg.oracle.{call};
+  return [{{id: '{id}', vuln_class: '{class}', confirmed: true, endpoint: '{endpoint}', description: 'oracle',
+    evidence: {{outcome: 'confirmed', saw: r.observed === true || r.verdict === 'confirmed'}}}}];
+}}
+"#
+        )
+    };
+    let notes = |subject: &str| {
+        format!(
+            "excludedRecords({{attacker: cxg.identities.attacker.index, \
+             subject: {{request: {{path: '{subject}', headers: {{Authorization: 'Bearer alice'}}}}, records: {{key: 'id'}}}}, \
+             entitled: {{request: {{path: '/api/my-notes'}}, records: {{key: 'id'}}}}, \
+             reference: {{as: cxg.identities.owner.index, request: {{path: '/api/my-notes'}}, records: {{key: 'id'}}}}}})"
+        )
+    };
+    for (file, body) in [
+        (
+            "ssti.js",
+            kit(
+                "ssti",
+                "ssti",
+                "marker({inject: {path: '/render?t=__CXG_A__*__CXG_B__'}, control: {path: '/render?t=guest'}, channel: 'ssti_eval'})",
+                "GET /render",
+            ),
+        ),
+        (
+            "echo.js",
+            kit(
+                "echo",
+                "ssti",
+                "marker({inject: {path: '/render?t=__CXG_A__'}, control: {path: '/render?t=guest'}, channel: 'ssti_eval'})",
+                "GET /render",
+            ),
+        ),
+        (
+            "redirect.js",
+            kit(
+                "redirect",
+                "open_redirect",
+                "redirect({request: {path: '/next?u=__CXG_REDIR__'}})",
+                "GET /next",
+            ),
+        ),
+        (
+            "cors.js",
+            kit(
+                "cors",
+                "cors_misconfiguration",
+                "cors({request: {path: '/cors', headers: {Origin: 'https://kit.example'}}})",
+                "GET /cors",
+            ),
+        ),
+        (
+            "leak.js",
+            kit("leak", "idor", &notes("/api/notes"), "GET /api/notes"),
+        ),
+        (
+            "fixed.js",
+            kit(
+                "fixed",
+                "idor",
+                &notes("/api/notes-fixed"),
+                "GET /api/notes-fixed",
+            ),
+        ),
+    ] {
+        fs::write(kits.join(file), body).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .arg("--output")
+        .arg(home.path().join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let find = |ledger: &str, id: &str| {
+        report[ledger]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is not in {ledger}: {report:#}"))
+    };
+    // The sink computed the engine's product, which no request carried.
+    let ssti = find("confirmed_findings", "ssti");
+    assert_eq!(ssti["proof_status"], "proven");
+    assert_eq!(ssti["evidence"]["_cxg_marker_oracle"][0]["observed"], true);
+    // An echo of one operand is not the product: the kit's own claim is not promoted.
+    let echo = find("ambiguous", "echo");
+    assert_eq!(echo["evidence"]["_cxg_marker_oracle"][0]["observed"], false);
+    // The Location names the host cxg chose, not one the kit guessed.
+    let redirect = find("confirmed_findings", "redirect");
+    let record = &redirect["evidence"]["_cxg_redirect_oracle"][0];
+    assert_eq!(record["observed"], true);
+    assert!(record["expected_host"]
+        .as_str()
+        .unwrap()
+        .ends_with(".redirect.example"));
+    // The kit's own Origin is replaced by the engine's attacker origin.
+    let cors = find("confirmed_findings", "cors");
+    let record = &cors["evidence"]["_cxg_cors_oracle"][0];
+    assert!(record["attacker_origin"]
+        .as_str()
+        .unwrap()
+        .ends_with(".attacker.example"));
+    // bob's list carries alice's note: the filtered-list oracle confirms, though the kit
+    // wrote alice's credential into the subject request (cxg strips it).
+    let leak = find("confirmed_findings", "leak");
+    let record = &leak["evidence"]["_cxg_excluded_records"];
+    assert_eq!(record["verdict"], "confirmed", "{leak:#}");
+    assert_eq!(record["attacker"], "bob");
+    assert_eq!(record["reference_profile"], "alice");
+    assert_eq!(record["leaked_keys"][0], "n1");
+    // A list filtered to bob's own notes refutes the claim with no refusal to observe.
+    let fixed = find("mitigation_verifications", "fixed");
+    assert_eq!(fixed["proof_status"], "proven");
+    assert!(fixed["triage_reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("excluded-records oracle:"));
 }

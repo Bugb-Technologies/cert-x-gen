@@ -76,6 +76,12 @@ pub struct Context {
     /// Engine oracle observations that bound to no claimed endpoint, in words
     /// (`JsEngine._oracle_binding_failure`).
     pub oracle_binding_failure: Option<String>,
+    /// The engine's missing-authentication verdict (`missing_authn::evaluate`),
+    /// `None` when the plan did not apply.
+    pub missing_authn: Option<Value>,
+    /// The engine's filtered-list verdict (`excluded_records::combine`), `None`
+    /// when no excluded-records oracle bound to the finding.
+    pub excluded_records: Option<Value>,
 }
 
 const ENV_BOUND_SIGNALS: &[&str] = &[
@@ -479,6 +485,9 @@ pub(crate) fn py_repr(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
+            c if (c as u32) < 0x20 || (0x7f..=0xa0).contains(&(c as u32)) => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
             c => out.push(c),
         }
     }
@@ -592,6 +601,11 @@ fn auth_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
     )
 }
 
+/// `class in mutator._CROSS_IDENTITY_CLASSES`, for a canonical class name.
+pub fn is_cross_identity(class: &str) -> bool {
+    CROSS_IDENTITY_CLASSES.contains(&class)
+}
+
 /// The classes whose `mutator.py` predicate is ported here.
 fn ported(class: &str) -> bool {
     CROSS_IDENTITY_CLASSES.contains(&class)
@@ -603,6 +617,7 @@ fn ported(class: &str) -> bool {
                 | "metrics_info_disclosure"
                 | "sql_injection"
         )
+        || super::class_oracle::key_for_class(class).is_some()
 }
 
 // @comment -- "SQL injection is proven only by a measurement the engine took and stamped itself (timing separation, a database-computed marker absent from the control, or a stable non-reflected boolean differential), re-derived from the stamp's numbers rather than its observed flag; a template's slow response or reflected payload is never proof."
@@ -785,12 +800,196 @@ fn sqli_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
     )
 }
 
+// @comment -- "Each class predicate re-derives its verdict from the fields of the engine's own stamp rather than its observed flag where mutator.py does, so a stamp whose flag disagreed with its data could not promote a finding; any kit copy of the reserved key was already discarded."
+/// `mutator._class_oracle_records`: a reserved key's records, one dict or a list.
+fn class_records(ev: &Map<String, Value>, key: &str) -> Vec<Value> {
+    match evidence_value(ev, key) {
+        Some(Value::Object(o)) => vec![Value::Object(o.clone())],
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_true(o: &Map<String, Value>, k: &str) -> bool {
+    o.get(k) == Some(&Value::Bool(true))
+}
+
+/// `_marker_echo_observed` / `_content_readback_observed`, keyed on `marker` / `signature`.
+fn readback_observed(obs: &Value, owned: &str) -> bool {
+    let Some(o) = obs.as_object() else {
+        return false;
+    };
+    o.get(owned).is_some_and(truthy)
+        && is_true(o, "present_under_injection")
+        && o.get("present_in_control") == Some(&Value::Bool(false))
+        && !is_true(o, "reflected")
+}
+
+/// `_all_unsupported`: the joined reasons when every record is a genuine non-run.
+fn all_unsupported(records: &[Value]) -> Option<String> {
+    let attempts: Vec<&Map<String, Value>> = records.iter().filter_map(Value::as_object).collect();
+    if attempts.is_empty() || !attempts.iter().all(|o| is_true(o, "unsupported")) {
+        return None;
+    }
+    Some(
+        attempts
+            .iter()
+            .map(|o| {
+                o.get("reason")
+                    .filter(|v| truthy(v))
+                    .map(super::pyfmt::str_of)
+                    .unwrap_or_else(|| "the oracle could not run".into())
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+fn field_str(o: &Map<String, Value>, k: &str) -> String {
+    o.get(k)
+        .filter(|v| truthy(v))
+        .map(super::pyfmt::str_of)
+        .unwrap_or_default()
+}
+
+fn field_repr(o: &Map<String, Value>, k: &str) -> String {
+    super::pyfmt::repr_of(o.get(k).unwrap_or(&Value::Null))
+}
+
+fn field_shown(o: &Map<String, Value>, k: &str) -> String {
+    super::pyfmt::str_of(o.get(k).unwrap_or(&Value::Null))
+}
+
+/// The ported class-oracle predicates (`_ssti_proof` .. `_business_logic_proof`).
+fn class_proof(class: &str, ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    use super::class_oracle as co;
+    let proven = |reason: String| (ProofStatus::Proven, reason, "payload");
+    let oast = "cxg observed and read back an attributed OAST callback";
+    let key = co::key_for_class(class).unwrap_or_default();
+    let records = class_records(ev, key);
+    // (proven reason, unsupported name, unverified reason, OAST also proves)
+    let (hit, name, unverified, blind): (Option<String>, &str, &str, bool) = match class {
+        "ssti" | "command_injection" => {
+            let hit = records.iter().any(|o| readback_observed(o, "marker")).then(|| {
+                if class == "ssti" {
+                    "engine observed the template engine EVALUATE an engine-chosen arithmetic marker that is absent from the control and not a reflection of the request"
+                } else {
+                    "engine observed the command sink ECHO an engine-chosen arithmetic marker that is absent from the control and not a reflection of the request"
+                }
+                .to_string()
+            });
+            if class == "ssti" {
+                (hit, "SSTI", "no engine-observed SSTI signal: the marker-echo oracle did not read back an engine-chosen product evaluated by the template engine, and no OAST callback arrived; a reflected payload or a server error is not proof", true)
+            } else {
+                (hit, "command-injection", "no engine-observed command-injection signal: the marker-echo oracle did not read back an engine-chosen product computed by the command sink, and no OAST callback arrived; a reflected payload or a server error is not proof", true)
+            }
+        }
+        "ssrf" | "xxe" | "path_traversal" => {
+            let hit = records.iter().any(|o| readback_observed(o, "signature")).then(|| {
+                match class {
+                    "ssrf" => "engine observed the response disclose an engine-chosen internal resource whose content signature it knows, absent from the benign control",
+                    "xxe" => "engine observed the parser resolve an external entity and disclose an engine-chosen file whose content signature it knows, absent from the control",
+                    _ => "engine observed the response disclose an engine-chosen file whose content signature it knows (e.g. the /etc/passwd line shape), absent from the control",
+                }
+                .to_string()
+            });
+            match class {
+                "ssrf" => (hit, "SSRF", "no engine-observed SSRF signal: the response disclosed no engine-chosen internal content and no OAST callback arrived; a status code or a reflected URL is not proof", true),
+                "xxe" => (hit, "XXE", "no engine-observed XXE signal: the response disclosed no engine-chosen file content and no OAST callback arrived; a parser error or a reflected payload is not proof", true),
+                _ => (hit, "path-traversal", "no engine-observed path-traversal signal: the response carried no engine-chosen file's content signature; a 200 or a reflected path is not proof a file was read", false),
+            }
+        }
+        "open_redirect" => {
+            let hit = records.iter().find_map(|o| {
+                let o = o.as_object()?;
+                let expected = field_str(o, "expected_host").trim().to_lowercase();
+                let authority = field_str(o, "observed_authority").trim().to_lowercase();
+                (!expected.is_empty() && authority == expected).then(|| format!("the raw client observed a Location redirecting to the engine-chosen host {}; the app follows an attacker-named destination", py_repr(&expected)))
+            });
+            return hit.map(proven).unwrap_or((ProofStatus::Unverified, "no engine-observed open redirect: the raw client saw no Location pointing to the engine-chosen off-origin host; a same-origin redirect or a reflected parameter is not proof".into(), "payload"));
+        }
+        "cors_misconfiguration" => {
+            let hit = records.iter().any(|o| {
+                let Some(o) = o.as_object() else { return false };
+                let origin = field_str(o, "attacker_origin").trim().to_lowercase();
+                let acao = field_str(o, "access_control_allow_origin")
+                    .trim()
+                    .to_lowercase();
+                let acac = field_str(o, "access_control_allow_credentials")
+                    .trim()
+                    .to_lowercase();
+                !origin.is_empty() && acao == origin && acac == "true"
+            });
+            return if hit {
+                proven("engine observed the app reflect its attacker origin in Access-Control-Allow-Origin AND allow credentials; a page on that origin reads this response with the victim's session".into())
+            } else {
+                (ProofStatus::Unverified, "no engine-observed credentialed CORS bypass: the app did not reflect the engine's attacker origin together with Access-Control-Allow-Credentials: true; a wildcard or a reflection without credentials is not an exploitable bypass".into(), "payload")
+            };
+        }
+        "mass_assignment" => {
+            let hit = records.iter().find_map(|o| {
+                let o = o.as_object()?;
+                let expected = field_str(o, "expected_value");
+                let got = o.get("readback_value").filter(|v| !v.is_null())?;
+                (!expected.is_empty() && super::pyfmt::str_of(got) == expected).then(|| format!("a fresh state readback shows the elevated field {} now holds the engine-chosen nonce; the attacker-controlled write took effect and persisted", field_repr(o, "field")))
+            });
+            (hit, "mass-assignment", "no engine-observed mass assignment: a fresh state readback did not return the engine-chosen nonce written into the elevated field; the write did not persist, or the readback could not be performed", false)
+        }
+        "user_enumeration" => {
+            let hit = records.iter().any(|o| {
+                o.as_object().is_some_and(|o| {
+                    is_true(o, "observed") && (is_true(o, "content_diff") || is_true(o, "length_diff"))
+                })
+            }).then(|| "engine observed the endpoint answer a known-present account and an engine-chosen absent account with responses that differ after both account strings are masked out; the application discloses which accounts exist".to_string());
+            (hit, "user-enumeration", "no engine-observed user enumeration: the present and absent accounts drew the same masked response, or differed only in HTTP status; a status-only difference is not a sound enumeration signal", false)
+        }
+        "ip_header_bypass" => {
+            let hit = records.iter().find_map(|o| {
+                let o = o.as_object()?;
+                let base = o.get("baseline_decision").and_then(Value::as_str);
+                (is_true(o, "observed")
+                    && matches!(base, Some("deny" | "limit"))
+                    && o.get("spoofed_decision").and_then(Value::as_str) == Some("allow"))
+                .then(|| format!("engine observed {} flip a {} ({}) into an allow ({}); the application trusts a client-supplied forwarding header for an allowlist or rate-limit decision", field_repr(o, "header"), field_shown(o, "baseline_decision"), field_shown(o, "baseline_status"), field_shown(o, "spoofed_status")))
+            });
+            (hit, "IP-header-bypass", "no engine-observed IP-header bypass: spoofing a client-supplied forwarding header did not turn a denied or rate-limited request into an allowed one, so the header is not trusted for that decision", false)
+        }
+        _ => {
+            let hit = records.iter().find_map(|o| {
+                let o = o.as_object()?;
+                is_true(o, "observed").then(|| format!("engine read back {} from the resource's own state after the action and found it violated the declared invariant {}; a business-rule state invariant broken, read back from state", field_repr(o, "field"), field_repr(o, "invariant")))
+            });
+            (hit, "business-logic", "no engine-observed business-logic break: a fresh state readback of the invariant field held within the declared bound, or no readback could be performed; the action did not leave the resource in a state that violates the declared invariant", false)
+        }
+    };
+    if let Some(reason) = hit {
+        return proven(reason);
+    }
+    if blind && oast_callback_observed(ev) {
+        return proven(oast.into());
+    }
+    if let Some(reasons) = all_unsupported(&records) {
+        return (
+            ProofStatus::Unsupported,
+            format!("the {name} oracle could not run: {reasons}"),
+            "environment",
+        );
+    }
+    (ProofStatus::Unverified, unverified.into(), "payload")
+}
+
 /// The engine stamps that name a class whatever the kit declared (`_ORACLE_STAMP_CLASS`),
 /// limited to the stamps the native runtime can write.
 const ORACLE_STAMP_CLASS: &[(&str, &str)] = &[
     ("_cxg_sqli_extract", "sql_injection"),
     ("_cxg_sqli_timing", "sql_injection"),
     ("_cxg_sqli_boolean", "sql_injection"),
+    ("_cxg_redirect_oracle", "open_redirect"),
+    ("_cxg_cors_oracle", "cors_misconfiguration"),
+    ("_cxg_massassign_oracle", "mass_assignment"),
+    ("_cxg_userenum_oracle", "user_enumeration"),
+    ("_cxg_iphdr_oracle", "ip_header_bypass"),
+    ("_cxg_bizlogic_oracle", "business_logic"),
 ];
 
 /// `_proof_by_fired_oracle`: when the declared class did not prove, exactly one other class
@@ -813,6 +1012,20 @@ fn proof_by_fired_oracle(finding: &Map<String, Value>) -> Option<(String, String
         };
         if present && !fired.contains(class) {
             fired.push(class);
+        }
+    }
+    // A marker-echo record names its own class (`command_echo` / `ssti_eval`).
+    for obs in class_records(&ev, super::class_oracle::MARKER_KEY) {
+        let name = obs
+            .get("oracle")
+            .filter(|v| truthy(v))
+            .map(py_str)
+            .unwrap_or_default();
+        if let Some(class) = super::class_oracle::marker_class(name.trim().to_lowercase().as_str())
+        {
+            if !fired.contains(&class) {
+                fired.push(class);
+            }
         }
     }
     let mut proven = Vec::new();
@@ -857,6 +1070,7 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
             missing_authn_proof(&ev)
         }
         "sql_injection" => sqli_proof(&ev),
+        c if super::class_oracle::key_for_class(c).is_some() => class_proof(c, &ev),
         _ => (
             ProofStatus::Unsupported,
             format!(
@@ -1191,7 +1405,12 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
             "environment",
         );
     }
-    let verdict = classify_core(finding);
+    let declared = finding
+        .get("vuln_class")
+        .filter(|v| truthy(v))
+        .map(py_str)
+        .unwrap_or_default();
+    let mut verdict = classify_core(finding);
     let routed = verdict.routed_to.clone();
     let mut relabelled = finding.clone();
     if let Some(class) = &routed {
@@ -1201,13 +1420,92 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
         );
         relabelled.insert("vuln_class".into(), json!(class));
     }
-    let mut verdict = finish(&relabelled, ctx, verdict);
+    // An anonymous-read verdict settles the declared authentication claim only; a
+    // fallback that proved and relabelled another class keeps that proof.
+    let missing_authn = ctx.missing_authn.as_ref().filter(|v| !v.is_null());
+    if let (Some(record), None) = (missing_authn, &routed) {
+        let kind = match record.get("verdict").and_then(Value::as_str) {
+            Some("confirmed") => "confirmed",
+            Some("refuted") => "refuted",
+            _ => "ambiguous",
+        };
+        let reason = record.get("reason").map(py_str).unwrap_or_default();
+        verdict = Verdict::new(kind, reason, "environment");
+        if kind != "ambiguous" {
+            verdict = verdict.proven();
+        }
+    }
+    let excluded = ctx.excluded_records.as_ref().filter(|v| !v.is_null());
+    let mut filtered = false;
+    if let Some(record) = excluded {
+        if missing_authn.is_none()
+            && routed.is_none()
+            && CROSS_IDENTITY_CLASSES.contains(&canonical(&declared).as_str())
+        {
+            verdict = excluded_records_verdict(verdict, record);
+            filtered = verdict.kind == "refuted"
+                && record.get("verdict").and_then(Value::as_str) == Some("refuted");
+        }
+    }
+    let mut verdict = finish(&relabelled, ctx, verdict, filtered);
     verdict.routed_to = routed;
     verdict
 }
 
-fn finish(finding: &Map<String, Value>, ctx: &Context, verdict: Verdict) -> Verdict {
+/// `_excluded_records_verdict`: the engine's filtered-list verdict applied to a
+/// cross-identity claim. A refutation never overturns a proven confirmation, and an
+/// inconclusive oracle never replaces a refusal verdict.
+fn excluded_records_verdict(verdict: Verdict, record: &Value) -> Verdict {
+    let reason = record
+        .get("reason")
+        .filter(|v| truthy(v))
+        .map(py_str)
+        .unwrap_or_else(|| "no reason recorded".into());
+    let proven_confirmation =
+        verdict.kind == "confirmed" && verdict.proof_status == ProofStatus::Proven;
+    match record.get("verdict").and_then(Value::as_str) {
+        Some("confirmed") => Verdict::new(
+            "confirmed",
+            format!("excluded-records oracle: {reason}"),
+            "payload",
+        )
+        .proven(),
+        Some("refuted") if proven_confirmation => Verdict::new(
+            "ambiguous",
+            format!(
+                "engine observations disagree: excluded-records oracle refuted ({reason}) but {}",
+                verdict.reason
+            ),
+            "unknown",
+        ),
+        Some("refuted") => Verdict::new(
+            "refuted",
+            format!("excluded-records oracle: {reason}"),
+            "payload",
+        )
+        .proven(),
+        _ if proven_confirmation
+            || verdict.kind == "refuted"
+            || verdict.kind == "inconclusive_refusal" =>
+        {
+            verdict
+        }
+        _ => Verdict::new(
+            "ambiguous",
+            format!("excluded-records oracle inconclusive: {reason}"),
+            "environment",
+        ),
+    }
+}
+
+fn finish(
+    finding: &Map<String, Value>,
+    ctx: &Context,
+    verdict: Verdict,
+    filtered: bool,
+) -> Verdict {
     let mut verdict = verdict;
+    let missing_authn = ctx.missing_authn.as_ref().is_some_and(|v| !v.is_null());
     let ev = match finding.get("evidence") {
         Some(Value::Object(o)) => o.clone(),
         _ => Map::new(),
@@ -1230,13 +1528,18 @@ fn finish(finding: &Map<String, Value>, ctx: &Context, verdict: Verdict) -> Verd
         return Verdict::new(
             "inconclusive_refusal",
             format!(
-                "denial is inconclusive: session liveness was not proven in this run for profile(s): {}",
+                "{}: session liveness was not proven in this run for profile(s): {}",
+                if filtered {
+                    "filtered-list refutation is inconclusive"
+                } else {
+                    "denial is inconclusive"
+                },
                 ctx.session_liveness.join(", ")
             ),
             "environment",
         );
     }
-    if verdict.kind == "refuted" {
+    if verdict.kind == "refuted" && !missing_authn && !filtered {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
                 "inconclusive_refusal",
@@ -1256,7 +1559,10 @@ fn finish(finding: &Map<String, Value>, ctx: &Context, verdict: Verdict) -> Verd
         };
     }
     if let Some(failure) = &ctx.oracle_binding_failure {
-        if verdict.kind == "ambiguous" && verdict.proof_status == ProofStatus::Unverified {
+        if verdict.kind == "ambiguous"
+            && verdict.proof_status == ProofStatus::Unverified
+            && !missing_authn
+        {
             verdict = Verdict::new("ambiguous", failure.clone(), "payload");
         }
     }
