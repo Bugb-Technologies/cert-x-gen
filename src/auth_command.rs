@@ -30,6 +30,10 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 ssh_user,
                 ssh_key,
                 wallet_key,
+                tier,
+                label,
+                liveness_path,
+                liveness_status,
             } = *args;
             if let Some(dir) = user_data_dir {
                 if !target.starts_with("cli://") && !target.starts_with("android://") {
@@ -123,6 +127,13 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             {
                 store.save(&profile, &target, &header_map, state.as_ref())?;
             }
+            store.set_labels(
+                &profile,
+                label.as_deref(),
+                tier,
+                liveness_path.as_deref(),
+                liveness_status.as_deref(),
+            )?;
             let saved = store.load(&profile)?;
             eprintln!(
                 "saved '{}' in {} ({} header(s), {} cookie(s), {})",
