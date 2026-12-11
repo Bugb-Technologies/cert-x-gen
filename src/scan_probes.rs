@@ -272,44 +272,7 @@ pub async fn execute(
                 }
                 if let Some(findings) = report.get("confirmed_findings").and_then(Value::as_array) {
                     for finding in findings {
-                        let severity = match finding
-                            .get("severity")
-                            .and_then(Value::as_str)
-                            .unwrap_or("info")
-                        {
-                            "critical" => Severity::Critical,
-                            "high" => Severity::High,
-                            "medium" => Severity::Medium,
-                            "low" => Severity::Low,
-                            _ => Severity::Info,
-                        };
-                        let mut converted = Finding::new(
-                            target.clone(),
-                            finding
-                                .get("template_id")
-                                .or_else(|| finding.get("hypothesis_id"))
-                                .or_else(|| finding.get("id"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("probe")
-                                .to_string(),
-                            severity,
-                            format!(
-                                "[engine-adjudicated] {}",
-                                finding
-                                    .get("vuln_class")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("probe finding")
-                            ),
-                            finding
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Engine-confirmed probe finding")
-                                .to_string(),
-                        );
-                        converted.verdict_source = Some("engine-adjudicated".into());
-                        converted
-                            .evidence
-                            .add_data("engine_finding", finding.clone());
+                        let converted = engine_finding(&target, finding);
                         results.add_finding(converted);
                     }
                 }
@@ -582,9 +545,77 @@ fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&
     None
 }
 
+// @comment -- "One engine-confirmed probe finding as a scan Finding: severity, the engine's own description, verdict_source engine-adjudicated, the raw engine finding under evidence, and the engine's claim key lifted to the top level, where guardlink hypothesis confirm --from-scan reads a stamp."
+fn engine_finding(target: &str, finding: &Value) -> Finding {
+    let severity = match finding
+        .get("severity")
+        .and_then(Value::as_str)
+        .unwrap_or("info")
+    {
+        "critical" => Severity::Critical,
+        "high" => Severity::High,
+        "medium" => Severity::Medium,
+        "low" => Severity::Low,
+        _ => Severity::Info,
+    };
+    let mut converted = Finding::new(
+        target.to_string(),
+        finding
+            .get("template_id")
+            .or_else(|| finding.get("hypothesis_id"))
+            .or_else(|| finding.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("probe")
+            .to_string(),
+        severity,
+        format!(
+            "[engine-adjudicated] {}",
+            finding
+                .get("vuln_class")
+                .and_then(Value::as_str)
+                .unwrap_or("probe finding")
+        ),
+        finding
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("Engine-confirmed probe finding")
+            .to_string(),
+    );
+    converted.verdict_source = Some("engine-adjudicated".into());
+    converted.claim_key = finding
+        .get("claim_key")
+        .and_then(Value::as_str)
+        .filter(|k| !k.trim().is_empty())
+        .map(str::to_string);
+    converted
+        .evidence
+        .add_data("engine_finding", finding.clone());
+    converted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    // @comment -- "Pins the stamp guardlink's --from-scan joins on: a confirmed engine finding's claim key appears at the top level of the serialized scan finding, and a finding the engine stamped nothing on serializes no key at all."
+    #[test]
+    fn a_confirmed_engine_finding_carries_its_claim_key_at_the_top_level() {
+        let key = "033054ec09734a263e1e9b76c4168f19d05ed395f5cce0339b748a57fcae4a0a:0";
+        let stamped = serde_json::to_value(engine_finding(
+            "http://127.0.0.1:1",
+            &json!({"template_id": "k", "severity": "high", "claim_key": key}),
+        ))
+        .unwrap();
+        assert_eq!(stamped["claim_key"], json!(key), "{stamped:#}");
+        assert_eq!(stamped["verdict_source"], json!("engine-adjudicated"));
+        for bare in [
+            json!({"template_id": "k"}),
+            json!({"template_id": "k", "claim_key": " "}),
+        ] {
+            let unstamped =
+                serde_json::to_value(engine_finding("http://127.0.0.1:1", &bare)).unwrap();
+            assert!(unstamped.get("claim_key").is_none(), "{unstamped:#}");
+        }
+    }
     #[test]
     fn probe_verdicts_are_gateable_and_silence_is_never_refutation() {
         for (report, expected) in [

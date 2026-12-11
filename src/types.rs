@@ -417,6 +417,10 @@ pub struct Finding {
     /// How the verdict was established in a combined scanner/probe report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict_source: Option<String>,
+    // @comment -- "The GuardLink claim key an engine-adjudicated probe finding was proven against, copied from the engine's own finding. It sits at the finding's top level because that is where guardlink hypothesis confirm --from-scan reads a stamp; nested under evidence it was invisible and every import fell to the location tiers. Absent for scanner findings and for probe findings the engine withheld a key from."
+    /// GuardLink claim key the finding was proven against (probe findings only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_key: Option<String>,
     /// Unique finding ID
     pub id: Uuid,
     /// Target that was scanned
@@ -463,6 +467,7 @@ impl Finding {
             target: target.into(),
             template_id: template_id.into(),
             verdict_source: None,
+            claim_key: None,
             severity,
             confidence: 90,
             title: title.into(),
