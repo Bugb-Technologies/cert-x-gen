@@ -22,6 +22,10 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             cookies,
             bearer,
             bearer_env,
+            tier,
+            label,
+            liveness_path,
+            liveness_status,
         } => {
             let url = parse_target(&target)?;
             let mut header_map = parse_headers(&headers)?;
@@ -46,6 +50,13 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 Some(cookie_state(&url, &cookies)?)
             };
             store.save(&profile, &target, &header_map, state.as_ref())?;
+            store.set_labels(
+                &profile,
+                label.as_deref(),
+                tier,
+                liveness_path.as_deref(),
+                liveness_status.as_deref(),
+            )?;
             let saved = store.load(&profile)?;
             eprintln!(
                 "saved '{}' in {} ({} header(s), {} cookie(s), {})",

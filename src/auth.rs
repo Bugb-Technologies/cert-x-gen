@@ -210,6 +210,53 @@ impl AuthStore {
         )
     }
 
+    /// Set the operator's labels on a saved profile: its tier, label and liveness check,
+    /// in the shape `bravos-cxg pentest auth` writes, so both engines read them. A value
+    /// left `None` keeps what the profile already has.
+    // @comment -- "auth add could not set tier, label or liveness, so a profile made with it had no tier for the refusal-control comparison and no liveness check, and every denial it took part in stayed inconclusive. Only labels are written here; the credential values are untouched."
+    pub fn set_labels(
+        &self,
+        name: &str,
+        label: Option<&str>,
+        tier: Option<i64>,
+        liveness_path: Option<&str>,
+        liveness_status: Option<&[u16]>,
+    ) -> Result<()> {
+        validate_name(name)?;
+        let path = self.meta_path(name);
+        let mut meta = match read_json(&path)? {
+            Value::Object(m) => m,
+            _ => {
+                return Err(Error::config(format!(
+                    "{} is not a profile",
+                    path.display()
+                )))
+            }
+        };
+        if let Some(label) = label {
+            meta.insert("label".into(), json!(label));
+        }
+        if let Some(tier) = tier {
+            meta.insert("tier".into(), json!(tier));
+        }
+        if liveness_path.is_some() || liveness_status.is_some() {
+            let mut check = Map::new();
+            check.insert("path".into(), json!(liveness_path.unwrap_or("/api/me")));
+            // The shared replay reader takes a scalar expected_status; keep the list beside it.
+            if let Some([one]) = liveness_status {
+                if !matches!(one, 401 | 403 | 404) {
+                    check.insert("expected_status".into(), json!(one));
+                }
+            }
+            meta.insert("liveness_check".into(), Value::Object(check));
+            meta.insert(
+                "liveness_expected_status".into(),
+                liveness_status.map_or(Value::Null, |s| json!(s)),
+            );
+        }
+        write_private(&path, &serde_json::to_vec_pretty(&Value::Object(meta))?)
+    }
+
     /// Delete a profile. Returns whether anything was there.
     pub fn remove(&self, name: &str) -> Result<bool> {
         validate_name(name)?;
@@ -437,5 +484,31 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600, "{f}");
         }
+    }
+
+    #[test]
+    fn labels_land_where_both_engines_read_them_and_keep_the_credentials() {
+        let (_d, store) = store();
+        let headers = BTreeMap::from([("Authorization".to_string(), "Bearer t".to_string())]);
+        store.save("a", "http://x", &headers, None).unwrap();
+        store
+            .set_labels("a", Some("owner"), Some(50), Some("/api/me"), Some(&[200]))
+            .unwrap();
+        let p = store.load("a").unwrap();
+        assert_eq!(p.headers, headers);
+        assert_eq!(p.liveness_path.as_deref(), Some("/api/me"));
+        assert_eq!(p.liveness_expected_status, Some(vec![200]));
+        let meta: Value = read_json(&store.meta_path("a")).unwrap();
+        assert_eq!(meta["tier"], 50);
+        assert_eq!(meta["label"], "owner");
+        assert_eq!(meta["liveness_check"]["expected_status"], 200);
+        // A second call that names only the tier keeps the label and liveness.
+        store.set_labels("a", None, Some(10), None, None).unwrap();
+        let meta: Value = read_json(&store.meta_path("a")).unwrap();
+        assert_eq!(
+            (meta["tier"].clone(), meta["label"].clone()),
+            (json!(10), json!("owner"))
+        );
+        assert_eq!(meta["liveness_check"]["path"], "/api/me");
     }
 }

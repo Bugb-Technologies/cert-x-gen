@@ -328,6 +328,7 @@ pub enum AuthAction {
     ///
     ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
     ///     bravos-cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
+    ///     bravos-cxg auth add --profile owner --target http://127.0.0.1:3000 --bearer-env OWNER_TOKEN --tier 50 --label owner --liveness-path /api/me --liveness-status 200
     Add {
         /// Profile name (letters, digits, '.', '_', '-')
         #[arg(long)]
@@ -347,6 +348,20 @@ pub enum AuthAction {
         /// Read the bearer token from this environment variable
         #[arg(long, value_name = "VAR")]
         bearer_env: Option<String>,
+        /// Privilege tier (higher is more privileged); the engine only accepts a refusal
+        /// control from an identity at the same or a higher tier than the attacker
+        #[arg(long)]
+        tier: Option<i64>,
+        /// Free-text label for the identity (for example "owner" or "plain member")
+        #[arg(long)]
+        label: Option<String>,
+        /// Authenticated path that proves the session is live (default /api/me when only
+        /// --liveness-status is given)
+        #[arg(long, value_name = "PATH")]
+        liveness_path: Option<String>,
+        /// Status code(s) that mean the session is live at --liveness-path (comma-separated)
+        #[arg(long, value_name = "CODES", value_delimiter = ',')]
+        liveness_status: Option<Vec<u16>>,
     },
     /// Import a browser session exported as a Playwright storage_state.
     ///

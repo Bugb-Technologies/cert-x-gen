@@ -278,3 +278,57 @@ async fn a_yaml_template_sends_the_one_identity_it_was_given() {
         .unwrap()
         .starts_with("identities-unsupported("));
 }
+
+// @comment -- "Pins auth add's tier, label and liveness flags: they land in the profile's metadata in the shape both engines read, and auth list still prints no secret."
+#[test]
+fn auth_add_records_tier_label_and_liveness() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "auth",
+            "add",
+            "--profile",
+            "owner",
+            "--target",
+            "http://127.0.0.1:3000",
+            "--header",
+            "X-Api-Key: secret-owner-key",
+            "--tier",
+            "50",
+            "--label",
+            "owner",
+            "--liveness-path",
+            "/api/me",
+            "--liveness-status",
+            "200",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let meta_path = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .flat_map(|e| walk(&e.path()))
+        .find(|p| p.ends_with("owner.meta.json"))
+        .expect("no owner.meta.json written");
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(meta_path).unwrap()).unwrap();
+    assert_eq!(meta["tier"], 50);
+    assert_eq!(meta["label"], "owner");
+    assert_eq!(meta["liveness_check"]["path"], "/api/me");
+    assert_eq!(meta["liveness_expected_status"], serde_json::json!([200]));
+    let listed = run(dir.path(), &["auth", "list", "--json"]);
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("secret-owner-key"));
+}
+
+fn walk(path: &Path) -> Vec<std::path::PathBuf> {
+    if path.is_dir() {
+        std::fs::read_dir(path)
+            .unwrap()
+            .flatten()
+            .flat_map(|e| walk(&e.path()))
+            .collect()
+    } else {
+        vec![path.to_path_buf()]
+    }
+}
