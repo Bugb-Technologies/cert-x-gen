@@ -2800,6 +2800,13 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
                 record["reason"].as_str().unwrap_or_default()
             );
             identity_withdrawn.push(record);
+        } else if let Some(record) = identity::adopt_bound_claim(&mut kit.meta, &id, &file, &model)
+        {
+            println!(
+                "[2c] {file}: {}",
+                record["reason"].as_str().unwrap_or_default()
+            );
+            identity_withdrawn.push(record);
         }
     }
     let anonymous = run.auth.is_empty() || kits.iter().any(Kit::requires_anonymous);
