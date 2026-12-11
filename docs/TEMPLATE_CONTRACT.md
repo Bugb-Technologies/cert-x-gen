@@ -46,6 +46,10 @@ comment syntax (`#`, `//`, `/* * */`). YAML uses top-level keys instead.
   tests as to a saved profile, for example
   `# @requires_identities: {"attacker": "alice", "victim": "bob", "guest": "anonymous"}`.
   See Identities.
+- **`@refusal_statuses`** (JavaScript kits, additive to v1). Extra 4xx statuses the
+  kit's guard refuses with, beyond 401/403, for example `// @refusal_statuses: 402`.
+  The engine still needs an entitled control that succeeded on the same request before
+  it calls a refusal refuted. Listed under `template_headers` in `capabilities --json`.
 
 ## What a template prints
 

@@ -101,6 +101,9 @@ fn serve() -> u16 {
                 "/api/stats" => 200,
                 "/api/private" if auth.is_empty() => 401,
                 "/api/private" => 200,
+                // A plan gate: alice's plan covers the route, bob's refuses it with 402.
+                "/api/plan" if auth == "bearer alice" => 200,
+                "/api/plan" => 402,
                 _ => code,
             };
             let sql = sql_body(&path);
@@ -1809,5 +1812,201 @@ fn an_unknown_kit_runtime_is_refused() {
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("is not a kit runtime"),
         "{output:?}"
+    );
+}
+
+/// Run a native scan as alice and bob and return its report.
+fn two_identity_scan(
+    home: &std::path::Path,
+    target: &str,
+    kits: &std::path::Path,
+    extra: &[&str],
+) -> Value {
+    let auth = home.join("auth");
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            target,
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join("sess"))
+        .arg("--output")
+        .arg(home.join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap()
+}
+
+fn plan_kit(id: &str, header: &str) -> String {
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: broken_access_control
+// @requires_identities: {{"entitled": "alice", "attacker": "bob"}}
+{header}async function cxgProbe(cxg) {{
+  await cxg.fetchAs(cxg.identities.entitled.index, '/api/plan');
+  const r = await cxg.fetchAs(cxg.identities.attacker.index, '/api/plan');
+  return [{{id: '{id}', confirmed: false, endpoint: 'GET /api/plan', description: 'bob uses a feature his plan excludes',
+    evidence: {{outcome: r.status === 200 ? 'confirmed' : 'refuted', status: r.status}}}}];
+}}
+"#
+    )
+}
+
+// @comment -- "Pins @refusal_statuses: a guard that refuses with 402 is verified only when the kit declares 402 and the engine saw the entitled identity succeed on the same request; undeclared, the same run stays inconclusive, and a non-4xx declaration is refused as a template error."
+#[test]
+fn a_kit_declared_refusal_status_is_verified_against_an_entitled_control() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    fs::write(
+        kits.join("declared.js"),
+        plan_kit("plan-declared", "// @refusal_statuses: 402\n"),
+    )
+    .unwrap();
+    fs::write(kits.join("undeclared.js"), plan_kit("plan-undeclared", "")).unwrap();
+    fs::write(
+        kits.join("bad.js"),
+        plan_kit("plan-bad", "// @refusal_statuses: 200\n"),
+    )
+    .unwrap();
+    let report = two_identity_scan(home.path(), &target, &kits, &[]);
+    let execution = |id: &str| {
+        report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no execution for {id}: {report:#}"))
+    };
+    assert_eq!(
+        execution("plan-declared")["status"],
+        "refuted",
+        "{report:#}"
+    );
+    let mitigation = report["mitigation_verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["template_id"] == "plan-declared")
+        .cloned()
+        .unwrap_or_else(|| panic!("no mitigation for plan-declared: {report:#}"));
+    assert_eq!(mitigation["proof_status"], "proven", "{report:#}");
+    assert_eq!(
+        mitigation["evidence"]["_cxg_refusal_control"]["attacker_status"],
+        402
+    );
+    assert_ne!(
+        execution("plan-undeclared")["status"],
+        "refuted",
+        "{report:#}"
+    );
+    assert_eq!(execution("plan-bad")["status"], "errored", "{report:#}");
+}
+
+// @comment -- "Pins the claim join for a Bravos-bound kit: @bravos_claim_key becomes the finding's claim_key only when the run's SARIF carries that claimKey, so guardlink hypothesis confirm --from-scan can join a direct scan and never joins a stale key."
+#[test]
+fn a_bravos_bound_claim_key_reaches_the_finding_only_when_the_sarif_carries_it() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    let codebase = home.path().join("snapshot");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    fs::create_dir_all(codebase.join("whitebox")).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    let live = format!("{}:0", "a".repeat(64));
+    let stale = format!("{}:0", "b".repeat(64));
+    fs::write(
+        codebase.join("whitebox/findings.sarif"),
+        serde_json::json!({"version": "2.1.0", "runs": [{"results": [{
+            "ruleId": "guardlink/unmitigated-exposure",
+            "properties": {"asset": "#api", "threat": "#plan", "claimKey": live},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/app.ts"},
+                "region": {"startLine": 10}}}]}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("live.js"),
+        plan_kit(
+            "bound-live",
+            &format!("// @bravos_claim_key: {live}\n// @refusal_statuses: 402\n"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("stale.js"),
+        plan_kit(
+            "bound-stale",
+            &format!("// @bravos_claim_key: {stale}\n// @refusal_statuses: 402\n"),
+        ),
+    )
+    .unwrap();
+    let report = two_identity_scan(
+        home.path(),
+        &target,
+        &kits,
+        &["--codebase", codebase.to_str().unwrap()],
+    );
+    let rows: Vec<Value> = ["findings", "mitigation_verifications", "inconclusive"]
+        .iter()
+        .flat_map(|k| report[*k].as_array().cloned().unwrap_or_default())
+        .collect();
+    let claim = |id: &str| {
+        rows.iter()
+            .find(|r| r["template_id"] == id)
+            .map(|r| r["claim_key"].clone())
+            .unwrap_or_else(|| panic!("no row for {id}: {report:#}"))
+    };
+    assert_eq!(claim("bound-live"), serde_json::json!(live), "{report:#}");
+    assert_eq!(claim("bound-stale"), Value::Null, "{report:#}");
+    let withdrawn = report["identity_withdrawn"].as_array().unwrap();
+    assert!(
+        withdrawn.iter().any(
+            |w| w["template_id"] == "bound-stale" && w["cause"] == "uncorroborated_bound_claim"
+        ),
+        "{report:#}"
+    );
+    assert!(
+        !withdrawn.iter().any(|w| w["template_id"] == "bound-live"),
+        "{report:#}"
     );
 }

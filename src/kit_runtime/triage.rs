@@ -82,6 +82,8 @@ pub struct Context {
     /// The engine's filtered-list verdict (`excluded_records::combine`), `None`
     /// when no excluded-records oracle bound to the finding.
     pub excluded_records: Option<Value>,
+    /// Extra statuses the kit declared as its guard refusing (`@refusal_statuses`).
+    pub refusal_statuses: Vec<u64>,
 }
 
 const ENV_BOUND_SIGNALS: &[&str] = &[
@@ -1337,7 +1339,7 @@ fn normalised_outcome(ev: &Map<String, Value>) -> Option<String> {
         .map(|s| s.trim().to_lowercase())
 }
 
-fn classify_core(finding: &Map<String, Value>) -> Verdict {
+fn classify_core(finding: &Map<String, Value>, declared: &[u64]) -> Verdict {
     let ev = evidence_of(finding);
     if evidence_flag(&ev, "unreachable") {
         return Verdict::new(
@@ -1429,6 +1431,13 @@ fn classify_core(finding: &Map<String, Value>) -> Verdict {
                     "payload",
                 )
             }
+            s if u64::try_from(s).is_ok_and(|s| declared.contains(&s)) => {
+                return Verdict::new(
+                    "refuted",
+                    format!("server returned refusal {status}, a status the kit declares as its guard refusing (@refusal_statuses)"),
+                    "payload",
+                )
+            }
             200..=299 => {
                 return Verdict::new(
                     "ambiguous",
@@ -1486,7 +1495,11 @@ fn contradiction(normalised: &str, flag: &str) -> Verdict {
     )
 }
 
-fn refusal_status(finding: &Map<String, Value>, include_not_found: bool) -> Option<String> {
+fn refusal_status(
+    finding: &Map<String, Value>,
+    include_not_found: bool,
+    declared: &[u64],
+) -> Option<String> {
     let ev = match finding.get("evidence") {
         Some(Value::Object(o)) => o.clone(),
         _ => Map::new(),
@@ -1499,7 +1512,7 @@ fn refusal_status(finding: &Map<String, Value>, include_not_found: bool) -> Opti
             matches!(s, 401 | 403 | 404)
         } else {
             matches!(s, 401 | 403)
-        };
+        } || u64::try_from(s).is_ok_and(|s| declared.contains(&s));
         if refusing {
             return Some(format!("HTTP {s}"));
         }
@@ -1516,6 +1529,7 @@ fn apply_route_access(
     verdict: Verdict,
     finding: &Map<String, Value>,
     route_access: Option<&Value>,
+    declared: &[u64],
 ) -> Verdict {
     let Some(access) = route_access.and_then(Value::as_object) else {
         return verdict;
@@ -1529,7 +1543,7 @@ fn apply_route_access(
         .map(py_str)
         .unwrap_or_else(|| "unstated".into());
     if matches!(verdict.kind, "refuted" | "inconclusive_refusal") {
-        let Some(refusal) = refusal_status(finding, false) else {
+        let Some(refusal) = refusal_status(finding, false, declared) else {
             return verdict;
         };
         return Verdict::new(
@@ -1600,7 +1614,7 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
         .filter(|v| truthy(v))
         .map(py_str)
         .unwrap_or_default();
-    let mut verdict = classify_core(finding);
+    let mut verdict = classify_core(finding, &ctx.refusal_statuses);
     let routed = verdict.routed_to.clone();
     let mut relabelled = finding.clone();
     if let Some(class) = &routed {
@@ -1704,7 +1718,7 @@ fn finish(
     if verdict.kind == "ambiguous"
         && finding.get("confirmed") != Some(&Value::Bool(true))
         && !explicit_outcome
-        && refusal_status(finding, true).is_some()
+        && refusal_status(finding, true, &ctx.refusal_statuses).is_some()
         && !["unreachable", "dispatch_failed", "blocked"]
             .iter()
             .any(|f| evidence_flag(&ev, f))
@@ -1756,7 +1770,12 @@ fn finish(
             verdict = Verdict::new("ambiguous", failure.clone(), "payload");
         }
     }
-    apply_route_access(verdict, finding, ctx.route_access.as_ref())
+    apply_route_access(
+        verdict,
+        finding,
+        ctx.route_access.as_ref(),
+        &ctx.refusal_statuses,
+    )
 }
 
 #[cfg(test)]

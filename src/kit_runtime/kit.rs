@@ -320,6 +320,38 @@ impl Kit {
         Some(serde_json::json!({"level": level, "basis": basis}))
     }
 
+    /// Extra HTTP statuses the kit declares as its guard refusing (`@refusal_statuses`),
+    /// beyond the 401/403 the engine already reads as a refusal. Only 4xx statuses are
+    /// accepted: a success, a redirect or a server error is never the guard holding.
+    ///
+    /// @comment -- "Some guards refuse with 400 (input validation), 402 (plan gate) or 404 (resource hidden) rather than 401/403, so the engine could never verify them and every such kit ended inconclusive. The kit names those statuses itself, and the engine still demands an engine-observed entitled control before a refusal counts as refuted."
+    pub fn refusal_statuses(&self) -> Result<Vec<u64>, String> {
+        let Some(raw) = self.meta.get("refusal_statuses") else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for part in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+            if part.is_empty() {
+                continue;
+            }
+            let status: u64 = part.parse().map_err(|_| {
+                format!("refusal_statuses must list HTTP statuses (e.g. 400,402,404): {part:?} is not one")
+            })?;
+            if !(400..500).contains(&status) {
+                return Err(format!(
+                    "refusal_statuses may only name 4xx statuses: {status} is not a refusal"
+                ));
+            }
+            if !out.contains(&status) {
+                out.push(status);
+            }
+        }
+        if out.is_empty() {
+            return Err("refusal_statuses is declared but names no status".into());
+        }
+        Ok(out)
+    }
+
     /// A header value, or JSON null.
     pub fn header(&self, key: &str) -> Value {
         self.meta
@@ -357,5 +389,22 @@ mod tests {
         assert!(anon.requires_anonymous());
         assert!(kit("").capabilities().is_empty());
         assert_eq!(kit("").requires_auth_count(), 1);
+    }
+
+    #[test]
+    fn refusal_statuses_accept_only_4xx() {
+        let k = kit("// @refusal_statuses: 400, 402 404 402\n");
+        assert_eq!(k.refusal_statuses().unwrap(), vec![400, 402, 404]);
+        assert!(kit("// @id: a\n").refusal_statuses().unwrap().is_empty());
+        assert!(kit("// @refusal_statuses: 200\n")
+            .refusal_statuses()
+            .is_err());
+        assert!(kit("// @refusal_statuses: 500\n")
+            .refusal_statuses()
+            .is_err());
+        assert!(kit("// @refusal_statuses: nope\n")
+            .refusal_statuses()
+            .is_err());
+        assert!(kit("// @refusal_statuses: ,\n").refusal_statuses().is_err());
     }
 }

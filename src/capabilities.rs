@@ -72,6 +72,7 @@ pub const TEMPLATE_HEADERS: &[&str] = &[
     "target_kinds",
     "runtime",
     "requires_identities",
+    "refusal_statuses",
 ];
 
 /// Environment variables cxg sets for a template process.
