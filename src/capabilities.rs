@@ -75,6 +75,11 @@ pub const TEMPLATE_HEADERS: &[&str] = &[
     "refusal_statuses",
 ];
 
+// @comment -- "Finding-evidence fields a JavaScript kit may state that the engine checks itself; Bravos reads this to know a paired-control kit will be adjudicated rather than ignored."
+/// Evidence fields a kit's finding may carry that the engine verifies
+/// (`kit_runtime::kit_assertions`).
+pub const KIT_EVIDENCE: &[&str] = &["assertions"];
+
 /// Environment variables cxg sets for a template process.
 pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_MODE",
@@ -182,6 +187,7 @@ pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
         "target_kinds": TARGET_KINDS,
         "oracles": ORACLES,
         "template_headers": TEMPLATE_HEADERS,
+        "kit_evidence": KIT_EVIDENCE,
         "template_env": TEMPLATE_ENV,
         "auth_providers": AUTH_PROVIDERS,
         "commands": commands,

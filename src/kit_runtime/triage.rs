@@ -84,6 +84,9 @@ pub struct Context {
     pub excluded_records: Option<Value>,
     /// Extra statuses the kit declared as its guard refusing (`@refusal_statuses`).
     pub refusal_statuses: Vec<u64>,
+    /// The engine's check of the kit's own assertions (`kit_assertions::evaluate`),
+    /// `None` when the finding states none.
+    pub kit_assertions: Option<Value>,
 }
 
 const ENV_BOUND_SIGNALS: &[&str] = &[
@@ -1651,7 +1654,19 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
                 && record.get("verdict").and_then(Value::as_str) == Some("refuted");
         }
     }
-    let mut verdict = finish(&relabelled, ctx, verdict, filtered);
+    // @comment -- "A kit's assertions decide only where no engine oracle already did (no anonymous-read verdict, no routed proof, no filtered-list verdict). Their verdict rests on engine-observed traffic, so it is proven; an assertion that did not hold leaves the finding ambiguous with the reason."
+    let asserted = ctx.kit_assertions.as_ref().filter(|v| v.is_object());
+    let mut decided_by_assertions = false;
+    if let (Some(record), None, None, None) = (asserted, missing_authn, &routed, excluded) {
+        let reason = record.get("reason").map(py_str).unwrap_or_default();
+        verdict = match record.get("verdict").and_then(Value::as_str) {
+            Some("confirmed") => Verdict::new("confirmed", reason, "payload").proven(),
+            Some("refuted") => Verdict::new("refuted", reason, "payload").proven(),
+            _ => Verdict::new("ambiguous", reason, "payload"),
+        };
+        decided_by_assertions = verdict.kind != "ambiguous";
+    }
+    let mut verdict = finish(&relabelled, ctx, verdict, filtered, decided_by_assertions);
     verdict.routed_to = routed;
     verdict
 }
@@ -1707,6 +1722,7 @@ fn finish(
     ctx: &Context,
     verdict: Verdict,
     filtered: bool,
+    asserted: bool,
 ) -> Verdict {
     let mut verdict = verdict;
     let missing_authn = ctx.missing_authn.as_ref().is_some_and(|v| !v.is_null());
@@ -1735,6 +1751,8 @@ fn finish(
                 "{}: session liveness was not proven in this run for profile(s): {}",
                 if filtered {
                     "filtered-list refutation is inconclusive"
+                } else if asserted {
+                    "kit-declared paired-control refutation is inconclusive"
                 } else {
                     "denial is inconclusive"
                 },
@@ -1743,7 +1761,7 @@ fn finish(
             "environment",
         );
     }
-    if verdict.kind == "refuted" && !missing_authn && !filtered {
+    if verdict.kind == "refuted" && !missing_authn && !filtered && !asserted {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
                 "inconclusive_refusal",

@@ -104,6 +104,10 @@ fn serve() -> u16 {
                 // A plan gate: alice's plan covers the route, bob's refuses it with 402.
                 "/api/plan" if auth == "bearer alice" => 200,
                 "/api/plan" => 402,
+                // An input guard: any signed-in caller is served a clean name and
+                // refused a hostile one with 400, whoever asks.
+                "/api/artifact/ok" if !auth.is_empty() => 200,
+                "/api/artifact/bad" => 400,
                 _ => code,
             };
             let sql = sql_body(&path);
@@ -114,6 +118,8 @@ fn serve() -> u16 {
                 "%PDF-1.7 alice's invoice".to_string()
             } else if code == 200 && (path == "/api/stats" || path == "/api/private") {
                 r#"{"data":{"items":[{"id":"s1","count":3}]}}"#.to_string()
+            } else if code == 400 && path == "/api/artifact/bad" {
+                r#"{"error":"invalid_request"}"#.to_string()
             } else if code == 200 && path == "/api/order/7781" {
                 r#"{"order":{"id":"order-7781","owner":"alice"}}"#.to_string()
             } else {
@@ -2103,4 +2109,85 @@ async function cxgProbe(cxg) {
             .any(|r| r["host"] == "localhost" && r["port"] == elsewhere),
         "the refusal was not recorded: {report:#}"
     );
+}
+
+fn input_guard_kit(id: &str, attack_status: &str, assertions: bool) -> String {
+    let evidence = if assertions {
+        format!(
+            "outcome: 'refuted', status: bad.status, assertions: [{{role: 'control', request: ok.request_id, status: 200}}, {{role: 'attack', request: bad.request_id, status: {attack_status}, body_contains: 'invalid_request'}}]"
+        )
+    } else {
+        "outcome: 'refuted', status: bad.status".to_string()
+    };
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: path_traversal
+// @requires_identities: {{"entitled": "alice"}}
+async function cxgProbe(cxg) {{
+  const ok = await cxg.fetchAs(cxg.identities.entitled.index, '/api/artifact/ok');
+  const bad = await cxg.fetchAs(cxg.identities.entitled.index, '/api/artifact/bad');
+  return [{{id: '{id}', confirmed: false, endpoint: 'GET /api/artifact/bad', description: 'a hostile artifact name escapes its prefix',
+    evidence: {{{evidence}}}}}];
+}}
+"#
+    )
+}
+
+// @comment -- "Pins the kit-declared paired control: an input guard (clean name served, hostile name refused 400, same signed-in user) is refuted and proven only when the kit's assertions hold on the engine's own traffic; a kit asserting a status the engine did not see, or one stating no assertions, does not get a refutation."
+#[test]
+fn a_kit_declared_paired_control_refutes_an_input_guard_on_observed_traffic() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    fs::write(
+        kits.join("paired.js"),
+        input_guard_kit("guard-paired", "400", true),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("lying.js"),
+        input_guard_kit("guard-lying", "403", true),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("bare.js"),
+        input_guard_kit("guard-bare", "400", false),
+    )
+    .unwrap();
+    let report = two_identity_scan(home.path(), &target, &kits, &[]);
+    let execution = |id: &str| {
+        report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no execution for {id}: {report:#}"))
+    };
+    assert_eq!(execution("guard-paired")["status"], "refuted", "{report:#}");
+    let mitigation = report["mitigation_verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["template_id"] == "guard-paired")
+        .cloned()
+        .unwrap_or_else(|| panic!("no mitigation for guard-paired: {report:#}"));
+    assert_eq!(mitigation["proof_status"], "proven", "{report:#}");
+    assert_eq!(
+        mitigation["evidence"]["_cxg_kit_assertions"]["verdict"],
+        "refuted"
+    );
+    assert_ne!(execution("guard-lying")["status"], "refuted", "{report:#}");
+    assert_ne!(execution("guard-bare")["status"], "refuted", "{report:#}");
 }
