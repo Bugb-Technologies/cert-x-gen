@@ -36,6 +36,7 @@ fn rust_triage_matches_python_on_every_vector() {
             oracle_binding_failure: None,
             missing_authn: None,
             excluded_records: None,
+            refusal_statuses: Vec::new(),
         };
         let got = classify(&finding, &ctx);
         // A fired engine oracle may relabel the finding: Python leaves the proven class in
@@ -414,6 +415,7 @@ fn missing_authn_and_filtered_list_verdicts_match_python() {
             .unwrap(),
             missing_authn: pick("missing_authn", &v[5]),
             excluded_records: pick("excluded_records", &v[6]),
+            refusal_statuses: Vec::new(),
             oracle_binding_failure: pick("binding_failures", &v[7])
                 .map(|f| f.as_str().unwrap().to_string()),
             ..Default::default()
