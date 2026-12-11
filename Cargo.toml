@@ -1,7 +1,7 @@
 [package]
 name = "cert-x-gen"
-# @comment -- "release 1.9.2: supplied-probe replays behave as on 1.8.0 again (liveness landing fallback, roster narrowing, scope-bound identity traffic, target-prefixed paths, status ok, exit codes)"
-version = "1.9.2"
+# @comment -- "release 1.10.0: the Bravos edition reports a version that names redirect containment for JS probes (run-local), a Bravos-bound claim key reaches findings, kits may declare @refusal_statuses, and auth add takes tier, label and liveness"
+version = "1.10.0"
 edition = "2021"
 authors = ["CERT-X-GEN Core Team"]
 description = "Advanced Multi-Language Security Scanning Engine"

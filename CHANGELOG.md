@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Version 1.10.0 of the Bravos edition. A JavaScript probe never follows a redirect to a
+  host the run did not declare: `cxg.fetch`, `cxg.fetchAs` and `cxg.raw` stop at it and the
+  scope route records the refusal (pinned by a regression test). This is the containment
+  Bravos's `run-local` replay mode waits for.
+- A kit Bravos bound (`@bravos_claim_key`) now carries that key into its findings'
+  `claim_key` when the run's SARIF has exactly one exposure with that `claimKey`, so
+  `guardlink hypothesis confirm --from-scan` can join a direct scan. A key the SARIF does
+  not carry is not adopted and `identity_withdrawn` records why.
+- `@refusal_statuses` lets a kit declare the 4xx statuses its guard refuses with beyond
+  401/403 (for example 402 for a plan gate). A refusal still needs an engine-observed
+  entitled control on the same request before it counts as refuted.
+
 - The binary is `bravos-cxg` (D17), so the Bravos edition never shadows a `cxg` from the upstream release. `--version` reads `bravos-cxg <version> (Bravos edition)`, `--help` and every command example name `bravos-cxg`, and `capabilities --json` adds `binary` and `edition` (the `engine` stays `cxg`). The crate is still `cert-x-gen`, so `cargo install --git … cert-x-gen` installs `bravos-cxg`. Messages the Python engine also prints, such as the scope-file refusal, still say `cxg` so the two engines match word for word.
 - The native kit runtime is now the default engine for JS kits (D16). A run it cannot do the
   way the Python engine does goes to the Python engine, and cxg prints why: a kit that calls

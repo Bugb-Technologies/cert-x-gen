@@ -2010,3 +2010,97 @@ fn a_bravos_bound_claim_key_reaches_the_finding_only_when_the_sarif_carries_it()
         "{report:#}"
     );
 }
+
+/// A server that answers every request with a 302 to `location`, and one that counts hits.
+fn serve_redirect(location: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    port
+}
+
+fn serve_counter(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    port
+}
+
+// @comment -- "Pins redirect containment for JavaScript probes, the promise Bravos's run-local mode rests on: a 302 from the declared target to an undeclared host is never followed by cxg.fetch, cxg.fetchAs or cxg.raw, the undeclared host receives nothing, and the scope route records the refusal."
+#[test]
+fn a_redirect_to_an_undeclared_host_is_not_followed_by_any_probe_primitive() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let elsewhere = serve_counter(hits.clone());
+    let port = serve_redirect(format!("http://localhost:{elsewhere}/stolen"));
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        kits.join("redirect.js"),
+        r#"// @attach_scheme: path
+// @id: redirect-containment
+// @vuln_class: ssrf
+// @requires_identities: {"attacker": "anonymous"}
+// @requires_auth_count: 0
+async function cxgProbe(cxg) {
+  const a = await cxg.fetch('/go/fetch');
+  const b = await cxg.fetchAs(cxg.identities.attacker.index, '/go/fetchas');
+  const c = await cxg.raw('/go/raw');
+  return [{id: 'r', confirmed: false, endpoint: 'GET /go', description: 'redirect check',
+    evidence: {outcome: 'unevaluated', fetch: [a.status, a.blocked === true], fetch_as: [b.status, b.blocked === true], raw: [c && c.status, c && c.blocked === true]}}];
+}
+"#,
+    )
+    .unwrap();
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &[]);
+    assert!(session.is_some(), "no engine session: {output:?}");
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the undeclared host was reached: {output:?}"
+    );
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("out.json")).unwrap()).unwrap();
+    let refused = report["egress"]["refused"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        refused
+            .iter()
+            .any(|r| r["host"] == "localhost" && r["port"] == elsewhere),
+        "the refusal was not recorded: {report:#}"
+    );
+}
