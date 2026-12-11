@@ -21,6 +21,7 @@ pub mod excluded_records;
 pub mod grpc;
 pub mod identity;
 pub mod kit;
+pub mod kit_assertions;
 pub mod marker;
 pub mod missing_authn;
 pub mod oast;
@@ -572,6 +573,11 @@ struct Engine<'a> {
     audit: Audit,
     classifier: ResponseClassifier,
     observations: Vec<Value>,
+    /// The next id handed to a kit for one of its own requests (`request_id`), so a
+    /// kit-declared assertion can name the exact request it is about.
+    next_request_id: u64,
+    /// Response text by request id, read only to check a kit's body marker.
+    request_bodies: HashMap<u64, String>,
     actors: Vec<String>,
     /// `JsEngine._body_observations`, for every channel: each part a routed identity received.
     received: Vec<exchange::Received>,
@@ -818,7 +824,12 @@ impl Engine<'_> {
             .classifier
             .classify(status, &response_headers, &text, &url);
         let path_only = url.split('?').next().unwrap_or_default().to_string();
+        let request_id = self.next_request_id;
+        self.next_request_id += 1;
+        self.request_bodies
+            .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
         self.observations.push(json!({
+            "request_id": request_id,
             "profile": profile, "url": url, "status": status, "transport": transport,
             "method": method.to_uppercase(),
             "request_key": request_key(transport, method, &url, &body, &headers),
@@ -836,7 +847,7 @@ impl Engine<'_> {
             });
         }
         let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        json!({"status": status, "headers": response_headers, "body_text": text,
+        json!({"request_id": request_id, "status": status, "headers": response_headers, "body_text": text,
             "body_json": body_json, "url": url, "final_url": final_url,
             "response_class": class.response_class, "response_reason": class.response_reason,
             "rate_limited": class.rate_limited,
@@ -2594,7 +2605,12 @@ impl Engine<'_> {
                 (Some(_), b) => b.clone(),
                 (None, _) => Value::Null,
             };
+            let request_id = self.next_request_id;
+            self.next_request_id += 1;
+            self.request_bodies
+                .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
             self.observations.push(json!({
+                "request_id": request_id,
                 "profile": profile, "url": url, "status": status, "transport": "raw",
                 "method": method,
                 "request_key": request_key("raw", &method, &url, &body_value, &key_headers),
@@ -2613,7 +2629,7 @@ impl Engine<'_> {
                 });
             }
             let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let result = json!({"status": status, "headers": response_headers,
+            let result = json!({"request_id": request_id, "status": status, "headers": response_headers,
                 "body_text": text, "body_json": body_json, "url": url,
                 "body_b64": base64::engine::general_purpose::STANDARD.encode(bytes),
                 "body_sha256": sha, "content_length": bytes.len()});
@@ -5426,6 +5442,8 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         audit,
         classifier: ResponseClassifier::default(),
         observations: Vec::new(),
+        next_request_id: 0,
+        request_bodies: HashMap::new(),
         actors: Vec::new(),
         received: Vec::new(),
         exchanges: BTreeMap::new(),
@@ -6364,6 +6382,32 @@ async fn dispatch(
                     liveness.sort();
                     liveness.dedup();
                 }
+                // @comment -- "The kit's own paired-control or overlap statements, checked against this kit's traffic. A profile the check proved live (served as a control, or a refusal carrying the kit's stated session marker) is no longer an unproven session."
+                let facts = |name: &str| {
+                    engine.index_of(name).map(|i| kit_assertions::ProfileFacts {
+                        anonymous: engine.roster[i].anonymous,
+                        tier: engine.roster[i].tier,
+                    })
+                };
+                let asserted = kit_assertions::evaluate(
+                    &f,
+                    &http_seen,
+                    &engine.request_bodies,
+                    &refusal_statuses,
+                    &facts,
+                );
+                stamp_reserved(
+                    &mut f,
+                    kit_assertions::EVIDENCE_KEY,
+                    asserted.clone().unwrap_or(Value::Null),
+                );
+                if let Some(live) = asserted
+                    .as_ref()
+                    .filter(|r| r["verdict"] != "inconclusive")
+                    .and_then(|r| r["live_profiles"].as_array())
+                {
+                    liveness.retain(|n| !live.iter().any(|l| l.as_str() == Some(n.as_str())));
+                }
                 let model_class = f.get("vuln_class").cloned();
                 let model_vuln_class = match &model_class {
                     Some(v) if triage::truthy(v) && py_str(v) != vuln_class => v.clone(),
@@ -6380,6 +6424,7 @@ async fn dispatch(
                     missing_authn,
                     excluded_records: excluded,
                     refusal_statuses: refusal_statuses.clone(),
+                    kit_assertions: asserted,
                 };
                 let verdict = triage::classify(&f, &ctx);
                 let description = f.get("description").map(py_str).unwrap_or_default();

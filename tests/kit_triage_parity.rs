@@ -37,6 +37,7 @@ fn rust_triage_matches_python_on_every_vector() {
             missing_authn: None,
             excluded_records: None,
             refusal_statuses: Vec::new(),
+            kit_assertions: None,
         };
         let got = classify(&finding, &ctx);
         // A fired engine oracle may relabel the finding: Python leaves the proven class in

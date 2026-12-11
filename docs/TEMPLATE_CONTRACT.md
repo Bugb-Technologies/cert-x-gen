@@ -50,6 +50,22 @@ comment syntax (`#`, `//`, `/* * */`). YAML uses top-level keys instead.
   kit's guard refuses with, beyond 401/403, for example `// @refusal_statuses: 402`.
   The engine still needs an entitled control that succeeded on the same request before
   it calls a refusal refuted. Listed under `template_headers` in `capabilities --json`.
+- **`evidence.assertions`** (JavaScript kits, additive to v1). A kit can state what its
+  own requests returned, and the engine checks every statement against the traffic it
+  sent. Each `cxg.fetch`/`fetchAs`/`raw`/`rawAs` result carries a `request_id`; an
+  assertion is `{role: "control" | "attack", request: <request_id>, status: <n or [n]>,
+  body_contains?, body_lacks?, proves_session?}`, and the finding's `evidence.outcome`
+  says what they prove. **Refuted** needs every attack refused (4xx or a declared
+  `@refusal_statuses`) and paired with a control a credentialed identity was served (2xx)
+  with the same method on the same origin — so an input guard reads as "the same user's
+  clean request is served, the hostile one is refused", which a same-request control
+  cannot express. **Confirmed** needs the attacker served (2xx) a body marker that a
+  different, at least as entitled, identity's control was also served. Any statement the
+  traffic does not bear out, a request the kit did not send, or a redirected, edge or rate-
+  limited response leaves the finding inconclusive with the reason. A control served, or a
+  refusal carrying a stated marker with `proves_session: true`, proves that session live.
+  Bodies are read for the marker only and never copied into the report. Listed as
+  `kit_evidence` in `capabilities --json`.
 
 ## What a template prints
 
