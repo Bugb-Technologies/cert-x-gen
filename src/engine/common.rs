@@ -516,6 +516,23 @@ pub fn build_env_vars(target: &Target, context: &Context) -> Result<HashMap<Stri
         }
     }
 
+    // A kit reaches cxg's primitives at the endpoint cxg runs for it. Its own HTTP client
+    // reaches that address directly: the scope route would refuse it as undeclared.
+    if let Some(ref endpoint) = context.kit_endpoint {
+        env_vars.insert(
+            crate::kit_runtime::kit::ENDPOINT_ENV.to_string(),
+            endpoint.url.clone(),
+        );
+        env_vars.insert(
+            crate::kit_runtime::kit::ENDPOINT_TOKEN_ENV.to_string(),
+            endpoint.token.clone(),
+        );
+        if context.egress_proxy.is_some() {
+            env_vars.insert("NO_PROXY".to_string(), endpoint.host.clone());
+            env_vars.insert("no_proxy".to_string(), endpoint.host.clone());
+        }
+    }
+
     if !context.probe_env.is_empty() {
         // A repeated key takes its last value, matching shell assignment.
         let map: std::collections::BTreeMap<&str, &str> = context
@@ -1819,6 +1836,37 @@ mod tests {
         ] {
             assert!(!env.contains_key(name), "{name} leaked into a network scan");
         }
+    }
+
+    #[test]
+    fn build_env_vars_hands_a_kit_its_endpoint_and_reaches_it_past_the_route() {
+        let target = Target::with_port("example.com", 443, Protocol::Https);
+        let endpoint = crate::types::KitEndpoint {
+            url: "http://127.0.0.1:4100/".into(),
+            token: "t0k".into(),
+            host: "127.0.0.1".into(),
+        };
+        let context = Context {
+            egress_proxy: Some("http://127.0.0.1:4200".into()),
+            kit_endpoint: Some(endpoint.clone()),
+            ..Context::default()
+        };
+        let env = build_env_vars(&target, &context).unwrap();
+        assert_eq!(env["CERT_X_GEN_KIT_ENDPOINT"], "http://127.0.0.1:4100/");
+        assert_eq!(env["CERT_X_GEN_KIT_TOKEN"], "t0k");
+        assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:4200");
+        assert_eq!(env["NO_PROXY"], "127.0.0.1");
+        assert_eq!(env["no_proxy"], "127.0.0.1");
+
+        // An ordinary template gets no endpoint, and the route still holds loopback.
+        let plain = Context {
+            egress_proxy: Some("http://127.0.0.1:4200".into()),
+            ..Context::default()
+        };
+        let env = build_env_vars(&target, &plain).unwrap();
+        assert!(!env.contains_key("CERT_X_GEN_KIT_ENDPOINT"));
+        assert!(!env.contains_key("CERT_X_GEN_KIT_TOKEN"));
+        assert_eq!(env["NO_PROXY"], "");
     }
 
     #[test]

@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- A kit can be written in Python, Go, shell, Ruby or any other language bravos-cxg runs,
+  not only JavaScript. A template whose source names `CERT_X_GEN_KIT_ENDPOINT` runs on the
+  native kit runtime in its own language; cxg listens on a loopback port for that one
+  template, gives it the address and a token, and answers each `POST {"op": ...}` exactly
+  as it answers a JS kit (fetch, raw, ws, race, sqli, oracle, cli_run, file_read,
+  sealed_claim and the canary calls). Findings come back through `{"op": "report"}` and
+  are judged by what cxg itself sent and received; a request the template made with its
+  own client proves nothing. Headers are written in the template's own comment syntax.
+  `capabilities --json` lists the endpoint under `kit_runtime.endpoint`.
+
 - A kit can prove a predictable secret without being shown it. `seal: ['key']` on
   `cxg.fetch` has cxg take every value at that JSON key out of the response, record its
   digest and length, and hand the kit `__CXG_SEALED__` in its place in every later reply.

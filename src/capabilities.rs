@@ -107,6 +107,14 @@ pub fn kit_runtime() -> Value {
         "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
         "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,
         "sealed_classes": ["predictable_secret"],
+        // A template in any other language gets the same operations over HTTP: it POSTs
+        // `{"op": ...}` with `Authorization: Bearer <token>` to the address cxg gives it.
+        "endpoint": {
+            "env": kit::ENDPOINT_ENV,
+            "token_env": kit::ENDPOINT_TOKEN_ENV,
+            "own_ops": crate::kit_runtime::endpoint::ENDPOINT_OPS,
+            "ops": crate::kit_runtime::endpoint::FORWARDED_OPS,
+        },
     })
 }
 
@@ -292,6 +300,11 @@ mod tests {
                 "{kits:#}"
             );
         }
+        assert_eq!(kits["endpoint"]["env"], "CERT_X_GEN_KIT_ENDPOINT");
+        assert!(kits["endpoint"]["own_ops"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("report")));
         assert!(kits["target_kinds"]
             .as_array()
             .unwrap()

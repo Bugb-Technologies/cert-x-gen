@@ -337,6 +337,23 @@ pub struct Context {
     /// every template as its HTTP proxy. `None` when no route runs.
     #[serde(skip)]
     pub egress_proxy: Option<String>,
+    /// The kit endpoint cxg runs for a template that is a kit (`kit_runtime::endpoint`):
+    /// exposed as `CERT_X_GEN_KIT_ENDPOINT` and `CERT_X_GEN_KIT_TOKEN`. `None` for an
+    /// ordinary template.
+    #[serde(skip)]
+    pub kit_endpoint: Option<KitEndpoint>,
+}
+
+/// Where a kit in a language other than JavaScript reaches cxg, and the token it must carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KitEndpoint {
+    /// `http://127.0.0.1:<port>/`
+    pub url: String,
+    /// The bearer token every request carries.
+    pub token: String,
+    /// The endpoint's host, which a template's own HTTP client must reach directly rather
+    /// than through the scope route.
+    pub host: String,
 }
 
 impl Default for Context {
@@ -363,6 +380,7 @@ impl Default for Context {
             auth_dir: None,
             identities: None,
             egress_proxy: None,
+            kit_endpoint: None,
         }
     }
 }
