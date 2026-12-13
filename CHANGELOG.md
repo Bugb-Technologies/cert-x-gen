@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.chain`: a smart contract on an EVM chain tested as each identity's wallet.
+  `bravos-cxg auth add --wallet-key FILE` saves an identity's secp256k1 key (kept in the
+  owner-only profile, never shown; the command prints the address). cxg signs each
+  transaction itself (legacy EIP-155, with the node's chain id, nonce, gas price and gas
+  estimate) and waits for the receipt, which counts for the identity that signed it;
+  JSON-RPC reads belong to no identity. `cxg.oracle.bizLogic` takes a `chain` action and a
+  `chain` readback, so a takeover is proven from state the engine reads back after its own
+  signed transaction, and the finding must name the contract it called. The per-endpoint
+  request budget now counts JSON-RPC methods apart, since they all share `POST /`.
 - `cxg.ssh.exec` and `cxg.ssh.execAs`: a command run on an SSH server as each identity.
   `bravos-cxg auth add --ssh-user USER --ssh-key FILE` saves the login (the key is kept in
   the owner-only profile). The machine's OpenSSH client speaks the protocol over a

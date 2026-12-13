@@ -150,6 +150,9 @@ pub fn matches_finding(
     if endpoint.is_empty() || url.is_empty() {
         return false;
     }
+    if text(request.get("method")) == "CHAIN" {
+        return chain_claim_matches(&endpoint, &text(request.get("to")));
+    }
     let mut method = text(finding.get("method"));
     if let Some((first, rest)) = endpoint.split_once(char::is_whitespace) {
         let rest = rest.trim_start();
@@ -205,6 +208,21 @@ pub fn matches_finding(
         }
     }
     false
+}
+
+/// A chain transaction's endpoint is the contract it called, not a URL: the claim binds when
+/// it names that address as a word of its own (any letter case), so a claim naming another
+/// contract, or none, does not take this transaction's proof.
+fn chain_claim_matches(endpoint: &str, to: &str) -> bool {
+    let to = to.trim();
+    to.len() == 42
+        && to.starts_with("0x")
+        && endpoint
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                word.eq_ignore_ascii_case(to.trim_start_matches("0x"))
+                    || word.eq_ignore_ascii_case(to)
+            })
 }
 
 /// `bridge.resolve_http_url(target, value, at_origin=True)`: a relative path resolved at
@@ -335,4 +353,41 @@ pub fn binding_failure(
         requests.join("; "),
         super::triage::py_repr(&claimed)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chain proof binds only to a claim that names the contract the engine's transaction
+    /// called, so one contract's broken invariant cannot be claimed for another.
+    #[test]
+    fn a_chain_proof_binds_only_to_the_contract_it_called() {
+        let a = "0xaAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let request = json!({"method": "CHAIN", "url": "http://127.0.0.1:8545", "to": a});
+        let request = request.as_object().unwrap();
+        let claim = |endpoint: &str| json!({"endpoint": endpoint}).as_object().unwrap().clone();
+        let target = "http://127.0.0.1:8545";
+        assert!(matches_finding(
+            target,
+            &claim("setOwner on 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            request
+        ));
+        assert!(matches_finding(
+            target,
+            &claim("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.setOwner"),
+            request
+        ));
+        assert!(!matches_finding(
+            target,
+            &claim("setOwner on 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            request
+        ));
+        assert!(!matches_finding(
+            target,
+            &claim("setOwner on 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"),
+            request
+        ));
+        assert!(!matches_finding(target, &claim("POST /"), request));
+    }
 }

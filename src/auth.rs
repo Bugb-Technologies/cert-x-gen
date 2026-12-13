@@ -56,6 +56,8 @@ pub struct Profile {
     pub user_data_dir: Option<PathBuf>,
     /// The identity's SSH login: a user name and its private key
     pub ssh_login: Option<SshLogin>,
+    /// The identity's chain wallet: the private key its transactions are signed with
+    pub wallet_key: Option<WalletKey>,
 }
 
 fn kind_is_desktop(meta: &Value) -> bool {
@@ -189,6 +191,53 @@ impl SshLogin {
     }
 }
 
+/// A chain identity's wallet: a secp256k1 private key, kept as hex.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WalletKey {
+    /// The key, `0x` and 64 lower-case hex digits
+    pub key: String,
+    /// The address it signs as (public)
+    pub address: String,
+}
+
+impl std::fmt::Debug for WalletKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WalletKey")
+            .field("address", &self.address)
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl WalletKey {
+    /// Check and build a wallet key from hex text (`0x` optional; a trailing newline is
+    /// fine, so a key file can be read as it is).
+    pub fn new(key: &str) -> Result<Self> {
+        let wallet = crate::kit_runtime::chain::Wallet::from_hex(key)
+            .map_err(|e| Error::config(format!("--wallet-key: {e}")))?;
+        let raw = key.trim();
+        let raw = raw.strip_prefix("0x").unwrap_or(raw).to_lowercase();
+        Ok(Self {
+            key: format!("0x{raw}"),
+            address: wallet.address_hex(),
+        })
+    }
+
+    /// The wallet, ready to sign.
+    pub fn wallet(&self) -> crate::kit_runtime::chain::Wallet {
+        crate::kit_runtime::chain::Wallet::from_hex(&self.key)
+            .expect("a WalletKey is checked when it is built")
+    }
+
+    fn from_meta(v: &Value) -> Result<Self> {
+        Self::new(v.get("key").and_then(Value::as_str).unwrap_or_default())
+    }
+
+    fn to_meta(&self) -> Value {
+        json!({"key": self.key, "address": self.address})
+    }
+}
+
 impl AuthStore {
     /// The store at `dir`, or the default one.
     pub fn new(dir: Option<PathBuf>) -> Self {
@@ -260,6 +309,13 @@ impl AuthStore {
                     .map_err(|e| Error::config(format!("auth profile '{name}': ssh_login: {e}")))?,
             ),
         };
+        let wallet_key =
+            match meta.get("wallet_key") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(WalletKey::from_meta(v).map_err(|e| {
+                    Error::config(format!("auth profile '{name}': wallet_key: {e}"))
+                })?),
+            };
         if !meta_path.exists() && state.is_none() {
             return Err(Error::config(format!(
                 "no auth profile named '{name}' in {}",
@@ -281,9 +337,10 @@ impl AuthStore {
             && headers.is_empty()
             && dns_key.is_none()
             && ssh_login.is_none()
+            && wallet_key.is_none()
         {
             return Err(Error::config(format!(
-                "auth profile '{name}' has neither a saved session, headers, a DNS key nor an SSH login"
+                "auth profile '{name}' has neither a saved session, headers, a DNS key, an SSH login nor a wallet key"
             )));
         }
         let liveness = meta.get("liveness_check");
@@ -312,6 +369,7 @@ impl AuthStore {
             dns_key,
             user_data_dir: user_data_dir.filter(|_| kind_is_desktop(&meta)),
             ssh_login,
+            wallet_key,
         })
     }
 
@@ -385,6 +443,31 @@ impl AuthStore {
         meta.entry("kind").or_insert_with(|| json!("storage_state"));
         meta.entry("extra_headers").or_insert_with(|| json!({}));
         meta.insert("ssh_login".into(), login.to_meta());
+        for key in ["label", "tier", "persona", "cohort", "user_data_dir"] {
+            meta.entry(key).or_insert(Value::Null);
+        }
+        meta.entry("tags").or_insert_with(|| json!({}));
+        write_private(
+            &self.meta_path(name),
+            &serde_json::to_vec_pretty(&Value::Object(meta))?,
+        )
+    }
+
+    /// Give a profile a chain wallet key, creating the profile when it does not exist. Its
+    /// other credentials are kept.
+    // @comment -- "writes a wallet private key into the owner-only profile file, through the same write_private every credential goes through; only its public address reaches a record"
+    pub fn save_wallet_key(&self, name: &str, target: &str, wallet: &WalletKey) -> Result<()> {
+        validate_name(name)?;
+        std::fs::create_dir_all(&self.dir)?;
+        let mut meta = match read_json(&self.meta_path(name)) {
+            Ok(Value::Object(m)) => m,
+            _ => Map::new(),
+        };
+        meta.insert("name".into(), json!(name));
+        meta.insert("target".into(), json!(target));
+        meta.entry("kind").or_insert_with(|| json!("storage_state"));
+        meta.entry("extra_headers").or_insert_with(|| json!({}));
+        meta.insert("wallet_key".into(), wallet.to_meta());
         for key in ["label", "tier", "persona", "cohort", "user_data_dir"] {
             meta.entry(key).or_insert(Value::Null);
         }
@@ -493,6 +576,9 @@ impl Profile {
         }
         if let Some(login) = &self.ssh_login {
             canonical.extend(serde_json::to_vec(&login.to_meta()).unwrap_or_default());
+        }
+        if let Some(wallet) = &self.wallet_key {
+            canonical.extend(serde_json::to_vec(&wallet.to_meta()).unwrap_or_default());
         }
         if let Some(dir) = &self.user_data_dir {
             canonical.extend(format!("user_data_dir:{}", dir.display()).into_bytes());

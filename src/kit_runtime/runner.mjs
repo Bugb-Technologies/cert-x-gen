@@ -352,6 +352,33 @@ function appEvaluate(primitive, idx, expression, opts, argc) {
   const o = opts || {};
   return call('app', { idx, args: { expression, timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs } });
 }
+// cxg.chain: an EVM chain over JSON-RPC. send/sendAs sign the transaction inside cxg with the
+// identity's own wallet key (the kit never sees it) and resolve to the receipt; rpc reads and
+// belongs to no identity. address/addressOf, encode and abi need no node. opts: url (a JSON-RPC
+// node other than the target) and, for send, timeoutMs.
+function chainFail(primitive, reason) {
+  throw Object.assign(new TypeError(primitive + ': ' + reason), { name: 'CxgPrimitiveArgumentError' });
+}
+function chainOpts(primitive, opts) {
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    chainFail(primitive, 'options must be an object');
+  }
+  return opts || {};
+}
+async function chainValue(primitive, idx, args) {
+  const out = await call('chain', { idx, args });
+  if (!out || out.ok !== true) throw new Error(primitive + ': ' + ((out && out.error) || 'failed'));
+  return out;
+}
+function chainSend(primitive, idx, tx, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  if (argc > (asCall ? 3 : 2)) chainFail(primitive, 'too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) chainFail(primitive, 'idx must be a non-negative integer');
+  if (!tx || typeof tx !== 'object' || Array.isArray(tx)) chainFail(primitive, 'the transaction must be an object {to, data, value, gas}');
+  const o = chainOpts(primitive, opts);
+  return call('chain', { idx, args: { action: 'send', tx,
+    url: o.url === undefined ? null : o.url, timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs } });
+}
 // cxg.ssh: a command run on an SSH server, by the machine's own OpenSSH client over a
 // connection cxg holds. exec(command, opts) runs as the running identity, execAs as another;
 // the identity is the SSH login its profile holds. opts are host, port (22), stdin, user (only
@@ -481,6 +508,35 @@ const cxg = {
     runAs: function (idx, opts) { return cliRun('cxg.cli.runAs', idx, opts, arguments.length); },
   },
   file: { read: function (path) { return fileRead(path, arguments.length); } },
+  chain: {
+    address: async function () {
+      if (arguments.length) chainFail('cxg.chain.address', 'takes no arguments (addressOf(idx) for another identity)');
+      return (await chainValue('cxg.chain.address', null, { action: 'address' })).address;
+    },
+    addressOf: async function (idx) {
+      if (arguments.length !== 1 || !Number.isInteger(idx) || idx < 0) chainFail('cxg.chain.addressOf', 'idx must be a non-negative integer');
+      return (await chainValue('cxg.chain.addressOf', idx, { action: 'address' })).address;
+    },
+    encode: async function (signature, values) {
+      if (typeof signature !== 'string' || !signature.trim()) chainFail('cxg.chain.encode', 'signature must be a string like "setOwner(address)"');
+      if (values !== undefined && !Array.isArray(values)) chainFail('cxg.chain.encode', 'values must be an array');
+      return (await chainValue('cxg.chain.encode', null, { action: 'encode', signature, values: values || [] })).data;
+    },
+    abi: async function (types, values) {
+      if (!Array.isArray(types) || !Array.isArray(values)) chainFail('cxg.chain.abi', 'types and values must be arrays');
+      return (await chainValue('cxg.chain.abi', null, { action: 'encode', types, values })).data;
+    },
+    rpc: function (method, params, opts) {
+      if (arguments.length > 3) chainFail('cxg.chain.rpc', 'too many arguments');
+      if (typeof method !== 'string' || !method.trim()) chainFail('cxg.chain.rpc', 'method must be a non-empty string');
+      if (params !== undefined && params !== null && typeof params !== 'object') chainFail('cxg.chain.rpc', 'params must be an array or object');
+      const o = chainOpts('cxg.chain.rpc', opts);
+      return call('chain', { idx: null, args: { action: 'rpc', method,
+        params: params === undefined ? null : params, url: o.url === undefined ? null : o.url } });
+    },
+    send: function (tx, opts) { return chainSend('cxg.chain.send', null, tx, opts, arguments.length); },
+    sendAs: function (idx, tx, opts) { return chainSend('cxg.chain.sendAs', idx, tx, opts, arguments.length); },
+  },
   ssh: {
     exec: function (command, opts) { return sshExec('cxg.ssh.exec', null, command, opts, arguments.length); },
     execAs: function (idx, command, opts) { return sshExec('cxg.ssh.execAs', idx, command, opts, arguments.length); },

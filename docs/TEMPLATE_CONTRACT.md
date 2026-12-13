@@ -113,6 +113,7 @@ bravos-cxg auth add --profile svc --target http://127.0.0.1:8080 --header 'X-Api
 bravos-cxg auth add --profile alice --target dns://ns1.example.com --dns-key alice-key --dns-key-secret-env ALICE_TSIG
 bravos-cxg auth add --profile alice --target cli:///path/to/DesktopApp --user-data-dir ~/app-alice
 bravos-cxg auth add --profile alice --target ssh://box.example.com --ssh-user alice --ssh-key ~/keys/alice_ed25519
+bravos-cxg auth add --profile alice --target http://127.0.0.1:8545 --wallet-key ~/keys/alice.hex
 bravos-cxg auth import --profile bob --target https://uat.example.com --storage-state bob.json
 bravos-cxg auth list            # names, targets, header names, fingerprints; never a value
 bravos-cxg auth verify --profile alice --path /api/me   # exit 0 alive, 1 refused, 2 could not check

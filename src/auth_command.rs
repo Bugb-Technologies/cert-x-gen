@@ -15,20 +15,22 @@ use std::io::Read;
 pub async fn run(cmd: AuthCommand) -> Result<i32> {
     let store = AuthStore::new(cmd.auth_dir);
     match cmd.action {
-        AuthAction::Add {
-            profile,
-            target,
-            headers,
-            cookies,
-            bearer,
-            bearer_env,
-            dns_key,
-            dns_key_secret_env,
-            dns_key_algorithm,
-            user_data_dir,
-            ssh_user,
-            ssh_key,
-        } => {
+        AuthAction::Add(args) => {
+            let crate::cli::AuthAddArgs {
+                profile,
+                target,
+                headers,
+                cookies,
+                bearer,
+                bearer_env,
+                dns_key,
+                dns_key_secret_env,
+                dns_key_algorithm,
+                user_data_dir,
+                ssh_user,
+                ssh_key,
+                wallet_key,
+            } = *args;
             if let Some(dir) = user_data_dir {
                 if !target.starts_with("cli://") {
                     return Err(Error::config(
@@ -53,6 +55,15 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                     Some(cert_x_gen::auth::SshLogin::new(&user, &key)?)
                 }
                 _ => None,
+            };
+            let wallet_key = match wallet_key {
+                Some(path) => {
+                    let key = std::fs::read_to_string(&path).map_err(|e| {
+                        Error::config(format!("--wallet-key: {}: {e}", path.display()))
+                    })?;
+                    Some(cert_x_gen::auth::WalletKey::new(&key)?)
+                }
+                None => None,
             };
             let dns_key = match (dns_key, dns_key_secret_env) {
                 (Some(name), Some(var)) => {
@@ -103,7 +114,10 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             if let Some(login) = &ssh_login {
                 store.save_ssh_login(&profile, &target, login)?;
             }
-            if (dns_key.is_none() && ssh_login.is_none())
+            if let Some(wallet) = &wallet_key {
+                store.save_wallet_key(&profile, &target, wallet)?;
+            }
+            if (dns_key.is_none() && ssh_login.is_none() && wallet_key.is_none())
                 || !header_map.is_empty()
                 || state.is_some()
             {
@@ -118,6 +132,9 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 saved.cookies_for(None).len(),
                 saved.fingerprint()
             );
+            if let Some(wallet) = &saved.wallet_key {
+                eprintln!("wallet address {}", wallet.address);
+            }
             Ok(0)
         }
         AuthAction::Import {
@@ -217,6 +234,7 @@ fn summary(p: &Profile) -> Value {
         "cookies": p.cookies_for(None).len(),
         "dns_key": p.dns_key.as_ref().map(|k| json!({"name": k.name, "algorithm": k.algorithm})),
         "ssh_user": p.ssh_login.as_ref().map(|l| l.user.clone()),
+        "wallet_address": p.wallet_key.as_ref().map(|w| w.address.clone()),
         "user_data_dir": p.user_data_dir,
     })
 }

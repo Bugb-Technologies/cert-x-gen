@@ -321,6 +321,54 @@ pub struct AuthCommand {
     pub auth_dir: Option<PathBuf>,
 }
 
+/// `bravos-cxg auth add` arguments (boxed in [`AuthAction::Add`]: they far outweigh
+/// the other actions').
+#[derive(clap::Args, Debug, Clone)]
+pub struct AuthAddArgs {
+    /// Profile name (letters, digits, '.', '_', '-')
+    #[arg(long)]
+    pub profile: String,
+    /// Target URL this identity authenticates against
+    #[arg(long)]
+    pub target: String,
+    /// Request header, 'Name: value' (repeatable)
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    pub headers: Vec<String>,
+    /// Cookie for the target's host, 'name=value' (repeatable)
+    #[arg(long = "cookie", value_name = "NAME=VALUE")]
+    pub cookies: Vec<String>,
+    /// Bearer token (prefer --bearer-env: a flag value lands in shell history)
+    #[arg(long)]
+    pub bearer: Option<String>,
+    /// Read the bearer token from this environment variable
+    #[arg(long, value_name = "VAR")]
+    pub bearer_env: Option<String>,
+    /// Name of the identity's DNS transaction key (TSIG), as the server knows it
+    #[arg(long, value_name = "NAME", requires = "dns_key_secret_env")]
+    pub dns_key: Option<String>,
+    /// Read the DNS key's base64 secret from this environment variable
+    #[arg(long, value_name = "VAR", requires = "dns_key")]
+    pub dns_key_secret_env: Option<String>,
+    /// The DNS key's algorithm
+    #[arg(long, value_name = "ALG", default_value = "hmac-sha256")]
+    pub dns_key_algorithm: String,
+    /// A desktop identity: the app data directory where the app keeps this user's
+    /// session (signed in once, by hand). cxg runs a copy of it and never writes to it.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["headers", "cookies", "bearer", "bearer_env", "dns_key", "ssh_user"])]
+    pub user_data_dir: Option<PathBuf>,
+    /// The identity's SSH login name
+    #[arg(long, value_name = "USER", requires = "ssh_key")]
+    pub ssh_user: Option<String>,
+    /// The identity's SSH private key file (unprotected); its contents are kept in the
+    /// owner-only profile, so the file may be removed afterwards
+    #[arg(long, value_name = "FILE", requires = "ssh_user")]
+    pub ssh_key: Option<PathBuf>,
+    /// The identity's chain wallet: a file holding its secp256k1 private key as hex.
+    /// cxg signs this identity's transactions with it; a kit never sees it
+    #[arg(long, value_name = "FILE", conflicts_with = "user_data_dir")]
+    pub wallet_key: Option<PathBuf>,
+}
+
 /// `bravos-cxg auth` subcommands
 #[derive(Debug, Clone, Subcommand)]
 pub enum AuthAction {
@@ -331,46 +379,8 @@ pub enum AuthAction {
     ///     bravos-cxg auth add --profile alice --target dns://ns1.example.com --dns-key alice-key --dns-key-secret-env ALICE_TSIG
     ///     bravos-cxg auth add --profile alice --target cli:///Applications/Notes.app/Contents/MacOS/Notes --user-data-dir ~/notes-alice
     ///     bravos-cxg auth add --profile alice --target ssh://box.example.com --ssh-user alice --ssh-key ~/keys/alice_ed25519
-    Add {
-        /// Profile name (letters, digits, '.', '_', '-')
-        #[arg(long)]
-        profile: String,
-        /// Target URL this identity authenticates against
-        #[arg(long)]
-        target: String,
-        /// Request header, 'Name: value' (repeatable)
-        #[arg(long = "header", value_name = "NAME: VALUE")]
-        headers: Vec<String>,
-        /// Cookie for the target's host, 'name=value' (repeatable)
-        #[arg(long = "cookie", value_name = "NAME=VALUE")]
-        cookies: Vec<String>,
-        /// Bearer token (prefer --bearer-env: a flag value lands in shell history)
-        #[arg(long)]
-        bearer: Option<String>,
-        /// Read the bearer token from this environment variable
-        #[arg(long, value_name = "VAR")]
-        bearer_env: Option<String>,
-        /// Name of the identity's DNS transaction key (TSIG), as the server knows it
-        #[arg(long, value_name = "NAME", requires = "dns_key_secret_env")]
-        dns_key: Option<String>,
-        /// Read the DNS key's base64 secret from this environment variable
-        #[arg(long, value_name = "VAR", requires = "dns_key")]
-        dns_key_secret_env: Option<String>,
-        /// The DNS key's algorithm
-        #[arg(long, value_name = "ALG", default_value = "hmac-sha256")]
-        dns_key_algorithm: String,
-        /// A desktop identity: the app data directory where the app keeps this user's
-        /// session (signed in once, by hand). cxg runs a copy of it and never writes to it.
-        #[arg(long, value_name = "DIR", conflicts_with_all = ["headers", "cookies", "bearer", "bearer_env", "dns_key", "ssh_user"])]
-        user_data_dir: Option<PathBuf>,
-        /// The identity's SSH login name
-        #[arg(long, value_name = "USER", requires = "ssh_key")]
-        ssh_user: Option<String>,
-        /// The identity's SSH private key file (unprotected); its contents are kept in the
-        /// owner-only profile, so the file may be removed afterwards
-        #[arg(long, value_name = "FILE", requires = "ssh_user")]
-        ssh_key: Option<PathBuf>,
-    },
+    ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:8545 --wallet-key ~/keys/alice.hex
+    Add(Box<AuthAddArgs>),
     /// Import a browser session exported as a Playwright storage_state.
     ///
     ///     bravos-cxg auth import --profile alice --target https://uat.example.com --storage-state state.json
