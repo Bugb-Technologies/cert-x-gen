@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Server-Sent Events on the native runtime. `cxg.sse` (capability `sse`; `stream`,
+  `streamAs`) now runs natively with the Python bridge's API: cxg makes the GET with the
+  identity's headers and parses the stream itself, so every event is kept unless the kit
+  lists the names it wants. A response that is not a 200 event stream is `opened: false`
+  with its status, quiet is counted from the last event rather than the last keep-alive,
+  and every event cxg received is recorded for the cross-identity overlap check. Kit
+  endpoint operation `sse` gives the same to templates in other languages.
 - Bare gRPC services on the native runtime. `cxg.grpc` (capability `grpc`; `call`, `callAs`,
   `services`) now runs natively with the Python bridge's API and needs neither `grpcio` nor
   `--allow-grpc`: cxg speaks HTTP/2 itself, through the scope route, with TLS offering only

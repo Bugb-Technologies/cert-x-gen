@@ -30,6 +30,7 @@ pub mod scope_guard;
 pub mod select;
 pub mod socket;
 pub mod sqli_oracle;
+pub mod sse;
 pub mod triage;
 pub mod ws;
 
@@ -1571,6 +1572,153 @@ impl Engine<'_> {
             });
         }
         out
+    }
+
+    /// `cxg.sse`: open the stream as the identity at `idx` and collect its events.
+    // @comment -- "The URL is resolved against the target and scope-checked as a GET before anything opens, the same check, budget and audit row cxg.fetch gets; with no route running, a URL off the target origin is refused here as cxg.fetch refuses it."
+    // @comment -- "Every event is recorded as what this identity received, so a cross-identity leak over a feed is judged on events cxg itself read, the same as an HTTP body."
+    async fn sse(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let path = args.get("url").and_then(Value::as_str).unwrap_or_default();
+        let url = resolve_http_url(&self.run.target, path);
+        let profile = self.roster[idx].name.clone();
+        self.actors.push(profile.clone());
+        let blocked = |reason: &str| {
+            json!({"blocked": true, "blocked_reason": reason, "opened": false,
+                "received": [], "reason": "blocked"})
+        };
+        let check = if self.run.proxy.is_none() && origin(&url) != origin(&self.run.target) {
+            Err("scope: the URL is outside the target origin".to_string())
+        } else {
+            self.scope_check("GET", &url)
+                .map_err(|r| format!("scope: {r}"))
+        };
+        if let Err(reason) = check {
+            self.audit.request(
+                &profile, template, "SSE", &url, 0, 0.0, &reason, "", "template", "probe",
+            );
+            return blocked(&reason);
+        }
+        let bounds = sse::Bounds::from_args(args);
+        self.scope.wait_for_request().await;
+        *self.exchanges.entry(exchange::SSE).or_default() += 1;
+        self.total_requests += 1;
+        let mut request = self
+            .client
+            .get(&url)
+            .header("accept", "text/event-stream")
+            .header("cache-control", "no-cache");
+        for (k, v) in self.roster[idx].headers(&url) {
+            if !k.eq_ignore_ascii_case("accept") {
+                request = request.header(k.as_str(), v.as_str());
+            }
+        }
+        let started = Instant::now();
+        let response = match tokio::time::timeout(bounds.timeout, request.send()).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                let reason = format!("request failed: {e}");
+                self.audit.request(
+                    &profile,
+                    template,
+                    "SSE",
+                    &url,
+                    0,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "",
+                    &reason,
+                    "template",
+                    "probe",
+                );
+                return json!({"opened": false, "received": [], "reason": "error", "error": reason});
+            }
+            Err(_) => {
+                self.audit.request(
+                    &profile,
+                    template,
+                    "SSE",
+                    &url,
+                    0,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    "",
+                    "the stream did not open before its deadline",
+                    "template",
+                    "probe",
+                );
+                return json!({"opened": false, "received": [], "reason": "deadline",
+                    "error": "the stream did not open before its deadline"});
+            }
+        };
+        let status = response.status().as_u16();
+        let mut response_headers = BTreeMap::new();
+        for (k, v) in response.headers() {
+            response_headers.insert(
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            );
+        }
+        if response_headers
+            .get("x-cxg-scope")
+            .is_some_and(|v| v.eq_ignore_ascii_case("refused"))
+        {
+            let reason = "scope: the scope route refused the stream".to_string();
+            self.audit.request(
+                &profile, template, "SSE", &url, 0, 0.0, &reason, "", "template", "probe",
+            );
+            return blocked(&reason);
+        }
+        self.settle(status, &response_headers);
+        let is_stream = response_headers
+            .get("content-type")
+            .is_some_and(|c| c.trim().to_lowercase().starts_with("text/event-stream"));
+        let opened = status == 200 && is_stream;
+        let collected = if opened {
+            sse::collect(response, bounds).await
+        } else {
+            let body = response.bytes().await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&body[..body.len().min(BODY_CAP)]).into_owned();
+            if !text.is_empty() {
+                self.received.push(exchange::Received {
+                    identity: profile.clone(),
+                    channel: exchange::HTTP,
+                    text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                    sha256: None,
+                });
+            }
+            sse::Collected {
+                reason: "error".into(),
+                error: if status == 200 {
+                    "the response is not an event stream (Content-Type is not text/event-stream)"
+                        .into()
+                } else {
+                    format!("HTTP {status}")
+                },
+                ..Default::default()
+            }
+        };
+        self.audit.request(
+            &profile,
+            template,
+            "SSE",
+            &url,
+            if opened { 200 } else { status },
+            started.elapsed().as_secs_f64() * 1000.0,
+            "",
+            &collected.error,
+            "template",
+            "probe",
+        );
+        for event in &collected.events {
+            if event.data.is_empty() {
+                continue;
+            }
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel: exchange::SSE,
+                text: event.data.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                sha256: None,
+            });
+        }
+        sse::to_value(opened, status, &collected)
     }
 
     /// `JsEngine._http_endpoint`.
@@ -5051,7 +5199,7 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
 async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
     let http_op = [
-        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc",
+        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse",
     ]
     .iter()
     .any(|op| msg["op"] == *op);
@@ -5169,6 +5317,23 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
             Some(idx) => {
                 let op = msg["socket_op"].as_str().unwrap_or_default().to_string();
                 let result = engine.socket(id, idx, &op, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "sse" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.sse.streamAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let result = engine.sse(id, idx, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
         }

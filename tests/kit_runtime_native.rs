@@ -2020,6 +2020,7 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
         "// @id: plain\n// @vuln_class: idor\nasync function cxgProbe(cxg) { return []; }\n";
     let ws = "// @id: sock\n// @vuln_class: idor\nasync function cxgProbe(cxg) { await cxg.ws.exchange('/ws', {}); return []; }\n";
     let sse = "// @id: feed\n// @vuln_class: idor\nasync function cxgProbe(cxg) { await cxg.sse.stream('/feed', {}); return []; }\n";
+    let page = "// @id: pg\n// @vuln_class: xss\nasync function cxgProbe(cxg) { await cxg.page.goto('/x'); return []; }\n";
     let upload = "// @id: up\n// @vuln_class: unrestricted_upload\nasync function cxgProbe(cxg) { return []; }\n";
     // (name, kit, CXG_KIT_RUNTIME, extra args, Python runs, reason printed)
     type Case<'a> = (
@@ -2032,9 +2033,10 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
     );
     let cases: &[Case] = &[
         ("default-plain", plain, None, &[], false, ""),
-        // cxg.ws is native now; cxg.sse is not yet.
+        // cxg.ws and cxg.sse are native now; cxg.page is not yet.
         ("default-ws", ws, None, &[], false, ""),
-        ("default-sse", sse, None, &[], true, "kit feed requires sse"),
+        ("default-sse", sse, None, &[], false, ""),
+        ("default-page", page, None, &[], true, "kit pg requires dom"),
         (
             "default-upload",
             upload,
@@ -2059,7 +2061,7 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
             true,
             "--auth-inputs",
         ),
-        ("forced-native-sse", sse, Some("native"), &[], false, ""),
+        ("forced-native-page", page, Some("native"), &[], false, ""),
         ("forced-python", plain, Some("python"), &[], true, ""),
     ];
     for (name, kit, runtime, extra, python, reason) in cases {
@@ -3666,5 +3668,229 @@ cxg("report", findings=[{{"id": "py-grpc-idor", "vuln_class": "idor", "confirmed
         reflections.load(std::sync::atomic::Ordering::SeqCst),
         before,
         "no reflection when it is off"
+    );
+}
+
+/// A feed of Server-Sent Events: `/feed/leaky` streams alice's note to any signed-in
+/// identity, `/feed/safe` only to alice (anyone else gets keep-alives and nothing),
+/// `/feed/denied` answers 403 to anyone but alice, and `/feed/plain` is not a stream. Every
+/// stream sends a keep-alive comment every 200 ms and stays open, so a stream settles on
+/// quiet only if quiet is measured from events rather than bytes.
+fn serve_sse(tokens: &'static [(&'static str, &'static str)]) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut auth = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("authorization:") {
+                        auth = v.trim().trim_start_matches("bearer ").to_string();
+                    }
+                }
+                let who = tokens.iter().find(|(_, t)| *t == auth).map(|(n, _)| *n);
+                let mut stream = stream;
+                let plain = |stream: &mut std::net::TcpStream, code: u16, body: &str| {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                };
+                let note = "event: note\r\nid: 1\r\ndata: alice-ledger-4471\r\n\r\n\
+                            event: noise\ndata: heartbeat-ok\n\n";
+                let events = match (path.as_str(), who) {
+                    (_, None) => return plain(&mut stream, 401, r#"{"error":"sign in"}"#),
+                    ("/me", Some(_)) => return plain(&mut stream, 200, "{}"),
+                    ("/feed/plain", _) => return plain(&mut stream, 200, r#"{"events":[]}"#),
+                    ("/feed/denied", Some(w)) if w != "alice" => {
+                        return plain(&mut stream, 403, r#"{"error":"not your feed"}"#)
+                    }
+                    ("/feed/leaky" | "/feed/denied", _) => note,
+                    ("/feed/safe", Some("alice")) => note,
+                    ("/feed/safe", _) => "",
+                    _ => return plain(&mut stream, 404, "{}"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: open\n\n{events}"
+                );
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if write!(stream, ": keep-alive\n\n").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// An event cxg read off a Server-Sent Events stream proves a cross-identity claim the way a
+/// response body does: cxg opens the stream as each identity and keeps every event it was
+/// sent. A stream that sent this identity nothing, a refusal, a response that is not a
+/// stream and a stream to an undeclared host each answer by name, and the token reaches no
+/// record.
+#[test]
+fn an_event_stream_proves_a_cross_identity_leak() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    const TOKENS: &[(&str, &str)] = &[("alice", "tok-a-91c0e3"), ("bob", "tok-b-4e17aa")];
+    let port = serve_sse(TOKENS);
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    for (name, token) in TOKENS {
+        token_profile(&auth, name, token, &target);
+    }
+    let leak_kit = |id: &str, feed: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_capability: sse
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const opts = {{events: ['note'], quietMs: 800}};
+  const mine = await cxg.sse.streamAs(cxg.identities.owner.index, '/feed/{feed}', opts);
+  const theirs = await cxg.sse.streamAs(cxg.identities.attacker.index, '/feed/{feed}', opts);
+  return [{{id: '{id}', confirmed: true, endpoint: '{target}/feed/{feed}',
+    description: 'bob is sent alice note', evidence: {{outcome: 'confirmed',
+    mine: mine.received.map((e) => e.data), theirs: theirs.received.map((e) => e.data),
+    theirs_opened: theirs.opened, theirs_reason: theirs.reason,
+    cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("sse-idor.js"), leak_kit("sse-note-idor", "leaky")).unwrap();
+    fs::write(kits.join("sse-safe.js"), leak_kit("sse-note-safe", "safe")).unwrap();
+    fs::write(
+        kits.join("sse-edges.js"),
+        r#"// @id: sse-edges
+// @vuln_class: idor
+// @requires_capability: sse
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {
+  const all = await cxg.sse.stream('/feed/leaky', {quietMs: 800});
+  const one = await cxg.sse.stream('/feed/leaky', {maxEvents: 1});
+  const denied = await cxg.sse.streamAs(1, '/feed/denied');
+  const plain = await cxg.sse.stream('/feed/plain');
+  const away = await cxg.sse.stream('http://example.invalid/feed');
+  let bad = null;
+  try { await cxg.sse.stream('/feed/leaky', {events: 'note'}); } catch (e) { bad = e.name; }
+  return [{id: 'sse-edges', confirmed: false, endpoint: '/feed', description: 'edges',
+    evidence: {outcome: 'unevaluated',
+      all: all.received.map((e) => e.event + '=' + e.data + '#' + e.id), all_reason: all.reason,
+      one: one.received.length, one_reason: one.reason,
+      denied_opened: denied.opened, denied_status: denied.status, denied_error: denied.error,
+      plain_opened: plain.opened, plain_error: plain.error,
+      away: away.blocked, bad}}];
+}
+"#,
+    )
+    .unwrap();
+    stamp(&kits);
+    let python = Command::new("python3").arg("--version").output().is_ok();
+    if python {
+        fs::write(
+            kits.join("sse_idor.py"),
+            py_kit(
+                "py-sse-idor",
+                "idor",
+                r#"{"owner": "alice", "attacker": "bob"}"#,
+                &format!(
+                    r#"ask = {{"url": "/feed/leaky", "events": ["note"], "quietMs": 800}}
+cxg("sse", role="owner", args=ask)
+r = cxg("sse", role="attacker", args=ask)
+cxg("report", findings=[{{"id": "py-sse-idor", "vuln_class": "idor", "confirmed": True,
+    "endpoint": "{target}/feed/leaky", "description": "bob is sent alice note",
+    "evidence": {{"outcome": "confirmed", "theirs": [e["data"] for e in r["received"]],
+    "cross_identity_overlap": ["alice-ledger-4471"]}}}}])
+"#
+                ),
+            ),
+        )
+        .unwrap();
+    }
+    let started = std::time::Instant::now();
+    let (report, raw_report, audit, output) = scan_native(home.path(), &target, &kits, &auth, &[]);
+    assert_eq!(report["runtime"], "native", "{output:?}");
+
+    let leak = finding(&report, "sse-note-idor");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#} {output:?}");
+    assert_eq!(
+        leak["evidence"]["theirs"],
+        serde_json::json!(["alice-ledger-4471"]),
+        "{leak:#}"
+    );
+    // Keep-alives arrived every 200 ms; the stream still settled on quiet.
+    assert_eq!(leak["evidence"]["theirs_reason"], "quiet", "{leak:#}");
+    assert_eq!(
+        leak["evidence"]["_cxg_overlap_observed"]["via"]["bob"],
+        serde_json::json!(["sse"]),
+        "{leak:#}"
+    );
+    // The safe feed opened for bob and sent him nothing: the claim is only the kit's word.
+    let held = finding(&report, "sse-note-safe");
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["theirs_opened"], true, "{held:#}");
+    assert_eq!(
+        held["evidence"]["theirs"],
+        serde_json::json!([]),
+        "{held:#}"
+    );
+
+    if python {
+        let py = finding(&report, "py-sse-idor");
+        assert_eq!(py["proof_status"], "proven", "{py:#}");
+    }
+    let edges = finding(&report, "sse-edges")["evidence"].clone();
+    // With no names asked for, every event is kept, named or not, with its id.
+    assert_eq!(
+        edges["all"],
+        serde_json::json!(["note=alice-ledger-4471#1", "noise=heartbeat-ok#1"]),
+        "{edges:#}"
+    );
+    assert_eq!(edges["all_reason"], "quiet", "{edges:#}");
+    assert_eq!(edges["one"], 1, "{edges:#}");
+    assert_eq!(edges["one_reason"], "max_events", "{edges:#}");
+    assert_eq!(edges["denied_opened"], false, "{edges:#}");
+    assert_eq!(edges["denied_status"], 403, "{edges:#}");
+    assert_eq!(edges["denied_error"], "HTTP 403", "{edges:#}");
+    assert_eq!(edges["plain_opened"], false, "{edges:#}");
+    assert!(
+        edges["plain_error"]
+            .as_str()
+            .unwrap()
+            .contains("not an event stream"),
+        "{edges:#}"
+    );
+    assert_eq!(edges["away"], true, "{edges:#}");
+    assert_eq!(edges["bad"], "CxgPrimitiveArgumentError", "{edges:#}");
+    assert!(audit.contains("\"SSE\""), "{audit}");
+    assert!(audit.contains("example.invalid"), "{audit}");
+    for (_, token) in TOKENS {
+        assert!(!raw_report.contains(token), "token in the report");
+        assert!(!audit.contains(token), "token in the audit log");
+    }
+    // Every stream here stays open for 20 s; none was held to its deadline.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
     );
 }

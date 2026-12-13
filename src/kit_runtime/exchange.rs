@@ -18,6 +18,8 @@ pub const SOCKET: &str = "socket";
 pub const DATAGRAM: &str = "udp";
 /// A gRPC call cxg made over HTTP/2 (`cxg.grpc`).
 pub const GRPC: &str = "grpc";
+/// Events read off a Server-Sent Events stream.
+pub const SSE: &str = "sse";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).

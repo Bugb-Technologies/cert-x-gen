@@ -259,6 +259,27 @@ function grpcServices(opts, argc) {
   return call('grpc', { idx: null, args: { op: 'services', host: o.host, port: o.port, tls: o.tls } });
 }
 
+// cxg.sse: a Server-Sent Events stream cxg opens as the identity and reads until it goes quiet,
+// the deadline passes or the cap is reached. opts are timeoutMs, quietMs, maxEvents and events
+// (named events to keep; unnamed events are always kept, and without the list every one is).
+function sendSse(primitive, idx, url, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    const error = new TypeError(primitive + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (typeof url !== 'string') fail('url must be a string');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  const o = opts || {};
+  if (o.events !== undefined && o.events !== null && !Array.isArray(o.events)) fail('events must be an array of names');
+  return call('sse', { idx, args: { url, timeoutMs: o.timeoutMs, quietMs: o.quietMs, maxEvents: o.maxEvents, events: o.events || null } });
+}
+
 // cxg.cli and cxg.file: a program target (cli://<binary>). cxg runs the declared binary itself,
 // in a home it made for this kit, and records how each run ended; file.read reads back from
 // that home only.
@@ -333,6 +354,10 @@ const cxg = {
     sendAs: function (idx, data, opts) { return sendSocket('cxg.socket.sendAs', 'send', idx, data, opts, arguments.length); },
     exchange: function (ops, opts) { return sendSocket('cxg.socket.exchange', 'exchange', null, ops, opts, arguments.length); },
     exchangeAs: function (idx, ops, opts) { return sendSocket('cxg.socket.exchangeAs', 'exchange', idx, ops, opts, arguments.length); },
+  },
+  sse: {
+    stream: function (url, opts) { return sendSse('cxg.sse.stream', null, url, opts, arguments.length); },
+    streamAs: function (idx, url, opts) { return sendSse('cxg.sse.streamAs', idx, url, opts, arguments.length); },
   },
   grpc: {
     call: function (method, opts) { return sendGrpc('cxg.grpc.call', null, method, opts, arguments.length); },

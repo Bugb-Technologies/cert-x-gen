@@ -302,6 +302,7 @@ mod tests {
             "marker",
             "raw_socket",
             "grpc",
+            "sse",
         ] {
             assert!(
                 kits["capabilities"]
