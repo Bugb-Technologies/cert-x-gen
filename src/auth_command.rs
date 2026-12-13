@@ -22,8 +22,30 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             cookies,
             bearer,
             bearer_env,
+            dns_key,
+            dns_key_secret_env,
+            dns_key_algorithm,
         } => {
-            let url = parse_target(&target)?;
+            let dns_key = match (dns_key, dns_key_secret_env) {
+                (Some(name), Some(var)) => {
+                    let secret = std::env::var(&var).map_err(|_| {
+                        Error::config(format!(
+                            "--dns-key-secret-env: environment variable {var} is not set"
+                        ))
+                    })?;
+                    Some(cert_x_gen::auth::DnsKey::new(
+                        &name,
+                        &dns_key_algorithm,
+                        &secret,
+                    )?)
+                }
+                _ => None,
+            };
+            let url = if dns_key.is_some() {
+                parse_dns_or_web_target(&target)?
+            } else {
+                parse_target(&target)?
+            };
             let mut header_map = parse_headers(&headers)?;
             let token = match (bearer, bearer_env) {
                 (Some(t), None) => Some(t),
@@ -45,7 +67,12 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             } else {
                 Some(cookie_state(&url, &cookies)?)
             };
-            store.save(&profile, &target, &header_map, state.as_ref())?;
+            if let Some(key) = &dns_key {
+                store.save_dns_key(&profile, &target, key)?;
+            }
+            if dns_key.is_none() || !header_map.is_empty() || state.is_some() {
+                store.save(&profile, &target, &header_map, state.as_ref())?;
+            }
             let saved = store.load(&profile)?;
             eprintln!(
                 "saved '{}' in {} ({} header(s), {} cookie(s), {})",
@@ -152,6 +179,7 @@ fn summary(p: &Profile) -> Value {
         "fingerprint": p.fingerprint(),
         "header_names": p.headers.keys().collect::<Vec<_>>(),
         "cookies": p.cookies_for(None).len(),
+        "dns_key": p.dns_key.as_ref().map(|k| json!({"name": k.name, "algorithm": k.algorithm})),
     })
 }
 
@@ -231,6 +259,18 @@ async fn verify(
     } else {
         eprintln!("'{name}' was refused at {url} (HTTP {status}); re-capture or re-add it");
         Ok(1)
+    }
+}
+
+/// A DNS identity's target may be the server itself (`dns://ns1.example.com:53`).
+fn parse_dns_or_web_target(target: &str) -> Result<url::Url> {
+    match url::Url::parse(target) {
+        Ok(url) if url.scheme() == "dns" && url.host_str().is_some() => Ok(url),
+        _ => parse_target(target).map_err(|_| {
+            Error::config(format!(
+                "--target must be an http(s) or dns:// URL with a host: {target}"
+            ))
+        }),
     }
 }
 

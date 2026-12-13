@@ -259,6 +259,26 @@ function grpcServices(opts, argc) {
   return call('grpc', { idx: null, args: { op: 'services', host: o.host, port: o.port, tls: o.tls } });
 }
 
+// cxg.dns: a DNS question (or a zone transfer) cxg asks a server itself, as the identity. The
+// identity's own DNS key (TSIG) signs it when its profile holds one; without a key the answer
+// belongs to no identity. opts are type (a record type name or number), host, port (53), tcp,
+// recurse and timeoutMs.
+function sendDns(primitive, idx, dnsOp, name, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    const error = new TypeError(primitive + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (typeof name !== 'string') fail('name must be a string');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  return call('dns', { idx, dns_op: dnsOp, args: Object.assign({}, opts || {}, { name }) });
+}
+
 // cxg.sse: a Server-Sent Events stream cxg opens as the identity and reads until it goes quiet,
 // the deadline passes or the cap is reached. opts are timeoutMs, quietMs, maxEvents and events
 // (named events to keep; unnamed events are always kept, and without the list every one is).
@@ -354,6 +374,12 @@ const cxg = {
     sendAs: function (idx, data, opts) { return sendSocket('cxg.socket.sendAs', 'send', idx, data, opts, arguments.length); },
     exchange: function (ops, opts) { return sendSocket('cxg.socket.exchange', 'exchange', null, ops, opts, arguments.length); },
     exchangeAs: function (idx, ops, opts) { return sendSocket('cxg.socket.exchangeAs', 'exchange', idx, ops, opts, arguments.length); },
+  },
+  dns: {
+    query: function (name, opts) { return sendDns('cxg.dns.query', null, 'query', name, opts, arguments.length); },
+    queryAs: function (idx, name, opts) { return sendDns('cxg.dns.queryAs', idx, 'query', name, opts, arguments.length); },
+    axfr: function (zone, opts) { return sendDns('cxg.dns.axfr', null, 'axfr', zone, opts, arguments.length); },
+    axfrAs: function (idx, zone, opts) { return sendDns('cxg.dns.axfrAs', idx, 'axfr', zone, opts, arguments.length); },
   },
   sse: {
     stream: function (url, opts) { return sendSse('cxg.sse.stream', null, url, opts, arguments.length); },

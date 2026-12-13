@@ -40,6 +40,7 @@ pub const FORWARDED_OPS: &[&str] = &[
     "socket",
     "grpc",
     "sse",
+    "dns",
     "oracle",
     "race",
     "sqli",

@@ -3894,3 +3894,408 @@ cxg("report", findings=[{{"id": "py-sse-idor", "vuln_class": "idor", "confirmed"
         started.elapsed()
     );
 }
+
+/// The two DNS keys the test servers know, by key name.
+const DNS_KEYS: &[(&str, &str, &[u8])] = &[
+    ("alice-key.", "alice", b"alice-shared-secret-0001"),
+    ("bob-key.", "bob", b"bob-shared-secret-0002"),
+];
+
+/// Whose key signed `wire`: `Ok(None)` for an unsigned message, `Err` for a bad signature.
+fn dns_signer(wire: &[u8]) -> Result<Option<&'static str>, ()> {
+    use trust_dns_proto::rr::dnssec::rdata::{tsig, DNSSECRData};
+    let msg = trust_dns_proto::op::Message::from_vec(wire).map_err(|_| ())?;
+    if msg.signature().is_empty() {
+        return Ok(None);
+    }
+    let (tbv, record) = tsig::signed_bitmessage_to_buf(None, wire, true).map_err(|_| ())?;
+    let name = record.name().to_ascii();
+    let (_, who, secret) = DNS_KEYS.iter().find(|(n, _, _)| *n == name).ok_or(())?;
+    let Some(trust_dns_proto::rr::RData::DNSSEC(DNSSECRData::TSIG(t))) = record.data() else {
+        return Err(());
+    };
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
+    ring::hmac::verify(&key, &tbv, t.mac()).map_err(|_| ())?;
+    Ok(Some(who))
+}
+
+/// The messages a test name server sends back for one question. `alice.corp.` is alice's
+/// zone: the leaky server transfers it to any valid key, and to no key at all; the safe one
+/// only to alice's key. `big.alice.corp.` TXT does not fit a UDP answer, so over UDP the
+/// answer is truncated and only TCP carries it. A bad signature is NOTAUTH.
+fn dns_answer(wire: &[u8], leaky: bool, tcp: bool) -> Vec<Vec<u8>> {
+    use std::net::Ipv4Addr;
+    use trust_dns_proto::op::{Message, MessageType, ResponseCode};
+    use trust_dns_proto::rr::{rdata, Name, RData, Record, RecordType};
+    let Ok(ask) = Message::from_vec(wire) else {
+        return Vec::new();
+    };
+    let Some(q) = ask.queries().first().cloned() else {
+        return Vec::new();
+    };
+    let reply = |records: Vec<Record>, code: ResponseCode| {
+        let mut m = Message::new();
+        m.set_id(ask.id())
+            .set_message_type(MessageType::Response)
+            .set_authoritative(true)
+            .set_response_code(code)
+            .add_query(q.clone());
+        m.add_answers(records);
+        m
+    };
+    let zone = Name::from_ascii("alice.corp.").unwrap();
+    let name = |s: &str| Name::from_ascii(s).unwrap();
+    let soa = Record::from_rdata(
+        zone.clone(),
+        300,
+        RData::SOA(rdata::SOA::new(
+            name("ns1.alice.corp."),
+            name("hostmaster.alice.corp."),
+            7,
+            3600,
+            600,
+            86400,
+            300,
+        )),
+    );
+    let txt = |owner: &str, text: &str| {
+        Record::from_rdata(
+            name(owner),
+            300,
+            RData::TXT(rdata::TXT::new(vec![text.to_string()])),
+        )
+    };
+    let mut out = match dns_signer(wire) {
+        Err(()) => vec![reply(Vec::new(), ResponseCode::NotAuth)],
+        Ok(signer) if q.query_type() == RecordType::AXFR && q.name() == &zone => {
+            if leaky || signer == Some("alice") {
+                vec![
+                    reply(
+                        vec![
+                            soa.clone(),
+                            Record::from_rdata(
+                                zone.clone(),
+                                300,
+                                RData::NS(rdata::NS(name("ns1.alice.corp."))),
+                            ),
+                            Record::from_rdata(
+                                name("ledger.alice.corp."),
+                                300,
+                                RData::A(rdata::A(Ipv4Addr::new(10, 4, 4, 71))),
+                            ),
+                            txt("ledger.alice.corp.", "owner=alice ledger=alice-ledger-4471"),
+                        ],
+                        ResponseCode::NoError,
+                    ),
+                    reply(vec![soa.clone()], ResponseCode::NoError),
+                ]
+            } else {
+                vec![reply(Vec::new(), ResponseCode::Refused)]
+            }
+        }
+        Ok(_) if q.name() == &name("big.alice.corp.") && q.query_type() == RecordType::TXT => {
+            if tcp {
+                vec![reply(
+                    vec![Record::from_rdata(
+                        name("big.alice.corp."),
+                        300,
+                        RData::TXT(rdata::TXT::new(
+                            std::iter::once("big ".to_string())
+                                .chain(std::iter::repeat_n("x".repeat(200), 4))
+                                .collect(),
+                        )),
+                    )],
+                    ResponseCode::NoError,
+                )]
+            } else {
+                let mut m = reply(Vec::new(), ResponseCode::NoError);
+                m.set_truncated(true);
+                vec![m]
+            }
+        }
+        Ok(_) => vec![reply(Vec::new(), ResponseCode::NXDomain)],
+    };
+    out.iter_mut().map(|m| m.to_vec().unwrap()).collect()
+}
+
+/// A name server on one port, over UDP and TCP (length-prefixed, RFC 1035 4.2.2).
+fn serve_dns(leaky: bool) -> u16 {
+    let (tcp, port) = loop {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        if let Ok(udp) = std::net::UdpSocket::bind(("127.0.0.1", port)) {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok((n, from)) = udp.recv_from(&mut buf) {
+                    for m in dns_answer(&buf[..n], leaky, false) {
+                        let _ = udp.send_to(&m, from);
+                    }
+                }
+            });
+            break (tcp, port);
+        }
+    };
+    std::thread::spawn(move || {
+        for mut stream in tcp.incoming().flatten() {
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut len = [0u8; 2];
+                while stream.read_exact(&mut len).is_ok() {
+                    let mut body = vec![0u8; u16::from_be_bytes(len) as usize];
+                    if stream.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    for m in dns_answer(&body, leaky, true) {
+                        let mut framed = (m.len() as u16).to_be_bytes().to_vec();
+                        framed.extend(m);
+                        if stream.write_all(&framed).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A service that tells anyone who connects alice's note: no credential is asked for.
+fn serve_public_note() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.write_all(b"NOTE alice-ledger-4471\n");
+        }
+    });
+    port
+}
+
+/// A zone transfer signed with each identity's own DNS key proves a cross-identity leak the
+/// way a response body does: the server that hands bob's key alice's zone is proven, the one
+/// that refuses it is not. A question asked without a key carried no credential, so the same
+/// open transfer asked as two keyless profiles proves nothing, and neither do two socket reads
+/// that sent no token. A truncated UDP answer is asked again over TCP, an undeclared server is
+/// refused before anything is sent, and no key reaches a record.
+#[test]
+fn a_zone_transfer_signed_with_each_identity_key_proves_a_cross_identity_leak() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    use base64::Engine as _;
+    let http = serve();
+    let (leaky, safe, public) = (serve_dns(true), serve_dns(false), serve_public_note());
+    let target = format!("http://127.0.0.1:{http}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    // alice and bob hold DNS keys, added through `auth add`; carol and dave hold only tokens.
+    for (key, who, secret) in DNS_KEYS {
+        let out = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+            .env("CXG_NO_BANNER", "1")
+            .env("TOKEN", format!("tok-{who}"))
+            .env(
+                "DNS_SECRET",
+                base64::engine::general_purpose::STANDARD.encode(secret),
+            )
+            .args(["--disable-update-check", "auth", "--auth-dir"])
+            .arg(&auth)
+            .args(["add", "--profile", who, "--target", &target])
+            .args([
+                "--bearer-env",
+                "TOKEN",
+                "--dns-key",
+                key.trim_end_matches('.'),
+            ])
+            .args(["--dns-key-secret-env", "DNS_SECRET"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    for who in ["carol", "dave"] {
+        token_profile(&auth, who, &format!("tok-{who}"), &target);
+    }
+    let axfr_kit = |id: &str, port: u16, owner: &str, attacker: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_capability: dns
+// @requires_identities: {{"owner": "{owner}", "attacker": "{attacker}"}}
+async function cxgProbe(cxg) {{
+  const at = {{port: {port}}};
+  const mine = await cxg.dns.axfrAs(cxg.identities.owner.index, 'alice.corp', at);
+  const theirs = await cxg.dns.axfrAs(cxg.identities.attacker.index, 'alice.corp', at);
+  return [{{id: '{id}', confirmed: true, endpoint: 'dns://127.0.0.1:{port}/alice.corp',
+    description: 'bob transfers alice zone', evidence: {{outcome: 'confirmed',
+    mine: mine.records.map((r) => r.data), mine_complete: mine.complete,
+    theirs: theirs.records.map((r) => r.data), theirs_rcode: theirs.rcode_name,
+    theirs_signed_with: theirs.signed_with, theirs_identity: theirs.identity,
+    cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(
+        kits.join("dns-idor.js"),
+        axfr_kit("dns-zone-idor", leaky, "alice", "bob"),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("dns-safe.js"),
+        axfr_kit("dns-zone-safe", safe, "alice", "bob"),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("dns-keyless.js"),
+        axfr_kit("dns-zone-keyless", leaky, "carol", "dave"),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("socket-keyless.js"),
+        format!(
+            r#"// @id: socket-keyless
+// @vuln_class: idor
+// @requires_capability: raw_socket
+// @requires_identities: {{"owner": "carol", "attacker": "dave"}}
+async function cxgProbe(cxg) {{
+  const ops = [{{readUntil: '\n'}}];
+  const mine = await cxg.socket.exchangeAs(cxg.identities.owner.index, ops, {{port: {public}}});
+  const theirs = await cxg.socket.exchangeAs(cxg.identities.attacker.index, ops, {{port: {public}}});
+  return [{{id: 'socket-keyless', confirmed: true, endpoint: 'tcp://127.0.0.1:{public}',
+    description: 'dave reads the note', evidence: {{outcome: 'confirmed',
+    theirs: theirs.steps[0].received, cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("dns-edges.js"),
+        format!(
+            r#"// @id: dns-edges
+// @vuln_class: idor
+// @requires_capability: dns
+// @requires_identities: {{"owner": "alice"}}
+async function cxgProbe(cxg) {{
+  const big = await cxg.dns.queryAs(cxg.identities.owner.index, 'big.alice.corp', {{type: 'TXT', port: {leaky}}});
+  const missing = await cxg.dns.query('nope.alice.corp', {{port: {leaky}, tcp: true}});
+  const away = await cxg.dns.query('alice.corp', {{host: 'example.invalid', port: {leaky}}});
+  const wrong = [];
+  for (const bad of [() => cxg.dns.query(7), () => cxg.dns.query('a.corp', 'TXT')]) {{
+    try {{ await bad(); }} catch (e) {{ wrong.push(e.name); }}
+  }}
+  const refused = await cxg.dns.query('a.corp', {{type: 'AXFR', port: {leaky}}});
+  return [{{id: 'dns-edges', confirmed: false, endpoint: 'dns', description: 'edges',
+    evidence: {{outcome: 'unevaluated', big_retried: big.retried_over_tcp,
+      big_transport: big.transport, big_tc: big.flags.tc,
+      big_data: big.answers.map((r) => r.data.slice(0, 5)),
+      missing: missing.rcode_name, missing_identity: missing.identity,
+      away: away.blocked, wrong, refused: refused.error, refused_answered: refused.answered}}}}];
+}}
+"#
+        ),
+    )
+    .unwrap();
+    stamp(&kits);
+    let sess = home.path().join("sess");
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice,bob,carol,dave", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(&sess)
+        .output()
+        .unwrap();
+    let session = fs::read_dir(&sess)
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"))
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let raw = fs::read_to_string(session.join("report.json"))
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"));
+    let report: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(report["runtime"], "native", "{output:?}");
+    let leak = finding(&report, "dns-zone-idor");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    assert_eq!(leak["evidence"]["theirs_signed_with"], "bob-key");
+    assert_eq!(leak["evidence"]["theirs_identity"], "bob");
+    assert_eq!(leak["evidence"]["mine_complete"], true, "{leak:#}");
+    assert_eq!(
+        leak["evidence"]["_cxg_overlap_observed"]["via"]["bob"],
+        serde_json::json!(["dns"]),
+        "{leak:#}"
+    );
+    // The server that checks the key refused bob, so the claim is only the kit's word.
+    let held = finding(&report, "dns-zone-safe");
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["theirs_rcode"], "REFUSED");
+    assert!(
+        held["evidence"]["mine"]
+            .to_string()
+            .contains("alice-ledger-4471"),
+        "the safe server took alice's signature: {held:#}"
+    );
+    // An open transfer asked with no key: both got the records, neither credential went out.
+    for id in ["dns-zone-keyless", "socket-keyless"] {
+        let f = finding(&report, id);
+        assert_eq!(f["proof_status"], "unsupported", "{id}: {f:#}");
+        assert!(
+            !f["evidence"]["theirs"].to_string().is_empty(),
+            "{id} read it: {f:#}"
+        );
+    }
+    let keyless = finding(&report, "dns-zone-keyless");
+    assert_eq!(keyless["evidence"]["theirs_identity"], "(no credential)");
+    assert!(
+        keyless["evidence"]["theirs"]
+            .to_string()
+            .contains("alice-ledger-4471"),
+        "{keyless:#}"
+    );
+    let edges = &finding(&report, "dns-edges")["evidence"];
+    assert_eq!(edges["big_retried"], true, "{edges:#}");
+    assert_eq!(edges["big_transport"], "tcp");
+    assert_eq!(edges["big_tc"], false);
+    assert_eq!(edges["big_data"], serde_json::json!(["big x"]));
+    assert_eq!(edges["missing"], "NXDOMAIN");
+    assert_eq!(edges["missing_identity"], "alice", "the runner is alice");
+    assert_eq!(edges["away"], true);
+    assert_eq!(
+        edges["wrong"],
+        serde_json::json!(["CxgPrimitiveArgumentError", "CxgPrimitiveArgumentError"])
+    );
+    assert_eq!(edges["refused_answered"], false);
+    assert!(
+        edges["refused"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("axfr"),
+        "{edges:#}"
+    );
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    assert!(audit.contains("dns://example.invalid:"), "{audit}");
+    for (_, _, secret) in DNS_KEYS {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(secret);
+        for text in [&raw, &audit] {
+            assert!(!text.contains(&b64), "a DNS key secret in a record");
+            assert!(!text.contains(std::str::from_utf8(secret).unwrap()));
+        }
+    }
+}

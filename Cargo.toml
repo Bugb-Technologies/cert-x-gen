@@ -68,6 +68,8 @@ anyhow = "1.0"
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "gzip", "brotli", "stream", "rustls", "http2"] }
 hyper = { version = "1.0", features = ["full"] }
 trust-dns-resolver = "0.23"
+trust-dns-proto = { version = "0.23", default-features = false, features = ["dnssec"] }
+ring = "0.17"
 
 # HTTP/2 and HTTP/3
 h2 = "0.4"

@@ -50,6 +50,74 @@ pub struct Profile {
     pub liveness_path: Option<String>,
     /// Status codes that mean the session is alive at that path
     pub liveness_expected_status: Option<Vec<u16>>,
+    /// The identity's DNS transaction key (TSIG), when it has one
+    pub dns_key: Option<DnsKey>,
+}
+
+/// The TSIG algorithms an identity's DNS key may name (RFC 8945).
+pub const DNS_KEY_ALGORITHMS: &[&str] = &["hmac-sha256", "hmac-sha384", "hmac-sha512"];
+
+/// A DNS transaction key (TSIG, RFC 8945): DNS's own per-client credential. A server that
+/// scopes zone transfers or updates to keys tells one identity from another by it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DnsKey {
+    /// The key's name, as the server knows it (`alice-key.`)
+    pub name: String,
+    /// One of [`DNS_KEY_ALGORITHMS`]
+    pub algorithm: String,
+    /// The shared secret
+    pub secret: Vec<u8>,
+}
+
+impl std::fmt::Debug for DnsKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DnsKey")
+            .field("name", &self.name)
+            .field("algorithm", &self.algorithm)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+impl DnsKey {
+    /// Check and build a key from its parts; `secret_b64` is the base64 secret BIND and
+    /// `tsig-keygen` print.
+    pub fn new(name: &str, algorithm: &str, secret_b64: &str) -> Result<Self> {
+        use base64::Engine as _;
+        let name = name.trim();
+        if name.is_empty() || name.len() > 253 {
+            return Err(Error::config("a DNS key needs a name such as 'alice-key'"));
+        }
+        let algorithm = algorithm.trim().to_ascii_lowercase();
+        if !DNS_KEY_ALGORITHMS.contains(&algorithm.as_str()) {
+            return Err(Error::config(format!(
+                "DNS key algorithm '{algorithm}' is not one of {}",
+                DNS_KEY_ALGORITHMS.join(", ")
+            )));
+        }
+        let secret = base64::engine::general_purpose::STANDARD
+            .decode(secret_b64.trim())
+            .map_err(|_| Error::config("the DNS key secret is not valid base64"))?;
+        if secret.is_empty() {
+            return Err(Error::config("the DNS key secret is empty"));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            algorithm,
+            secret,
+        })
+    }
+
+    fn from_meta(v: &Value) -> Result<Self> {
+        let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+        Self::new(field("name"), field("algorithm"), field("secret"))
+    }
+
+    fn to_meta(&self) -> Value {
+        use base64::Engine as _;
+        json!({"name": self.name, "algorithm": self.algorithm,
+            "secret": base64::engine::general_purpose::STANDARD.encode(&self.secret)})
+    }
 }
 
 impl AuthStore {
@@ -109,15 +177,22 @@ impl AuthStore {
         } else {
             None
         };
+        let dns_key = match meta.get("dns_tsig") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                DnsKey::from_meta(v)
+                    .map_err(|e| Error::config(format!("auth profile '{name}': dns_tsig: {e}")))?,
+            ),
+        };
         if !meta_path.exists() && state.is_none() {
             return Err(Error::config(format!(
                 "no auth profile named '{name}' in {}",
                 self.dir.display()
             )));
         }
-        if kind == "storage_state" && state.is_none() && headers.is_empty() {
+        if kind == "storage_state" && state.is_none() && headers.is_empty() && dns_key.is_none() {
             return Err(Error::config(format!(
-                "auth profile '{name}' has neither a saved session nor headers"
+                "auth profile '{name}' has neither a saved session, headers nor a DNS key"
             )));
         }
         let liveness = meta.get("liveness_check");
@@ -143,7 +218,33 @@ impl AuthStore {
                         .filter_map(|v| v.as_u64().map(|n| n as u16))
                         .collect()
                 }),
+            dns_key,
         })
+    }
+
+    /// Give a profile a DNS transaction key, creating the profile when it does not exist.
+    /// Its other credentials are kept.
+    // @comment -- "writes a DNS key secret into the owner-only profile file, through the same write_private every credential goes through"
+    pub fn save_dns_key(&self, name: &str, target: &str, key: &DnsKey) -> Result<()> {
+        validate_name(name)?;
+        std::fs::create_dir_all(&self.dir)?;
+        let mut meta = match read_json(&self.meta_path(name)) {
+            Ok(Value::Object(m)) => m,
+            _ => Map::new(),
+        };
+        meta.insert("name".into(), json!(name));
+        meta.insert("target".into(), json!(target));
+        meta.entry("kind").or_insert_with(|| json!("storage_state"));
+        meta.entry("extra_headers").or_insert_with(|| json!({}));
+        meta.insert("dns_tsig".into(), key.to_meta());
+        for key in ["label", "tier", "persona", "cohort", "user_data_dir"] {
+            meta.entry(key).or_insert(Value::Null);
+        }
+        meta.entry("tags").or_insert_with(|| json!({}));
+        write_private(
+            &self.meta_path(name),
+            &serde_json::to_vec_pretty(&Value::Object(meta))?,
+        )
     }
 
     /// Every profile name in the store, sorted.
@@ -230,12 +331,18 @@ impl Profile {
     /// With a saved session this is the same value `bravos-cxg pentest auth` records
     /// (a hash of the storage_state alone). A headers-only identity hashes its
     /// headers. One-way: it names a session without carrying any secret.
+    ///
+    /// A DNS key is hashed in beside them, so two identities that differ only by their key
+    /// are told apart; a profile without one keeps the fingerprint it always had.
     pub fn fingerprint(&self) -> String {
-        let canonical = match &self.state {
+        let mut canonical = match &self.state {
             Some(state) => serde_json::to_vec(state),
             None => serde_json::to_vec(&self.headers),
         }
         .unwrap_or_default();
+        if let Some(key) = &self.dns_key {
+            canonical.extend(serde_json::to_vec(&key.to_meta()).unwrap_or_default());
+        }
         format!("sha256:{}", hex::encode(Sha256::digest(canonical)))
     }
 
@@ -413,6 +520,49 @@ mod tests {
         let id = p.identity(Some(&url));
         assert_eq!(id["headers"]["Cookie"], "sid=1; sub=2");
         assert!(id["fingerprint"].as_str().unwrap().starts_with("sha256:"));
+    }
+
+    #[test]
+    fn a_dns_key_is_an_identity_and_never_printed() {
+        let (_d, store) = store();
+        assert!(DnsKey::new("k", "hmac-md5", "c2VjcmV0").is_err());
+        assert!(DnsKey::new("k", "hmac-sha256", "not base64!").is_err());
+        assert!(DnsKey::new("", "hmac-sha256", "c2VjcmV0").is_err());
+        let key = DnsKey::new("alice-key", "HMAC-SHA256", "c2VjcmV0").unwrap();
+        assert_eq!(key.algorithm, "hmac-sha256");
+        let shown = format!("{key:?}");
+        assert!(
+            shown.contains("<redacted>") && !shown.contains("115, 101"),
+            "{shown}"
+        );
+        store
+            .save_dns_key("alice", "dns://127.0.0.1:53", &key)
+            .unwrap();
+        let p = store.load("alice").unwrap();
+        assert_eq!(p.dns_key.as_ref(), Some(&key));
+        assert!(p.headers.is_empty());
+        let headers = BTreeMap::from([("X-Api-Key".to_string(), "k".to_string())]);
+        store
+            .save("alice", "dns://127.0.0.1:53", &headers, None)
+            .unwrap();
+        let p = store.load("alice").unwrap();
+        assert_eq!(
+            p.dns_key.as_ref(),
+            Some(&key),
+            "a header save keeps the key"
+        );
+        let other = DnsKey::new("alice-key", "hmac-sha256", "b3RoZXI=").unwrap();
+        store
+            .save_dns_key("bob", "dns://127.0.0.1:53", &other)
+            .unwrap();
+        store
+            .save("bob", "dns://127.0.0.1:53", &headers, None)
+            .unwrap();
+        assert_ne!(
+            p.fingerprint(),
+            store.load("bob").unwrap().fingerprint(),
+            "two keys, two identities"
+        );
     }
 
     #[test]
