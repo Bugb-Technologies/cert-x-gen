@@ -7,6 +7,7 @@
 //   -> {"rpc": n, "op": "oast_redirect", "label", "location", "status"}
 //   -> {"rpc": n, "op": "ws", "idx": i|null, "args": {url, messages, protocols, script, timeoutMs}}
 //   -> {"rpc": n, "op": "sealed_claim", "label", "value"}
+//   -> {"rpc": n, "op": "marker_mint", "label"}
 //   -> {"rpc": n, "op": "oast_reply", "label", "spec": {status, headers, body}}
 //   -> {"rpc": n, "op": "cli_run", "args": {args, stdin, stdinFile, env, timeoutMs}}
 //   -> {"rpc": n, "op": "file_read", "path"}
@@ -287,6 +288,17 @@ const cxg = {
           { name: 'CxgPrimitiveArgumentError' });
       }
       return call('sealed_claim', { label, value });
+    },
+  },
+  // cxg.marker: a marker cxg minted, to plant where a model or a program may carry it back.
+  // mint(label) -> {label, marker, parts: [first, second]}; plant the parts, never the whole.
+  marker: {
+    mint: function (label) {
+      if (arguments.length !== 1 || typeof label !== 'string' || !label.trim()) {
+        throw Object.assign(new TypeError('cxg.marker.mint(label): label must be a non-empty string'),
+          { name: 'CxgPrimitiveArgumentError' });
+      }
+      return call('marker_mint', { label });
     },
   },
   program: init.program || null,

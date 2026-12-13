@@ -107,6 +107,9 @@ pub fn kit_runtime() -> Value {
         "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
         "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,
         "sealed_classes": ["predictable_secret"],
+        // A one-time marker cxg mints; it proves a model followed planted text when it
+        // comes back whole without any request having sent it whole.
+        "marker_classes": ["prompt_injection", "excessive_agency"],
         // A template in any other language gets the same operations over HTTP: it POSTs
         // `{"op": ...}` with `Authorization: Bearer <token>` to the address cxg gives it.
         "endpoint": {
@@ -291,7 +294,7 @@ mod tests {
         assert_eq!(yaml["available"], true);
         assert!(render_text(&report).contains("template contract v1"));
         let kits = &report["kit_runtime"];
-        for cap in ["websocket", "cli", "file", "sealed"] {
+        for cap in ["websocket", "cli", "file", "sealed", "marker"] {
             assert!(
                 kits["capabilities"]
                     .as_array()

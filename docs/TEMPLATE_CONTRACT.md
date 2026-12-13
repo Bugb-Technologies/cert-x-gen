@@ -198,7 +198,9 @@ watched the program do. The primitives, the proof rules and an example are in
 `kit_runtime`: the capabilities it honours, the `cxg.*` namespaces it implements, the
 target kinds a kit may run against, the classes proven from a program target, and the
 placeholder a kit sees in place of a value it asked cxg to seal (`sealed_placeholder`,
-proving the `sealed_classes`; `pentest/docs/TEMPLATES.md` § `cxg.sealed`).
+proving the `sealed_classes`; `pentest/docs/TEMPLATES.md` § `cxg.sealed`), and the
+classes a one-time marker cxg mints can prove (`marker_classes`: a model that followed
+planted text; `pentest/docs/TEMPLATES.md` § `cxg.marker`).
 
 A kit can be written in any language bravos-cxg runs except YAML: a template whose
 source names `CERT_X_GEN_KIT_ENDPOINT` is a kit, and asks cxg for each request over a
