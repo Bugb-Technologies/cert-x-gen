@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- A kit can prove a predictable secret without being shown it. `seal: ['key']` on
+  `cxg.fetch` has cxg take every value at that JSON key out of the response, record its
+  digest and length, and hand the kit `__CXG_SEALED__` in its place in every later reply.
+  Every fetch now carries `timing` (`sent_unix_ns`, `received_unix_ns`), `cxg.sealed.sha256`
+  hashes a candidate inside the kit, and `cxg.sealed.claim(label, value)` asks cxg whether a
+  candidate is the sealed value. `predictable_secret` (with aliases such as
+  `insecure_randomness` and `weak_prng`) is proven only by an exact claim on a value no
+  identity had received before it was sealed. `capabilities --json` names the placeholder.
 - A JS kit can test a local program. Scan it as `cli:///path/to/binary` and the native kit
   runtime offers `cxg.cli.run` (cxg runs the binary in a fresh home it made for the kit, with
   a clean environment, kills the whole process group on timeout and records the exit code,

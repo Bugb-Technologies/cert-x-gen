@@ -196,7 +196,9 @@ watched the program do. The primitives, the proof rules and an example are in
 
 `bravos-cxg capabilities --json` reports what the kit runtime offers under
 `kit_runtime`: the capabilities it honours, the `cxg.*` namespaces it implements, the
-target kinds a kit may run against and the classes proven from a program target.
+target kinds a kit may run against, the classes proven from a program target, and the
+placeholder a kit sees in place of a value it asked cxg to seal (`sealed_placeholder`,
+proving the `sealed_classes`; `pentest/docs/TEMPLATES.md` § `cxg.sealed`).
 
 The program runs with a clean environment in a home cxg made for the kit. It is not
 given the scope route: a program that opens its own connections is not held to the
