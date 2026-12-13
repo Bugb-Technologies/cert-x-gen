@@ -11,6 +11,7 @@
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
 pub mod class_oracle;
+pub mod exchange;
 pub mod excluded_records;
 pub mod identity;
 pub mod kit;
@@ -25,6 +26,7 @@ pub mod scope_guard;
 pub mod select;
 pub mod sqli_oracle;
 pub mod triage;
+pub mod ws;
 
 use crate::auth::AuthStore;
 use crate::error::{Error, Result};
@@ -474,8 +476,10 @@ struct Engine<'a> {
     classifier: ResponseClassifier,
     observations: Vec<Value>,
     actors: Vec<String>,
-    /// `JsEngine._body_observations`: (identity, body) per response a routed identity received.
-    bodies: Vec<(String, String, Option<String>)>,
+    /// `JsEngine._body_observations`, for every channel: each part a routed identity received.
+    received: Vec<exchange::Received>,
+    /// Exchanges held per channel other than HTTP (HTTP's is `total_requests`).
+    exchanges: BTreeMap<&'static str, u64>,
     failures: Vec<Value>,
     liveness: HashMap<String, Value>,
     total_requests: u64,
@@ -658,13 +662,152 @@ impl Engine<'_> {
         }));
         if !text.is_empty() {
             let kept: String = text.chars().take(BODY_OBS_MAX_CHARS).collect();
-            self.bodies.push((profile.clone(), kept, None));
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel: exchange::HTTP,
+                text: kept,
+                sha256: None,
+            });
         }
         let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         json!({"status": status, "headers": response_headers, "body_text": text,
             "body_json": body_json, "url": url, "final_url": final_url,
             "response_class": class.response_class, "response_reason": class.response_reason,
             "rate_limited": class.rate_limited})
+    }
+
+    // @comment -- "A WebSocket is held to the same bounds as every request: its http(s) form passes the target-origin check and the scope guard before cxg opens anything, and with a scope route running the socket is opened through its CONNECT."
+    // @comment -- "__CXG_TOKEN__ is put in only on the wire: the URL and messages cxg audits, records and hands back are the kit's own text, so the identity's bearer token reaches no report, audit row or kit."
+    /// `cxg.ws.exchange` / `cxg.ws.exchangeAs`: one WebSocket exchange as identity `idx`.
+    async fn ws(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let profile = self.roster[idx].name.clone();
+        let given = args.get("url").map(py_str).unwrap_or_default();
+        let url = ws::ws_url(&self.run.target, &given);
+        let check = ws::http_form(&url);
+        let scripted = args.get("script").is_some_and(|v| !v.is_null());
+        let blocked = |reason: &str| {
+            let mut out = ws::not_opened("", scripted).to_value();
+            out["blocked"] = json!(true);
+            out["blocked_reason"] = json!(reason);
+            out
+        };
+        if self.run.proxy.is_none() && origin(&check) != origin(&self.run.target) {
+            let reason = "scope: the URL is outside the target origin";
+            self.audit.request(
+                &profile, template, "WS", &url, 0, 0.0, reason, "", "template", "probe",
+            );
+            return blocked(reason);
+        }
+        if let Err(reason) = self.scope_check("GET", &check) {
+            self.audit.request(
+                &profile, template, "WS", &url, 0, 0.0, &reason, "", "template", "probe",
+            );
+            return blocked(&format!("scope: {reason}"));
+        }
+        let spec = match ws::spec(args) {
+            Ok(spec) => spec,
+            Err(reason) => return ws::not_opened(reason, scripted).to_value(),
+        };
+        let headers = self.roster[idx].headers(&check);
+        let token = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .and_then(|(_, v)| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let wants_token = given.contains(ws::TOKEN_PLACEHOLDER)
+            || spec
+                .messages
+                .iter()
+                .chain(spec.script.iter().flatten().filter_map(|step| match step {
+                    ws::Step::Send(v) => Some(v),
+                    ws::Step::Expect(..) => None,
+                }))
+                .any(|v| ws::wire_text(v).contains(ws::TOKEN_PLACEHOLDER));
+        if wants_token && token.is_none() {
+            return ws::not_opened(
+                format!(
+                    "identity {profile} has no bearer token to put in place of {}",
+                    ws::TOKEN_PLACEHOLDER
+                ),
+                scripted,
+            )
+            .to_value();
+        }
+        let mut send_headers: Vec<(String, String)> = headers.into_iter().collect();
+        if !send_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        {
+            if let Some((scheme, host, port)) = origin(&self.run.target) {
+                let default =
+                    (scheme == "https" && port == 443) || (scheme == "http" && port == 80);
+                let shown = if default {
+                    format!("{scheme}://{host}")
+                } else {
+                    format!("{scheme}://{host}:{port}")
+                };
+                send_headers.push(("Origin".into(), shown));
+            }
+        }
+        self.scope.wait_for_request().await;
+        self.actors.push(profile.clone());
+        *self.exchanges.entry(exchange::WEBSOCKET).or_default() += 1;
+        let expand = |text: &str| match &token {
+            Some(t) => text.replace(ws::TOKEN_PLACEHOLDER, t),
+            None => text.to_string(),
+        };
+        let started = Instant::now();
+        let outcome = ws::exchange(
+            &url,
+            &send_headers,
+            &spec,
+            self.run.proxy.as_deref(),
+            &expand,
+        )
+        .await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let failure = if outcome.opened {
+            String::new()
+        } else {
+            outcome.error.clone()
+        };
+        self.audit.request(
+            &profile,
+            template,
+            "WS",
+            &url,
+            if outcome.opened { 200 } else { 0 },
+            ms,
+            "",
+            &failure,
+            "template",
+            "probe",
+        );
+        if let Some(status) = outcome.handshake_status {
+            self.settle(status, &BTreeMap::new());
+        }
+        for frame in &outcome.frames {
+            let text = match &frame.value {
+                Value::String(s) => s.clone(),
+                _ => String::from_utf8_lossy(&frame.bytes).into_owned(),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel: exchange::WEBSOCKET,
+                text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                sha256: Some(hex::encode(Sha256::digest(&frame.bytes))),
+            });
+        }
+        let mut out = outcome.to_value();
+        out["url"] = json!(url);
+        out
     }
 
     /// `JsEngine._http_endpoint`.
@@ -1342,7 +1485,12 @@ impl Engine<'_> {
             }));
             if !text.is_empty() {
                 let kept: String = text.chars().take(BODY_OBS_MAX_CHARS).collect();
-                self.bodies.push((profile.clone(), kept, Some(sha.clone())));
+                self.received.push(exchange::Received {
+                    identity: profile.clone(),
+                    channel: exchange::HTTP,
+                    text: kept,
+                    sha256: Some(sha.clone()),
+                });
             }
             let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let result = json!({"status": status, "headers": response_headers,
@@ -1953,7 +2101,7 @@ impl Engine<'_> {
                 let rb_full = resolve_http_url(&self.run.target, &rb_path);
                 // As in Python, the readback is the engine's own request: it is audited, but
                 // it is not a kit request, so it joins neither the HTTP nor the body ledger.
-                let (obs_mark, body_mark) = (self.observations.len(), self.bodies.len());
+                let (obs_mark, body_mark) = (self.observations.len(), self.received.len());
                 let response = self
                     .fetch(
                         template,
@@ -1966,7 +2114,7 @@ impl Engine<'_> {
                     )
                     .await;
                 self.observations.truncate(obs_mark);
-                self.bodies.truncate(body_mark);
+                self.received.truncate(body_mark);
                 let mut rb = if response["blocked"] == true {
                     json!({"status": 0, "blocked": true, "reason": response["blocked_reason"],
                         "field": field, "value": null, "batch": batch})
@@ -2819,7 +2967,8 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         classifier: ResponseClassifier::default(),
         observations: Vec::new(),
         actors: Vec::new(),
-        bodies: Vec::new(),
+        received: Vec::new(),
+        exchanges: BTreeMap::new(),
         failures: Vec::new(),
         liveness: HashMap::new(),
         total_requests: 0,
@@ -2916,6 +3065,11 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
     } else {
         "authenticated"
     };
+    let mut exchanges: Map<String, Value> = Map::new();
+    exchanges.insert(exchange::HTTP.into(), json!(engine.total_requests));
+    for (channel, n) in &engine.exchanges {
+        exchanges.insert((*channel).into(), json!(n));
+    }
     let report = json!({
         "target": run.target,
         "runtime": "native",
@@ -2942,6 +3096,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         "hard_killed": engine.hard_kill.is_some(),
         "hard_kill_reason": engine.hard_kill.clone().unwrap_or_default(),
         "scope_stats": engine.scope.stats(),
+        "exchanges": exchanges,
         "oast_canary": run.oast_canary,
         "session_dir": run.session,
         "audit_log": run.session.join("audit.jsonl"),
@@ -3045,10 +3200,12 @@ fn attach_sqli_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
     f.insert("evidence".into(), Value::Object(ev));
 }
 
+/// Stamps, for each identity, the claimed identifiers that appeared in what cxg received as
+/// that identity on any channel, and (under `via`) which channels they arrived on.
 fn attach_overlap_observation(
     f: &mut Map<String, Value>,
     vuln_class: &str,
-    body_seen: &[(String, String, Option<String>)],
+    received: &[exchange::Received],
 ) {
     if !triage::overlap_proof_applies(vuln_class) {
         return;
@@ -3058,32 +3215,45 @@ fn attach_overlap_observation(
         _ => Vec::new(),
     };
     let mut by_identity = Map::new();
+    let mut via = Map::new();
     if !claimed.is_empty() {
         let mut names: Vec<&str> = Vec::new();
-        for (name, _, _) in body_seen {
-            if !names.contains(&name.as_str()) {
-                names.push(name);
+        for r in received {
+            if !names.contains(&r.identity.as_str()) {
+                names.push(&r.identity);
             }
         }
         for name in names {
-            let found: Vec<Value> = claimed
-                .iter()
-                .filter(|ident| {
-                    body_seen.iter().any(|(n, body, sha)| {
-                        n == name && triage::identifier_in_body(ident, body, sha.as_deref())
+            let mut found: Vec<Value> = Vec::new();
+            let mut channels: Vec<&str> = Vec::new();
+            for ident in &claimed {
+                let holding: Vec<&exchange::Received> = received
+                    .iter()
+                    .filter(|r| {
+                        r.identity == name
+                            && triage::identifier_in_body(ident, &r.text, r.sha256.as_deref())
                     })
-                })
-                .map(|ident| json!(ident))
-                .collect();
+                    .collect();
+                if holding.is_empty() {
+                    continue;
+                }
+                found.push(json!(ident));
+                for r in holding {
+                    if !channels.contains(&r.channel) {
+                        channels.push(r.channel);
+                    }
+                }
+            }
             if !found.is_empty() {
                 by_identity.insert(name.to_string(), Value::Array(found));
+                via.insert(name.to_string(), json!(channels));
             }
         }
     }
     let stamp = if by_identity.is_empty() {
         Value::Null
     } else {
-        json!({"by_identity": by_identity})
+        json!({"by_identity": by_identity, "via": via})
     };
     stamp_reserved(f, triage::OBSERVED_OVERLAP_KEY, stamp);
 }
@@ -3321,7 +3491,7 @@ async fn dispatch(
     let failure_mark = engine.failures.len();
     let http_mark = engine.observations.len();
     let actor_mark = engine.actors.len();
-    let body_mark = engine.bodies.len();
+    let body_mark = engine.received.len();
     let sqli_mark = engine.sqli_observations.len();
     let class_mark = engine.class_oracle_observations.len();
     let race_mark = engine.race_observations.len();
@@ -3379,8 +3549,7 @@ async fn dispatch(
         Ok(findings) => {
             let http_seen: Vec<Value> = engine.observations[http_mark..].to_vec();
             let actor_seen: Vec<String> = engine.actors[actor_mark..].to_vec();
-            let body_seen: Vec<(String, String, Option<String>)> =
-                engine.bodies[body_mark..].to_vec();
+            let body_seen: Vec<exchange::Received> = engine.received[body_mark..].to_vec();
             let sqli_seen: Vec<Value> = engine.sqli_observations[sqli_mark..].to_vec();
             let class_seen: Vec<Value> = engine.class_oracle_observations[class_mark..].to_vec();
             let race_seen: Vec<Value> = engine.race_observations[race_mark..].to_vec();
@@ -3808,6 +3977,23 @@ async fn execute(
                             multipart: msg["multipart"].clone(),
                         })
                         .await;
+                    json!({"rpc": rpc, "result": result})
+                }
+            }
+        } else if msg["op"] == "ws" {
+            let idx = match &msg["idx"] {
+                Value::Null => Some(runner),
+                v => v
+                    .as_u64()
+                    .map(|i| i as usize)
+                    .filter(|&i| i < engine.roster.len()),
+            };
+            match idx {
+                None => {
+                    json!({"rpc": rpc, "error": format!("cxg.ws.exchangeAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+                }
+                Some(idx) => {
+                    let result = engine.ws(id, idx, &msg["args"]).await;
                     json!({"rpc": rpc, "result": result})
                 }
             }

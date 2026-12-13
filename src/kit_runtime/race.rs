@@ -75,15 +75,15 @@ pub struct Fired {
     pub results: Vec<RaceResponse>,
 }
 
-struct Target {
-    scheme: String,
-    host: String,
-    port: u16,
-    path: String,
-    authority: String,
+pub(crate) struct Target {
+    pub(crate) scheme: String,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) path: String,
+    pub(crate) authority: String,
 }
 
-fn split(url: &str) -> Option<Target> {
+pub(crate) fn split(url: &str) -> Option<Target> {
     let u = url::Url::parse(url).ok()?;
     let scheme = u.scheme().to_lowercase();
     let host = u.host_str()?.trim_matches(['[', ']']).to_string();
@@ -125,9 +125,9 @@ fn clean_headers(headers: &BTreeMap<String, String>) -> Vec<(String, String)> {
     out
 }
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
-type Stream = Box<dyn Io>;
+pub(crate) type Stream = Box<dyn Io>;
 
 #[derive(Debug)]
 struct AcceptAny(Arc<rustls::crypto::CryptoProvider>);
@@ -201,7 +201,7 @@ async fn tcp(target: &Target, proxy: Option<&str>) -> io::Result<TcpStream> {
     let p = url::Url::parse(proxy).map_err(io::Error::other)?;
     if p.scheme() != "http" {
         return Err(io::Error::other(format!(
-            "cxg.race opens its sockets through an HTTP proxy's CONNECT, and {} is not one",
+            "cxg opens its own sockets through an HTTP proxy's CONNECT, and {} is not one",
             p.scheme()
         )));
     }
@@ -248,7 +248,7 @@ async fn tcp(target: &Target, proxy: Option<&str>) -> io::Result<TcpStream> {
 }
 
 /// `_connect`: TCP (through the route when there is one), then TLS for `https`.
-async fn connect(
+pub(crate) async fn connect(
     target: &Target,
     proxy: Option<&str>,
     want_h2: bool,

@@ -1238,6 +1238,223 @@ async function cxgProbe(cxg) {
     );
 }
 
+/// A WebSocket app with testbed #12's flaw: `/ws/reports?token=T` answers `{"watch": N}`
+/// with report N whoever owns it. `/ws/safe` checks the owner, answers once and closes. Any
+/// other token is refused at the handshake with 403. `/me` answers 200 to a bearer.
+fn serve_ws(tokens: &'static [(&'static str, &'static str)]) -> u16 {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2048];
+                    let n = stream.peek(&mut head).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+                    if !text.contains("upgrade: websocket") {
+                        let mut stream = stream;
+                        let mut buf = vec![0u8; 4096];
+                        let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                        let code = if text.contains("authorization: bearer") { 200 } else { 401 };
+                        let _ = tokio::io::AsyncWriteExt::write_all(
+                            &mut stream,
+                            format!("HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes(),
+                        )
+                        .await;
+                        return;
+                    }
+                    let mut who: Option<&str> = None;
+                    let mut path = String::new();
+                    // The handshake callback's signature is tungstenite's.
+                    #[allow(clippy::result_large_err)]
+                    let callback = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                        path = req.uri().path().to_string();
+                        let token = req
+                            .uri()
+                            .query()
+                            .and_then(|q| q.strip_prefix("token="))
+                            .unwrap_or_default();
+                        who = tokens.iter().find(|(_, t)| *t == token).map(|(n, _)| *n);
+                        if who.is_none() {
+                            let mut refused = ErrorResponse::new(Some("bad token".into()));
+                            *refused.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                            return Err(refused);
+                        }
+                        Ok(resp)
+                    };
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+                        return;
+                    };
+                    let who = who.unwrap();
+                    while let Some(Ok(Message::Text(t))) = ws.next().await {
+                        let ask: Value = serde_json::from_str(t.as_str()).unwrap_or_default();
+                        let id = ask["watch"].as_u64().unwrap_or(0);
+                        let owner = if id == 1 { Some("alice") } else { None };
+                        let reply = match owner {
+                            Some(o) if path == "/ws/reports" || o == who => serde_json::json!(
+                                {"report": {"id": id, "owner": o, "title": "alice-quarterly-7781"}}),
+                            _ => serde_json::json!({"error": "no such report"}),
+                        };
+                        let _ = ws.send(Message::text(reply.to_string())).await;
+                        if path == "/ws/safe" {
+                            use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+                            let _ = ws
+                                .close(Some(CloseFrame { code: CloseCode::Normal, reason: "done".into() }))
+                                .await;
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    });
+    port
+}
+
+fn token_profile(dir: &std::path::Path, name: &str, token: &str, target: &str) {
+    fs::write(
+        dir.join(format!("{name}.meta.json")),
+        serde_json::json!({"name": name, "target": target, "kind": "storage_state",
+            "extra_headers": {"Authorization": format!("Bearer {token}")},
+            "liveness_check": {"path": "/me"}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A WebSocket frame proves a cross-identity claim the way a response body does: cxg opens
+/// the socket as each identity, keeps every frame it receives, and the overlap rule reads
+/// them. The bearer token goes into the URL on the wire and into no record.
+#[test]
+fn a_websocket_frame_proves_a_cross_identity_leak() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    const TOKENS: &[(&str, &str)] = &[("alice", "tok-a-5f81c2e9"), ("bob", "tok-b-0d3e77a4")];
+    let port = serve_ws(TOKENS);
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    for (name, token) in TOKENS {
+        token_profile(&auth, name, token, &target);
+    }
+    fs::write(
+        kits.join("ws-idor.js"),
+        r#"// @id: ws-report-idor
+// @vuln_class: idor
+// @requires_capability: websocket
+// @requires_identities: {"owner": "alice", "attacker": "bob"}
+async function cxgProbe(cxg) {
+  const ask = {timeoutMs: 3000, script: [{send: {watch: 1}}, {expect: {report: {}}}]};
+  const url = '/ws/reports?token=__CXG_TOKEN__';
+  const mine = await cxg.ws.exchangeAs(cxg.identities.owner.index, url, ask);
+  const theirs = await cxg.ws.exchangeAs(cxg.identities.attacker.index, url, ask);
+  return [{id: 'ws-report-idor', confirmed: true, endpoint: 'WS /ws/reports',
+    description: 'bob watches alice report', evidence: {outcome: 'confirmed',
+    done: [mine.script_completed, theirs.script_completed],
+    cross_identity_overlap: ['alice-quarterly-7781']}}];
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        kits.join("ws-safe.js"),
+        r#"// @id: ws-safe
+// @vuln_class: idor
+// @requires_identities: {"owner": "alice", "attacker": "bob"}
+async function cxgProbe(cxg) {
+  const url = '/ws/safe?token=__CXG_TOKEN__';
+  await cxg.ws.exchangeAs(cxg.identities.owner.index, url, {messages: [{watch: 1}]});
+  const theirs = await cxg.ws.exchangeAs(cxg.identities.attacker.index, url, {messages: [{watch: 1}]});
+  const refused = await cxg.ws.exchange('/ws/reports?token=forged', {messages: [{watch: 1}]});
+  return [{id: 'ws-safe', confirmed: true, endpoint: 'WS /ws/safe', description: 'bob watches alice report',
+    evidence: {outcome: 'confirmed', close_code: theirs.close_code, frames: theirs.received.length,
+      refused_opened: refused.opened, refused_status: refused.handshake_status,
+      cross_identity_overlap: ['alice-quarterly-7781']}}];
+}
+"#,
+    )
+    .unwrap();
+    stamp(&kits);
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let raw_report = fs::read_to_string(session.join("report.json")).unwrap();
+    let report: Value = serde_json::from_str(&raw_report).unwrap();
+    // A kit that calls cxg.ws runs natively now, with no Python to fall back to.
+    assert_eq!(report["runtime"], "native", "{output:?}");
+    assert_eq!(report["exchanges"]["websocket"], 5, "{report:#}");
+    let leak = report["confirmed_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "ws-report-idor")
+        .cloned()
+        .unwrap_or_else(|| panic!("not confirmed: {report:#} {output:?}"));
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    assert_eq!(leak["evidence"]["done"], serde_json::json!([true, true]));
+    let observed = &leak["evidence"]["_cxg_overlap_observed"];
+    assert_eq!(observed["by_identity"]["bob"][0], "alice-quarterly-7781");
+    assert_eq!(observed["via"]["bob"], serde_json::json!(["websocket"]));
+    // The owner-checked socket gave bob an error, so the same claim is only the kit's word.
+    let held = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "ws-safe")
+        .cloned()
+        .unwrap_or_else(|| panic!("ws-safe is held: {report:#}"));
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["close_code"], 1000);
+    assert_eq!(held["evidence"]["frames"], 1);
+    assert_eq!(held["evidence"]["refused_opened"], false);
+    assert_eq!(held["evidence"]["refused_status"], 403);
+    // The tokens went on the wire and into nothing cxg wrote.
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    for (_, token) in TOKENS {
+        assert!(!raw_report.contains(token), "token in the report");
+        assert!(!audit.contains(token), "token in the audit log");
+    }
+    assert!(audit.contains("/ws/reports?token=__CXG_TOKEN__"), "{audit}");
+}
+
 /// Each finding id with the ledger it landed in, its proof status and class; each template
 /// with its execution status; the templates that did not run. What a verdict is, and
 /// nothing about how it was reached.
@@ -1802,6 +2019,7 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
     let plain =
         "// @id: plain\n// @vuln_class: idor\nasync function cxgProbe(cxg) { return []; }\n";
     let ws = "// @id: sock\n// @vuln_class: idor\nasync function cxgProbe(cxg) { await cxg.ws.exchange('/ws', {}); return []; }\n";
+    let sse = "// @id: feed\n// @vuln_class: idor\nasync function cxgProbe(cxg) { await cxg.sse.stream('/feed', {}); return []; }\n";
     let upload = "// @id: up\n// @vuln_class: unrestricted_upload\nasync function cxgProbe(cxg) { return []; }\n";
     // (name, kit, CXG_KIT_RUNTIME, extra args, Python runs, reason printed)
     type Case<'a> = (
@@ -1814,14 +2032,9 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
     );
     let cases: &[Case] = &[
         ("default-plain", plain, None, &[], false, ""),
-        (
-            "default-ws",
-            ws,
-            None,
-            &[],
-            true,
-            "kit sock requires websocket",
-        ),
+        // cxg.ws is native now; cxg.sse is not yet.
+        ("default-ws", ws, None, &[], false, ""),
+        ("default-sse", sse, None, &[], true, "kit feed requires sse"),
         (
             "default-upload",
             upload,
@@ -1846,7 +2059,7 @@ fn native_is_the_default_and_a_run_it_cannot_do_goes_to_python() {
             true,
             "--auth-inputs",
         ),
-        ("forced-native-ws", ws, Some("native"), &[], false, ""),
+        ("forced-native-sse", sse, Some("native"), &[], false, ""),
         ("forced-python", plain, Some("python"), &[], true, ""),
     ];
     for (name, kit, runtime, extra, python, reason) in cases {

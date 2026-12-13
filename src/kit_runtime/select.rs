@@ -3,7 +3,7 @@
 //! The native runtime is the default. A run it cannot do the way the Python engine does goes
 //! to the Python engine instead, with the reason printed, so turning native on loses no kit a
 //! run used to execute: a kit that calls a namespace native has not ported (the browser ones,
-//! `ws`, `sse`, `socket`, `grpc`, `mail`, `totp`, `ask`, `ipc`, `artifacts`), declares a
+//! `sse`, `socket`, `grpc`, `mail`, `totp`, `ask`, `ipc`, `artifacts`), declares a
 //! capability native lacks, or is a destructive class native always skips; or an engine option
 //! native does not read. `CXG_KIT_RUNTIME=native` forces native (unported kits are then
 //! skipped by name), and `CXG_KIT_RUNTIME=python` forces the Python engine.

@@ -5,6 +5,7 @@
 //   -> {"rpc": n, "op": "race", "idx": i|null, "args": {requests, readback, invariant}}
 //   -> {"rpc": n, "op": "oast_poll", "label", "timeout_ms"}
 //   -> {"rpc": n, "op": "oast_redirect", "label", "location", "status"}
+//   -> {"rpc": n, "op": "ws", "idx": i|null, "args": {url, messages, protocols, script, timeoutMs}}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
 import { readFileSync } from 'node:fs';
@@ -150,6 +151,25 @@ const cxgOast = {
   },
 };
 
+// cxg.ws: the engine opens the socket as the identity and keeps every frame it receives, so a
+// frame can prove a claim the way a response body does. __CXG_TOKEN__ in the URL or a message
+// stands for the identity's bearer token; the engine puts it in on the wire only.
+async function sendWs(primitive, idx, url, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    const error = new TypeError(primitive + (asCall ? '(idx, url, opts)' : '(url, opts)') + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (typeof url !== 'string') fail('url must be a string');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  return await call('ws', { idx, args: Object.assign({}, opts || {}, { url }) });
+}
+
 const TARGET = init.target.replace(/\/+$/, '');
 const unsupported = (name) => new Proxy(function () {}, {
   get(_t, prop) {
@@ -184,6 +204,10 @@ const cxg = {
   race: (requests, opts) => sendRace(null, requests, opts),
   raceAs: (idx, requests, opts) => sendRace(idx, requests, opts),
   oast: cxgOast,
+  ws: {
+    exchange: function (url, opts) { return sendWs('cxg.ws.exchange', null, url, opts, arguments.length); },
+    exchangeAs: function (idx, url, opts) { return sendWs('cxg.ws.exchangeAs', idx, url, opts, arguments.length); },
+  },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);
