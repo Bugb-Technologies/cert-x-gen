@@ -96,6 +96,7 @@ static NAMESPACES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (namespace(&["sse"]), "sse"),
         (namespace(&["frame"]), "dom_frame"),
         (namespace(&["grpc"]), "grpc"),
+        (namespace(&["socket"]), SOCKET_CAPABILITY),
         (namespace(&["cli"]), CLI_CAPABILITY),
         (namespace(&["file"]), FILE_CAPABILITY),
         (namespace(&["sealed"]), SEALED_CAPABILITY),
@@ -146,6 +147,9 @@ pub const FILE_CAPABILITY: &str = "file";
 /// `cxg.sealed`: name a value cxg sealed out of a response without having been shown it.
 pub const SEALED_CAPABILITY: &str = "sealed";
 
+/// `cxg.socket`: raw bytes on a TCP, TLS or UDP socket cxg holds.
+pub const SOCKET_CAPABILITY: &str = "raw_socket";
+
 /// `cxg.marker`: plant a marker cxg minted and learn where it came back.
 pub const MARKER_CAPABILITY: &str = "marker";
 
@@ -158,12 +162,14 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "file",
     "sealed",
     "marker",
+    "raw_socket",
 ];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
 pub const NATIVE_NAMESPACES: &[&str] = &[
     "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file", "sealed", "marker",
+    "socket",
 ];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.

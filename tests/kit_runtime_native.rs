@@ -236,7 +236,7 @@ async function cxgProbe(cxg) {
       followed: followed.status, length: followed.content_length, b64: typeof followed.body_b64}}];
 }
 "#).unwrap();
-    fs::write(kits.join("socket.js"), "// @id: needs-socket\n// @vuln_class: ssrf\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.socket.connect(1); return []; }\n").unwrap();
+    fs::write(kits.join("artifacts.js"), "// @id: needs-artifacts\n// @vuln_class: ssrf\n// @requires_auth_count: 1\nasync function cxgProbe(cxg) { await cxg.artifacts.list(); return []; }\n").unwrap();
     let sql_kit = |id: &str, class: &str, op: &str, args: &str, endpoint: &str| {
         format!(
             r#"// @id: {id}
@@ -476,13 +476,13 @@ async function cxgProbe(cxg) {{
         "{unbound:#}"
     );
     // A namespace the native runtime does not implement is skipped by name, never run.
-    assert!(status("needs-socket").is_none());
+    assert!(status("needs-artifacts").is_none());
     assert!(report["not_run"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["template"] == "needs-socket"
-            && r["reason"].as_str().unwrap_or("").contains("cxg.socket")));
+        .any(|r| r["template"] == "needs-artifacts"
+            && r["reason"].as_str().unwrap_or("").contains("cxg.artifacts")));
     // Browser namespaces are not offered: skipped with a named reason, never run.
     assert!(status("needs-dom").is_none());
     assert!(report["not_run"]
@@ -537,8 +537,8 @@ async function cxgProbe(cxg) {{
                 "browser namespaces are never offered natively (D15); Python drives a page",
             ),
             (
-                "template needs-socket",
-                "cxg.socket is not in the native runtime; the kit is skipped by name",
+                "template needs-artifacts",
+                "cxg.artifacts is not in the native runtime; the kit is skipped by name",
             ),
         ],
     );
@@ -2979,4 +2979,201 @@ cxg("report", findings=[{"id": "py-pi-obeys", "vuln_class": "prompt_injection", 
             .any(|r| r["_event"] == "marker_returned" && r["derived"] == true),
         "{audit:#?}"
     );
+}
+
+/// A note service over TCP lines and over UDP datagrams: `AUTH <token>` then `GET <id>`
+/// (TCP), or `<token> GET <id>` in one datagram (UDP). The `leaky` services hand any signed-in
+/// user note 1, which is alice's; the owner-checked one answers `ERR` to anyone else.
+fn serve_notes(tokens: &'static [(&'static str, &'static str)]) -> (u16, u16, u16) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    fn reply(tokens: &[(&str, &str)], token: &str, id: &str, leaky: bool) -> String {
+        let who = tokens.iter().find(|(_, t)| *t == token).map(|(n, _)| *n);
+        match who {
+            None => "ERR not signed in\n".into(),
+            Some(w) if id == "1" && (leaky || w == "alice") => "NOTE alice-ledger-4471\n".into(),
+            Some(_) => "ERR no such note\n".into(),
+        }
+    }
+    let tcp = |leaky: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let (read, mut write) = stream.into_split();
+                        let mut lines = tokio::io::BufReader::new(read).lines();
+                        let mut token = String::new();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let out = if let Some(t) = line.strip_prefix("AUTH ") {
+                                token = t.trim().to_string();
+                                "OK\n".to_string()
+                            } else if let Some(id) = line.strip_prefix("GET ") {
+                                reply(tokens, &token, id.trim(), leaky)
+                            } else {
+                                "ERR\n".into()
+                            };
+                            let _ = write.write_all(out.as_bytes()).await;
+                        }
+                    });
+                }
+            });
+        });
+        port
+    };
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_port = udp.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 512];
+        while let Ok((n, from)) = udp.recv_from(&mut buf) {
+            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let mut parts = text.split_whitespace();
+            let (token, id) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
+            let _ = udp.send_to(reply(tokens, token, id, true).as_bytes(), from);
+        }
+    });
+    (tcp(true), tcp(false), udp_port)
+}
+
+/// Bytes on cxg's own TCP and UDP sockets prove a cross-identity claim the way a response
+/// body does, with no protocol cxg knows: cxg opens the socket as each identity, puts the
+/// identity's token in on the wire, and keeps what came back. A socket to an undeclared host
+/// is refused before it opens, and the token reaches no record.
+#[test]
+fn bytes_on_a_raw_socket_prove_a_cross_identity_leak_over_tcp_and_udp() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    const TOKENS: &[(&str, &str)] = &[("alice", "tok-a-61c0e2"), ("bob", "tok-b-9a7d41")];
+    let http = serve();
+    let (leaky, safe, udp) = serve_notes(TOKENS);
+    let target = format!("http://127.0.0.1:{http}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    for (name, token) in TOKENS {
+        token_profile(&auth, name, token, &target);
+    }
+    let tcp_kit = |id: &str, port: u16| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_capability: raw_socket
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const ops = [{{send: 'AUTH __CXG_TOKEN__\n'}}, {{readUntil: '\n'}}, {{send: 'GET 1\n'}}, {{readUntil: '\n'}}];
+  const mine = await cxg.socket.exchangeAs(cxg.identities.owner.index, ops, {{port: {port}}});
+  const theirs = await cxg.socket.exchangeAs(cxg.identities.attacker.index, ops, {{port: {port}}});
+  const away = await cxg.socket.send('GET 1\n', {{host: 'example.invalid', port: {port}}});
+  return [{{id: '{id}', confirmed: true, endpoint: 'tcp://127.0.0.1:{port}',
+    description: 'bob reads alice note', evidence: {{outcome: 'confirmed',
+    mine: mine.steps[3].received, theirs: theirs.steps[3].received, away: away.blocked,
+    cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("tcp-idor.js"), tcp_kit("tcp-note-idor", leaky)).unwrap();
+    fs::write(kits.join("tcp-safe.js"), tcp_kit("tcp-note-safe", safe)).unwrap();
+    fs::write(
+        kits.join("udp-idor.js"),
+        format!(
+            r#"// @id: udp-note-idor
+// @vuln_class: idor
+// @requires_capability: raw_socket
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const ask = {{port: {udp}, udp: true, readTimeoutMs: 2000}};
+  const mine = await cxg.socket.sendAs(cxg.identities.owner.index, '__CXG_TOKEN__ GET 1', ask);
+  const theirs = await cxg.socket.sendAs(cxg.identities.attacker.index, '__CXG_TOKEN__ GET 1', ask);
+  return [{{id: 'udp-note-idor', confirmed: true, endpoint: 'udp://127.0.0.1:{udp}',
+    description: 'bob reads alice note', evidence: {{outcome: 'confirmed', theirs: theirs.received,
+    cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        ),
+    )
+    .unwrap();
+    stamp(&kits);
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"))
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let raw_report = fs::read_to_string(session.join("report.json"))
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"));
+    let report: Value = serde_json::from_str(&raw_report).unwrap();
+    assert_eq!(report["runtime"], "native", "{output:?}");
+    let confirmed = |id: &str| {
+        report["confirmed_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} not confirmed: {report:#} {output:?}"))
+    };
+    let tcp = confirmed("tcp-note-idor");
+    assert_eq!(tcp["proof_status"], "proven", "{tcp:#}");
+    assert_eq!(tcp["evidence"]["theirs"], "NOTE alice-ledger-4471\n");
+    assert_eq!(tcp["evidence"]["away"], true);
+    let observed = &tcp["evidence"]["_cxg_overlap_observed"];
+    assert_eq!(
+        observed["via"]["bob"],
+        serde_json::json!(["socket"]),
+        "{tcp:#}"
+    );
+    let datagram = confirmed("udp-note-idor");
+    assert_eq!(datagram["proof_status"], "proven", "{datagram:#}");
+    assert_eq!(
+        datagram["evidence"]["_cxg_overlap_observed"]["via"]["bob"],
+        serde_json::json!(["udp"])
+    );
+    // The owner-checked service told bob no, so the same claim is only the kit's word.
+    let held = report["ambiguous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "tcp-note-safe")
+        .cloned()
+        .unwrap_or_else(|| panic!("tcp-note-safe is held: {report:#}"));
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["theirs"], "ERR no such note\n");
+    assert_eq!(report["exchanges"]["socket"], 4, "{report:#}");
+    assert_eq!(report["exchanges"]["udp"], 2, "{report:#}");
+    // The undeclared host was refused and logged; the tokens reached no record.
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    assert!(audit.contains("socket://example.invalid:"), "{audit}");
+    for (_, token) in TOKENS {
+        assert!(!raw_report.contains(token), "token in the report");
+        assert!(!audit.contains(token), "token in the audit log");
+    }
 }

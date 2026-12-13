@@ -178,6 +178,15 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 }
 
 fn tls_config(want_h2: bool) -> io::Result<rustls::ClientConfig> {
+    tls_config_offering(if want_h2 {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    } else {
+        vec![b"http/1.1".to_vec()]
+    })
+}
+
+/// A client config that accepts any certificate and offers exactly `alpn` (none when empty).
+pub(crate) fn tls_config_offering(alpn: Vec<Vec<u8>>) -> io::Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -185,18 +194,19 @@ fn tls_config(want_h2: bool) -> io::Result<rustls::ClientConfig> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
         .with_no_client_auth();
-    config.alpn_protocols = if want_h2 {
-        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-    } else {
-        vec![b"http/1.1".to_vec()]
-    };
+    config.alpn_protocols = alpn;
     Ok(config)
 }
 
 /// Open a TCP connection to the target, through the scope route's `CONNECT` when one runs.
 async fn tcp(target: &Target, proxy: Option<&str>) -> io::Result<TcpStream> {
+    open_tcp(&target.host, target.port, proxy).await
+}
+
+/// Open a TCP connection to `host:port`, through the scope route's `CONNECT` when one runs.
+pub(crate) async fn open_tcp(host: &str, port: u16, proxy: Option<&str>) -> io::Result<TcpStream> {
     let Some(proxy) = proxy else {
-        return TcpStream::connect((target.host.as_str(), target.port)).await;
+        return TcpStream::connect((host, port)).await;
     };
     let p = url::Url::parse(proxy).map_err(io::Error::other)?;
     if p.scheme() != "http" {
@@ -208,15 +218,12 @@ async fn tcp(target: &Target, proxy: Option<&str>) -> io::Result<TcpStream> {
     let phost = p.host_str().unwrap_or("127.0.0.1").trim_matches(['[', ']']);
     let pport = p.port_or_known_default().unwrap_or(80);
     let mut sock = TcpStream::connect((phost, pport)).await?;
-    let host = if target.host.contains(':') {
-        format!("[{}]", target.host)
+    let host = if host.contains(':') {
+        format!("[{host}]")
     } else {
-        target.host.clone()
+        host.to_string()
     };
-    let request = format!(
-        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n",
-        port = target.port
-    );
+    let request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
     sock.write_all(request.as_bytes()).await?;
     let mut head = Vec::new();
     let mut byte = [0u8; 1];

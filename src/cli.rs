@@ -1223,7 +1223,7 @@ pub struct PentestRunArgs {
         long,
         help_heading = "Probe execution",
         display_order = 8,
-        help = "Permit raw TCP/TLS byte-level probes (smuggling, desync)"
+        help = "Permit raw TCP/TLS byte-level probes on the Python engine (the native runtime offers cxg.socket to any template that declares raw_socket)"
     )]
     pub allow_raw_socket: bool,
 

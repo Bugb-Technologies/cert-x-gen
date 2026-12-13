@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Templates can speak any protocol over TCP, TLS or UDP on the native runtime. `cxg.socket`
+  (capability `raw_socket`; `send`, `exchange`, and new `sendAs`/`exchangeAs`) now runs
+  natively with the Python bridge's API, plus `udp: true` for datagrams, `{base64}`/`{hex}`
+  data and `__CXG_TOKEN__`, which cxg replaces with the identity's bearer token on the wire
+  only. cxg holds the socket and records what came back, so a cross-identity leak over a
+  raw protocol is proven the way one over HTTP is. A socket is held to the run's declared
+  hosts and connection budget, TCP goes through the scope route, and a UDP host is resolved
+  once per run. The native runtime needs no `--allow-raw-socket`.
+
 - Prompt injection and excessive agency are proven by what cxg saw, not by the kit's word.
   `cxg.marker.mint(label)` (capability `marker`; `marker_mint` on the kit endpoint) gives a
   one-time marker in two halves; a kit plants the halves in an instruction that asks for them

@@ -687,7 +687,6 @@ fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&
         attacker_origin => "--attacker-origin",
         enable_chaining => "--enable-chaining",
         discover_routes => "--discover-routes",
-        allow_raw_socket => "--allow-raw-socket",
         capture_http => "--capture-http",
         allow_grpc => "--allow-grpc",
         grpc_descriptor_set => "--grpc-descriptor-set",

@@ -37,6 +37,7 @@ pub const FORWARDED_OPS: &[&str] = &[
     "fetch",
     "raw",
     "ws",
+    "socket",
     "oracle",
     "race",
     "sqli",

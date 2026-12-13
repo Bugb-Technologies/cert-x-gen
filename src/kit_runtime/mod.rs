@@ -27,6 +27,7 @@ pub mod pyfmt;
 pub mod race;
 pub mod scope_guard;
 pub mod select;
+pub mod socket;
 pub mod sqli_oracle;
 pub mod triage;
 pub mod ws;
@@ -585,6 +586,9 @@ struct Engine<'a> {
     sealed: Vec<SealedValue>,
     /// Markers cxg minted for kits (`cxg.marker.mint`), and where each came back.
     markers: Vec<marker::Marker>,
+    /// `cxg.socket` UDP hosts, resolved once on first use and held for the run, as the scope
+    /// route holds a declared name to the addresses it had when the run started.
+    udp_pins: BTreeMap<String, Vec<std::net::SocketAddr>>,
 }
 
 /// A value cxg took out of a response before the kit saw it.
@@ -1065,6 +1069,160 @@ impl Engine<'_> {
         let mut out = outcome.to_value();
         out["url"] = json!(url);
         out
+    }
+
+    // @comment -- "A socket is held to the run's declared hosts and its connection budget by ScopeGuard.check_socket before anything opens; a TCP socket goes through the scope route's CONNECT when one runs, and a UDP host is resolved once and held to those addresses for the run, so a name that later resolves elsewhere is not followed."
+    // @comment -- "__CXG_TOKEN__ is put in only on the wire: the steps, audit row and exchange record keep the kit's own bytes, so the identity's bearer token reaches no report or kit."
+    /// `cxg.socket.send` / `exchange` and their `As` forms: raw bytes as identity `idx`.
+    async fn socket(&mut self, template: &str, idx: usize, op: &str, args: &Value) -> Value {
+        let profile = self.roster[idx].name.clone();
+        let spec = match socket::spec(op, args) {
+            Ok(spec) => spec,
+            Err(reason) => return socket::not_opened(&reason, op == "exchange"),
+        };
+        let target = url::Url::parse(&self.run.target).ok();
+        let host = spec
+            .host
+            .clone()
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+            })
+            .unwrap_or_default();
+        let port = spec
+            .port
+            .or_else(|| target.as_ref().and_then(url::Url::port))
+            .unwrap_or(if spec.tls { 443 } else { 80 });
+        let scheme = if spec.udp { "udp" } else { "socket" };
+        let shown = format!("{scheme}://{host}:{port}");
+        let method = if spec.udp { "UDP" } else { "SOCKET" };
+        let blocked = |reason: &str| {
+            let mut out = socket::not_opened("", spec.exchange);
+            out.as_object_mut().map(|o| o.remove("error"));
+            out["blocked"] = json!(true);
+            out["blocked_reason"] = json!(reason);
+            out
+        };
+        let check = match &self.hard_kill {
+            Some(reason) => Err(format!("the run was halted: {reason}")),
+            None => self.scope.check_socket(&host, port),
+        };
+        if let Err(reason) = check {
+            self.audit.request(
+                &profile, template, method, &shown, 0, 0.0, &reason, "", "template", "probe",
+            );
+            return blocked(&reason);
+        }
+        let headers = self.roster[idx].headers(&format!(
+            "{}://{}:{port}/",
+            if spec.tls { "https" } else { "http" },
+            if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            }
+        ));
+        let token = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .and_then(|(_, v)| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let placeholder = ws::TOKEN_PLACEHOLDER.as_bytes();
+        let wants_token = spec.steps.iter().any(|s| match s {
+            socket::Step::Send(b) => b.windows(placeholder.len()).any(|w| w == placeholder),
+            _ => false,
+        });
+        if wants_token && token.is_none() {
+            return socket::not_opened(
+                &format!(
+                    "identity {profile} has no bearer token to put in place of {}",
+                    ws::TOKEN_PLACEHOLDER
+                ),
+                spec.exchange,
+            );
+        }
+        let udp_addr = if spec.udp {
+            if !self.udp_pins.contains_key(&host) {
+                let resolved: Vec<std::net::SocketAddr> =
+                    match tokio::net::lookup_host((host.as_str(), 0)).await {
+                        Ok(it) => it.collect(),
+                        Err(_) => Vec::new(),
+                    };
+                self.udp_pins.insert(host.clone(), resolved);
+            }
+            self.udp_pins[&host].first().map(|a| {
+                let mut a = *a;
+                a.set_port(port);
+                a
+            })
+        } else {
+            None
+        };
+        self.scope.wait_for_request().await;
+        self.actors.push(profile.clone());
+        let channel = if spec.udp {
+            exchange::DATAGRAM
+        } else {
+            exchange::SOCKET
+        };
+        *self.exchanges.entry(channel).or_default() += 1;
+        let expand = |bytes: &[u8]| match &token {
+            Some(t) => socket::replace_bytes(bytes, placeholder, t.as_bytes()),
+            None => bytes.to_vec(),
+        };
+        let started = Instant::now();
+        let outcome = socket::run(
+            &host,
+            port,
+            &spec,
+            if spec.udp {
+                None
+            } else {
+                self.run.proxy.as_deref()
+            },
+            udp_addr,
+            &expand,
+        )
+        .await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let failure = outcome
+            .error
+            .as_ref()
+            .map(|e| format!("socket failure: {e}"))
+            .unwrap_or_default();
+        self.audit.request(
+            &profile,
+            template,
+            method,
+            &shown,
+            if outcome.opened { 200 } else { 0 },
+            ms,
+            "",
+            &failure,
+            "template",
+            "probe",
+        );
+        for read in &outcome.reads {
+            if read.is_empty() {
+                continue;
+            }
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel,
+                text: String::from_utf8_lossy(read)
+                    .chars()
+                    .take(BODY_OBS_MAX_CHARS)
+                    .collect(),
+                sha256: Some(hex::encode(Sha256::digest(read))),
+            });
+        }
+        outcome.to_value(&spec, &host, port)
     }
 
     /// `JsEngine._http_endpoint`.
@@ -3519,6 +3677,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         minted_secrets: Vec::new(),
         sealed: Vec::new(),
         markers: Vec::new(),
+        udp_pins: BTreeMap::new(),
     };
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
@@ -4525,12 +4684,12 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
 
 async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
-    let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli"]
+    let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli", "socket"]
         .iter()
         .any(|op| msg["op"] == *op);
     if http_op && engine.run.program.is_some() {
         json!({"rpc": rpc, "name": "CxgUnsupported", "error": format!(
-            "cxg.{} talks HTTP, and this run's target is the program {}; drive it with cxg.cli.run",
+            "cxg.{} talks to a network host, and this run's target is the program {}; drive it with cxg.cli.run",
             py_str(&msg["op"]), engine.run.target)})
     } else if msg["op"] == "cli_run" {
         match engine.cli_run(id, runner, &msg["args"]).await {
@@ -4624,6 +4783,24 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
                         multipart: msg["multipart"].clone(),
                     })
                     .await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "socket" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.socket: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let op = msg["socket_op"].as_str().unwrap_or_default().to_string();
+                let result = engine.socket(id, idx, &op, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
         }
