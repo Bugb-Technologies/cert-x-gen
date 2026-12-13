@@ -287,6 +287,15 @@ pub async fn execute(
                     oast: operator_canary.clone().or(auto_canary.clone()),
                     oast_canary: oast_canary.clone(),
                     program: program.clone(),
+                    grpc_descriptor_set: args
+                        .probe_run
+                        .as_ref()
+                        .and_then(|r| r.grpc_descriptor_set.as_ref())
+                        .map(std::path::PathBuf::from),
+                    grpc_reflection: !args
+                        .probe_run
+                        .as_ref()
+                        .is_some_and(|r| r.no_grpc_reflection),
                 };
                 kit_runtime::run(&native)
                     .await
@@ -688,9 +697,6 @@ fn unread_option(run: &cli::PentestRunArgs, d: &cli::PentestRunArgs) -> Option<&
         enable_chaining => "--enable-chaining",
         discover_routes => "--discover-routes",
         capture_http => "--capture-http",
-        allow_grpc => "--allow-grpc",
-        grpc_descriptor_set => "--grpc-descriptor-set",
-        no_grpc_reflection => "--no-grpc-reflection",
         stall_timeout => "--stall-timeout",
         no_restart => "--no-restart",
     );

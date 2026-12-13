@@ -232,6 +232,33 @@ async function sendSocket(primitive, socketOp, idx, first, opts, argc) {
   return await call('socket', { idx, socket_op: socketOp, args });
 }
 
+// cxg.grpc: a bare gRPC service over HTTP/2, called by cxg as the identity. grpc_status is the
+// verdict (every completed call is HTTP 200); opts are host, port, tls, bodyB64 or message,
+// metadata and timeoutMs.
+function sendGrpc(primitive, idx, method, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    const error = new TypeError(primitive + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (typeof method !== 'string') fail('method must be a string like /package.Service/Method');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  return call('grpc', { idx, args: Object.assign({}, opts || {}, { method }) });
+}
+function grpcServices(opts, argc) {
+  if (argc > 1) throw Object.assign(new TypeError('cxg.grpc.services: too many arguments'), { name: 'CxgPrimitiveArgumentError' });
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    throw Object.assign(new TypeError('cxg.grpc.services: options must be an object'), { name: 'CxgPrimitiveArgumentError' });
+  }
+  const o = opts || {};
+  return call('grpc', { idx: null, args: { op: 'services', host: o.host, port: o.port, tls: o.tls } });
+}
+
 // cxg.cli and cxg.file: a program target (cli://<binary>). cxg runs the declared binary itself,
 // in a home it made for this kit, and records how each run ended; file.read reads back from
 // that home only.
@@ -306,6 +333,11 @@ const cxg = {
     sendAs: function (idx, data, opts) { return sendSocket('cxg.socket.sendAs', 'send', idx, data, opts, arguments.length); },
     exchange: function (ops, opts) { return sendSocket('cxg.socket.exchange', 'exchange', null, ops, opts, arguments.length); },
     exchangeAs: function (idx, ops, opts) { return sendSocket('cxg.socket.exchangeAs', 'exchange', idx, ops, opts, arguments.length); },
+  },
+  grpc: {
+    call: function (method, opts) { return sendGrpc('cxg.grpc.call', null, method, opts, arguments.length); },
+    callAs: function (idx, method, opts) { return sendGrpc('cxg.grpc.callAs', idx, method, opts, arguments.length); },
+    services: function (opts) { return grpcServices(opts, arguments.length); },
   },
   ws: {
     exchange: function (url, opts) { return sendWs('cxg.ws.exchange', null, url, opts, arguments.length); },

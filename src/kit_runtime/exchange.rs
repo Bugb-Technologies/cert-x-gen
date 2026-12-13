@@ -16,6 +16,8 @@ pub const WEBSOCKET: &str = "websocket";
 pub const SOCKET: &str = "socket";
 /// UDP datagrams cxg sent and received (`cxg.socket` with `udp: true`).
 pub const DATAGRAM: &str = "udp";
+/// A gRPC call cxg made over HTTP/2 (`cxg.grpc`).
+pub const GRPC: &str = "grpc";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).

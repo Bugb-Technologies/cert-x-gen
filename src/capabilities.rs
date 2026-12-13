@@ -294,7 +294,15 @@ mod tests {
         assert_eq!(yaml["available"], true);
         assert!(render_text(&report).contains("template contract v1"));
         let kits = &report["kit_runtime"];
-        for cap in ["websocket", "cli", "file", "sealed", "marker", "raw_socket"] {
+        for cap in [
+            "websocket",
+            "cli",
+            "file",
+            "sealed",
+            "marker",
+            "raw_socket",
+            "grpc",
+        ] {
             assert!(
                 kits["capabilities"]
                     .as_array()

@@ -163,13 +163,14 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "sealed",
     "marker",
     "raw_socket",
+    "grpc",
 ];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
 pub const NATIVE_NAMESPACES: &[&str] = &[
     "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file", "sealed", "marker",
-    "socket",
+    "socket", "grpc",
 ];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.
