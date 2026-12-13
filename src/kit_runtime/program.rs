@@ -107,14 +107,12 @@ pub fn make_home(root: &Path, template: &str) -> std::io::Result<PathBuf> {
             }
         })
         .collect();
-    let mut home = root.join(if safe.is_empty() { "kit".into() } else { safe });
+    let base = if safe.is_empty() { "kit".into() } else { safe };
+    let mut home = root.join(&base);
     let mut n = 1;
     while home.exists() {
         n += 1;
-        home = root.join(format!(
-            "{}-{n}",
-            home.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        home = root.join(format!("{base}-{n}"));
     }
     std::fs::create_dir_all(home.join("tmp"))?;
     home.canonicalize()
@@ -416,6 +414,19 @@ pub fn read_back(home: &Path, wanted: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_dispatch_of_a_kit_gets_a_home_of_its_own() {
+        let root = tempfile::TempDir::new().unwrap();
+        let names: Vec<String> = (0..3)
+            .map(|_| {
+                let h = make_home(root.path(), "a/b").unwrap();
+                assert!(h.join("tmp").is_dir());
+                h.file_name().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["a_b", "a_b-2", "a_b-3"]);
+    }
 
     #[test]
     fn a_sanitizer_report_counts_only_when_no_input_carried_it() {
