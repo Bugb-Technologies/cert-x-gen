@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Bare gRPC services on the native runtime. `cxg.grpc` (capability `grpc`; `call`, `callAs`,
+  `services`) now runs natively with the Python bridge's API and needs neither `grpcio` nor
+  `--allow-grpc`: cxg speaks HTTP/2 itself, through the scope route, with TLS offering only
+  `h2`. Every `grpc-status` is returned as data. Typed messages come from
+  `--grpc-descriptor-set` or from server reflection (`v1`, then `v1alpha`, asked once per
+  service, scope-checked and audited), and `descriptor_source` says which. A reply cxg
+  received is recorded, so a cross-identity leak over gRPC is proven the way one over HTTP
+  is. Native accepts any certificate, as `cxg.socket` does, and drops a credential header the
+  transport writes itself (`content-type`, `te`, `grpc-*`, ...) by name in
+  `metadata_dropped`.
 - Templates can speak any protocol over TCP, TLS or UDP on the native runtime. `cxg.socket`
   (capability `raw_socket`; `send`, `exchange`, and new `sendAs`/`exchangeAs`) now runs
   natively with the Python bridge's API, plus `udp: true` for datagrams, `{base64}`/`{hex}`

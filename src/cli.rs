@@ -1232,7 +1232,9 @@ pub struct PentestRunArgs {
     pub capture_http: bool,
 
     /// Permit native gRPC over HTTP/2, for services with no gRPC-Web proxy in
-    /// front of them. Requires grpcio. The call carries the identity's
+    /// front of them, on the Python engine (requires grpcio). The native
+    /// runtime offers cxg.grpc to any template that declares grpc and needs
+    /// neither this flag nor grpcio. The call carries the identity's
     /// --header values as gRPC metadata; bravos-cxg cannot borrow the browser
     /// session on this transport.
     // @comment -- "Permission, distinct from the substrate capability that says a native gRPC call is POSSIBLE from this process. cxg.grpc dials a host:port from outside the browser where no same-origin policy contains it, so an operator opts into that reach rather than inheriting it from --target-type. Without it, hypotheses whose route is a gRPC method go to review_only_threats instead of consuming a template slot they could never conclude."

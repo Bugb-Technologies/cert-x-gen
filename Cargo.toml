@@ -140,6 +140,9 @@ ipnetwork = "0.20"
 # MCP (Model Context Protocol) server
 rmcp = { version = "0.8", features = ["server", "transport-io"] }
 schemars = "1.0"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+prost = "0.14"
+prost-types = "0.14"
 
 
 [target.'cfg(unix)'.dependencies]

@@ -3177,3 +3177,494 @@ async function cxgProbe(cxg) {{
         assert!(!audit.contains(token), "token in the audit log");
     }
 }
+
+/// `notes.proto`: `Notes.Get` and `Notes.GetSafe` take a `GetNote {int32 id = 1}` and answer
+/// a `Note {string owner = 1; string text = 2}`.
+fn notes_proto() -> prost_types::FileDescriptorProto {
+    use prost_types::field_descriptor_proto::{Label, Type};
+    use prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, MethodDescriptorProto,
+        ServiceDescriptorProto,
+    };
+    let field = |name: &str, number: i32, ty: Type| FieldDescriptorProto {
+        name: Some(name.into()),
+        json_name: Some(name.into()),
+        number: Some(number),
+        label: Some(Label::Optional as i32),
+        r#type: Some(ty as i32),
+        ..Default::default()
+    };
+    let method = |name: &str| MethodDescriptorProto {
+        name: Some(name.into()),
+        input_type: Some(".notes.GetNote".into()),
+        output_type: Some(".notes.Note".into()),
+        ..Default::default()
+    };
+    FileDescriptorProto {
+        name: Some("notes.proto".into()),
+        package: Some("notes".into()),
+        syntax: Some("proto3".into()),
+        message_type: vec![
+            DescriptorProto {
+                name: Some("GetNote".into()),
+                field: vec![field("id", 1, Type::Int32)],
+                ..Default::default()
+            },
+            DescriptorProto {
+                name: Some("Note".into()),
+                field: vec![
+                    field("owner", 1, Type::String),
+                    field("text", 2, Type::String),
+                ],
+                ..Default::default()
+            },
+        ],
+        service: vec![ServiceDescriptorProto {
+            name: Some("Notes".into()),
+            method: vec![method("Get"), method("GetSafe")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestGetNote {
+    #[prost(int32, tag = "1")]
+    id: i32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestNote {
+    #[prost(string, tag = "1")]
+    owner: String,
+    #[prost(string, tag = "2")]
+    text: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestReflectionRequest {
+    #[prost(string, tag = "4")]
+    file_containing_symbol: String,
+    #[prost(string, optional, tag = "7")]
+    list_services: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestFiles {
+    #[prost(bytes = "vec", repeated, tag = "1")]
+    file_descriptor_proto: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestServiceName {
+    #[prost(string, tag = "1")]
+    name: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestServices {
+    #[prost(message, repeated, tag = "1")]
+    service: Vec<TestServiceName>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct TestReflectionResponse {
+    #[prost(message, optional, tag = "4")]
+    files: Option<TestFiles>,
+    #[prost(message, optional, tag = "6")]
+    services: Option<TestServices>,
+}
+
+/// A bare gRPC note service on cleartext HTTP/2. `Get` hands any signed-in caller note 1,
+/// which is alice's; `GetSafe` answers PERMISSION_DENIED to anyone but alice; a call with no
+/// credential is UNAUTHENTICATED. Reflection is served on `v1alpha` only, as grpcio serves
+/// it, so `v1` answers UNIMPLEMENTED. Every reflection request is counted.
+fn serve_grpc_notes(
+    tokens: &'static [(&'static str, &'static str)],
+) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use prost::Message;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reflections = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = reflections.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            while let Ok((sock, _)) = listener.accept().await {
+                let counted = counted.clone();
+                tokio::spawn(async move {
+                    let Ok(mut conn) = h2::server::handshake(sock).await else {
+                        return;
+                    };
+                    while let Some(Ok((req, mut respond))) = conn.accept().await {
+                        let counted = counted.clone();
+                        tokio::spawn(async move {
+                            let path = req.uri().path().to_string();
+                            let bearer = req
+                                .headers()
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|v| v.strip_prefix("Bearer "))
+                                .unwrap_or("")
+                                .to_string();
+                            let mut body = req.into_body();
+                            let mut raw = Vec::new();
+                            while let Some(Ok(chunk)) = body.data().await {
+                                let _ = body.flow_control().release_capacity(chunk.len());
+                                raw.extend_from_slice(&chunk);
+                            }
+                            let msg = raw.get(5..).unwrap_or_default().to_vec();
+                            let who = tokens.iter().find(|(_, t)| *t == bearer).map(|(n, _)| *n);
+                            let (status, message, reply): (u32, &str, Option<Vec<u8>>) =
+                                match path.as_str() {
+                                    "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo" => {
+                                        counted.fetch_add(1, Ordering::SeqCst);
+                                        let ask = TestReflectionRequest::decode(msg.as_slice())
+                                            .unwrap_or_default();
+                                        let answer = if ask.list_services.is_some() {
+                                            TestReflectionResponse {
+                                                services: Some(TestServices {
+                                                    service: vec![
+                                                        TestServiceName { name: "notes.Notes".into() },
+                                                        TestServiceName {
+                                                            name: "grpc.reflection.v1alpha.ServerReflection".into(),
+                                                        },
+                                                    ],
+                                                }),
+                                                ..Default::default()
+                                            }
+                                        } else {
+                                            TestReflectionResponse {
+                                                files: Some(TestFiles {
+                                                    file_descriptor_proto: vec![notes_proto().encode_to_vec()],
+                                                }),
+                                                ..Default::default()
+                                            }
+                                        };
+                                        (0, "", Some(answer.encode_to_vec()))
+                                    }
+                                    "/notes.Notes/Get" | "/notes.Notes/GetSafe" => {
+                                        let id = TestGetNote::decode(msg.as_slice()).map(|g| g.id);
+                                        match (who, id) {
+                                            (None, _) => (16, "sign in first", None),
+                                            (_, Err(_)) => (3, "not a GetNote", None),
+                                            (Some(w), Ok(1))
+                                                if path.ends_with("/Get") || w == "alice" =>
+                                            {
+                                                let note = TestNote {
+                                                    owner: "alice".into(),
+                                                    text: "alice-ledger-4471".into(),
+                                                };
+                                                (0, "", Some(note.encode_to_vec()))
+                                            }
+                                            (Some(_), Ok(1)) => (7, "not your note", None),
+                                            (Some(_), Ok(_)) => (5, "no such note", None),
+                                        }
+                                    }
+                                    _ => (12, "unknown method", None),
+                                };
+                            let head = hyper::Response::builder()
+                                .status(200)
+                                .header("content-type", "application/grpc")
+                                .body(())
+                                .unwrap();
+                            let mut trailers = hyper::HeaderMap::new();
+                            trailers.insert("grpc-status", status.to_string().parse().unwrap());
+                            if !message.is_empty() {
+                                trailers.insert(
+                                    "grpc-message",
+                                    message.replace(' ', "%20").parse().unwrap(),
+                                );
+                            }
+                            let Ok(mut send) = respond.send_response(head, false) else {
+                                return;
+                            };
+                            if let Some(reply) = reply {
+                                let mut framed = vec![0u8];
+                                framed.extend_from_slice(&(reply.len() as u32).to_be_bytes());
+                                framed.extend_from_slice(&reply);
+                                let _ = send.send_data(framed.into(), false);
+                            }
+                            let _ = send.send_trailers(trailers);
+                        });
+                    }
+                });
+            }
+        });
+    });
+    (port, reflections)
+}
+
+/// Runs `bravos-cxg scan` natively over `kits` with alice and bob; answers the report, the
+/// raw report text, the audit text and the process output.
+fn scan_native(
+    home: &std::path::Path,
+    target: &str,
+    kits: &std::path::Path,
+    auth: &std::path::Path,
+    extra: &[&str],
+) -> (Value, String, String, std::process::Output) {
+    let sess = home.join(format!("sess-{}", extra.len()));
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            target,
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(auth)
+        .arg("--session-dir")
+        .arg(&sess)
+        .args(extra)
+        .output()
+        .unwrap();
+    let session = fs::read_dir(&sess)
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"))
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let raw = fs::read_to_string(session.join("report.json"))
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"));
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap_or_default();
+    (serde_json::from_str(&raw).unwrap(), raw, audit, output)
+}
+
+/// The finding with `id`, from whichever list of the report holds it.
+fn finding(report: &Value, id: &str) -> Value {
+    for list in [
+        "confirmed_findings",
+        "ambiguous",
+        "mitigation_verifications",
+        "findings",
+    ] {
+        if let Some(f) = report[list]
+            .as_array()
+            .and_then(|a| a.iter().find(|f| f["id"] == id))
+        {
+            return f.clone();
+        }
+    }
+    panic!("{id} is in no list: {report:#}")
+}
+
+/// A gRPC answer cxg read off its own HTTP/2 stream proves a cross-identity claim the way an
+/// HTTP body does. cxg learns the message types from the service's own reflection (falling
+/// back from `v1` to `v1alpha`), builds bob's typed request, and reads alice's note out of the
+/// reply; the owner-checked method's PERMISSION_DENIED leaves the same claim unverified. A
+/// call with no credential, a call to an undeclared host, and every request cxg refuses to
+/// build are answered as data, never sent.
+#[test]
+fn a_grpc_answer_proves_a_cross_identity_leak_with_types_from_reflection() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    const TOKENS: &[(&str, &str)] = &[("alice", "tok-a-5d21"), ("bob", "tok-b-77e0")];
+    let http = serve();
+    let (grpc, reflections) = serve_grpc_notes(TOKENS);
+    let target = format!("http://127.0.0.1:{http}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    for (name, token) in TOKENS {
+        token_profile(&auth, name, token, &target);
+    }
+    let leak_kit = |id: &str, method: &str| {
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_capability: grpc
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const ask = {{port: {grpc}, message: {{id: 1}}}};
+  const mine = await cxg.grpc.callAs(cxg.identities.owner.index, '/notes.Notes/{method}', ask);
+  const theirs = await cxg.grpc.callAs(cxg.identities.attacker.index, '/notes.Notes/{method}', ask);
+  return [{{id: '{id}', confirmed: true, endpoint: 'grpc://127.0.0.1:{grpc}/notes.Notes/{method}',
+    description: 'bob reads alice note', evidence: {{outcome: 'confirmed',
+    mine: mine.body_json, theirs_status: theirs.grpc_status_name, theirs: theirs.body_json,
+    source: theirs.descriptor_source, identity: theirs.identity_source,
+    cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("grpc-idor.js"), leak_kit("grpc-note-idor", "Get")).unwrap();
+    fs::write(
+        kits.join("grpc-safe.js"),
+        leak_kit("grpc-note-safe", "GetSafe"),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("grpc-edges.js"),
+        format!(
+            r#"// @id: grpc-edges
+// @vuln_class: idor
+// @requires_capability: grpc
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {{
+  const at = {{port: {grpc}}};
+  const listed = await cxg.grpc.services(at);
+  const raw = await cxg.grpc.call('/notes.Notes/Get', Object.assign({{bodyB64: 'CAE='}}, at));
+  const both = await cxg.grpc.call('/notes.Notes/Get', Object.assign({{bodyB64: 'CAE=', message: {{id: 1}}}}, at));
+  const typo = await cxg.grpc.call('/notes.Notes/Get', Object.assign({{message: {{note_id: 1}}}}, at));
+  const anon = await cxg.grpc.call('/notes.Notes/Get', Object.assign({{metadata: {{authorization: 'Bearer nobody'}}}}, at));
+  const away = await cxg.grpc.call('/notes.Notes/Get', {{host: 'example.invalid', port: {grpc}}});
+  const bad = await cxg.grpc.call('notes.Notes.Get', at);
+  const gone = await cxg.grpc.call('/notes.Notes/Get', {{port: 1}});
+  return [{{id: 'grpc-edges', confirmed: false, endpoint: 'grpc://127.0.0.1:{grpc}', description: 'edges',
+    evidence: {{outcome: 'unevaluated', listed: listed.services, raw_status: raw.grpc_status,
+      raw_b64: raw.body_b64, both: both.error, both_sent: both.grpc_status,
+      typo: typo.error, typo_sent: typo.grpc_status, anon: anon.grpc_status_name,
+      anon_identity: anon.identity_source, away: away.blocked, bad: bad.error,
+      gone: gone.grpc_status_name, gone_transport: gone.transport_error}}}}];
+}}
+"#
+        ),
+    )
+    .unwrap();
+    stamp(&kits);
+    let python = Command::new("python3").arg("--version").output().is_ok();
+    if python {
+        fs::write(
+            kits.join("grpc_idor.py"),
+            py_kit(
+                "py-grpc-idor",
+                "idor",
+                r#"{"owner": "alice", "attacker": "bob"}"#,
+                &format!(
+                    r#"ask = {{"method": "/notes.Notes/Get", "port": {grpc}, "message": {{"id": 1}}}}
+cxg("grpc", role="owner", args=ask)
+r = cxg("grpc", role="attacker", args=ask)
+cxg("report", findings=[{{"id": "py-grpc-idor", "vuln_class": "idor", "confirmed": True,
+    "endpoint": "grpc://127.0.0.1:{grpc}/notes.Notes/Get", "description": "bob reads alice note",
+    "evidence": {{"outcome": "confirmed", "theirs": r["body_json"],
+    "cross_identity_overlap": ["alice-ledger-4471"]}}}}])
+"#
+                ),
+            ),
+        )
+        .unwrap();
+    }
+    let (report, raw_report, audit, output) = scan_native(home.path(), &target, &kits, &auth, &[]);
+    assert_eq!(report["runtime"], "native", "{output:?}");
+
+    let leak = finding(&report, "grpc-note-idor");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    assert_eq!(
+        leak["evidence"]["theirs"]["text"], "alice-ledger-4471",
+        "{leak:#}"
+    );
+    assert_eq!(leak["evidence"]["theirs_status"], "OK");
+    assert_eq!(leak["evidence"]["source"], "reflection");
+    assert_eq!(leak["evidence"]["identity"], "profile.headers");
+    assert_eq!(
+        leak["evidence"]["_cxg_overlap_observed"]["via"]["bob"],
+        serde_json::json!(["grpc"]),
+        "{leak:#}"
+    );
+    // GetSafe told bob no: the same claim is only the kit's word.
+    let held = finding(&report, "grpc-note-safe");
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["theirs_status"], "PERMISSION_DENIED");
+    assert!(held["evidence"]["theirs"].is_null(), "{held:#}");
+
+    if python {
+        let py = finding(&report, "py-grpc-idor");
+        assert_eq!(py["proof_status"], "proven", "{py:#}");
+        assert_eq!(py["evidence"]["theirs"]["text"], "alice-ledger-4471");
+    }
+    let edges = finding(&report, "grpc-edges")["evidence"].clone();
+    assert_eq!(
+        edges["listed"],
+        serde_json::json!(["notes.Notes"]),
+        "{edges:#}"
+    );
+    assert_eq!(edges["raw_status"], 0, "{edges:#}");
+    assert!(!edges["raw_b64"].as_str().unwrap().is_empty(), "{edges:#}");
+    assert!(
+        edges["both"].as_str().unwrap().contains("not both"),
+        "{edges:#}"
+    );
+    assert!(
+        edges["both_sent"].is_null(),
+        "refused, never sent: {edges:#}"
+    );
+    assert!(
+        edges["typo"].as_str().unwrap().contains("note_id"),
+        "{edges:#}"
+    );
+    assert!(
+        edges["typo_sent"].is_null(),
+        "refused, never sent: {edges:#}"
+    );
+    // The kit's own metadata replaced the identity's credential, and the result says so.
+    assert_eq!(edges["anon"], "UNAUTHENTICATED", "{edges:#}");
+    assert_eq!(edges["anon_identity"], "profile.headers+template.metadata");
+    assert_eq!(edges["away"], true, "{edges:#}");
+    assert!(edges["bad"]
+        .as_str()
+        .unwrap()
+        .contains("/package.Service/Method"));
+    assert_eq!(edges["gone"], "UNAVAILABLE", "{edges:#}");
+    assert_eq!(edges["gone_transport"], true, "{edges:#}");
+    // Reflection was asked once per service (v1 then v1alpha) and once to list, then cached.
+    assert_eq!(
+        reflections.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "{audit}"
+    );
+    assert!(audit.contains("\"GRPC\""), "{audit}");
+    assert!(audit.contains("example.invalid"), "{audit}");
+    for (_, token) in TOKENS {
+        assert!(!raw_report.contains(token), "token in the report");
+        assert!(!audit.contains(token), "token in the audit log");
+    }
+
+    // The operator's own protoc output types the call with reflection switched off.
+    let set = prost_types::FileDescriptorSet {
+        file: vec![notes_proto()],
+    };
+    let set_path = home.path().join("notes.pb");
+    fs::write(&set_path, prost::Message::encode_to_vec(&set)).unwrap();
+    for entry in fs::read_dir(&kits).unwrap().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("grpc-idor") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let before = reflections.load(std::sync::atomic::Ordering::SeqCst);
+    let (report, _, _, output) = scan_native(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        &[
+            "--grpc-descriptor-set",
+            set_path.to_str().unwrap(),
+            "--no-grpc-reflection",
+        ],
+    );
+    let leak = finding(&report, "grpc-note-idor");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#} {output:?}");
+    assert_eq!(leak["evidence"]["source"], "descriptor-set", "{leak:#}");
+    assert_eq!(
+        reflections.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "no reflection when it is off"
+    );
+}

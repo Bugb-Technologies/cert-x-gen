@@ -14,6 +14,7 @@ pub mod class_oracle;
 pub mod endpoint;
 pub mod exchange;
 pub mod excluded_records;
+pub mod grpc;
 pub mod identity;
 pub mod kit;
 pub mod marker;
@@ -110,6 +111,10 @@ pub struct NativeRun {
     /// The program a `cli://` run targets; `None` for an HTTP(S) target. With a program,
     /// `target` is its `cli://` spelling and the HTTP primitives are refused.
     pub program: Option<program::Program>,
+    /// `--grpc-descriptor-set`: the operator's protoc output, for typed `cxg.grpc` messages.
+    pub grpc_descriptor_set: Option<PathBuf>,
+    /// Whether `cxg.grpc` may ask a service to describe itself (`--no-grpc-reflection` off).
+    pub grpc_reflection: bool,
 }
 
 struct Member {
@@ -589,6 +594,13 @@ struct Engine<'a> {
     /// `cxg.socket` UDP hosts, resolved once on first use and held for the run, as the scope
     /// route holds a declared name to the addresses it had when the run started.
     udp_pins: BTreeMap<String, Vec<std::net::SocketAddr>>,
+    /// `--grpc-descriptor-set`: the operator's protoc output, or why it could not be read.
+    grpc_set: Option<std::result::Result<prost_reflect::DescriptorPool, String>>,
+    /// Types the services described about themselves over reflection.
+    grpc_reflected: prost_reflect::DescriptorPool,
+    /// What reflection answered per `(host, port, service)`, so a service with no
+    /// reflection is asked once, not on every call.
+    grpc_reflect_notes: HashMap<(String, u16, String), String>,
 }
 
 /// A value cxg took out of a response before the kit saw it.
@@ -1223,6 +1235,342 @@ impl Engine<'_> {
             });
         }
         outcome.to_value(&spec, &host, port)
+    }
+
+    /// `cxg.grpc`: one unary call (or `services`) as the identity at `idx`. Every status is
+    /// returned as data, never raised, so a denial does not cost the kit its other findings.
+    // @comment -- "Scope is checked as a POST to the method's own URL before anything dials, the same check, budget and audit row every other request gets; reflection is checked and audited as its own request, because it is real traffic to the target."
+    // @comment -- "The identity is the profile's own headers applied as gRPC metadata. identity_source says which credential went, and 'none' is said plainly: an anonymous call answered UNAUTHENTICATED has shown nothing about authorization."
+    // @comment -- "message and bodyB64 together, a typed message with no descriptor, and an unknown field are each refused rather than sent, so a probe cannot report on a request it did not make."
+    async fn grpc(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let profile = self.roster[idx].name.clone();
+        let target = url::Url::parse(&self.run.target).ok();
+        let tls = match args.get("tls") {
+            Some(Value::Bool(b)) => *b,
+            _ => target.as_ref().is_some_and(|u| u.scheme() == "https"),
+        };
+        let host = args
+            .get("host")
+            .and_then(Value::as_str)
+            .filter(|h| !h.is_empty())
+            .map(|h| h.trim_matches(['[', ']']).to_string())
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+            })
+            .unwrap_or_default();
+        let port = match args.get("port") {
+            None | Some(Value::Null) => Some(
+                target
+                    .as_ref()
+                    .and_then(url::Url::port)
+                    .unwrap_or(if tls { 443 } else { 80 }),
+            ),
+            Some(v) => v
+                .as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                .filter(|p| (1..=65535).contains(p))
+                .map(|p| p as u16),
+        };
+        let Some(port) = port else {
+            let mut out = grpc::blank(&host, 0, tls, &[]);
+            out["error"] = json!(format!("invalid port {}", args["port"]));
+            return out;
+        };
+        let services = args.get("op").and_then(Value::as_str) == Some("services");
+        let method = if services {
+            grpc::REFLECTION_PATHS[0].to_string()
+        } else {
+            args.get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        if !services && grpc::split_method(&method).is_none() {
+            let mut out = grpc::blank("", 0, false, &[]);
+            out["error"] = json!(format!(
+                "invalid gRPC method path {method:?}: expected '/package.Service/Method'"
+            ));
+            return out;
+        }
+        let shown_host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        let scheme = if tls { "https" } else { "http" };
+        let full = format!("{scheme}://{shown_host}:{port}{method}");
+        self.actors.push(profile.clone());
+        let check = match &self.hard_kill {
+            Some(reason) => Err(format!("the run was halted: {reason}")),
+            None => self.scope.check_url("POST", &full),
+        };
+        if let Err(reason) = check {
+            self.audit.request(
+                &profile, template, "GRPC", &full, 0, 0.0, &reason, "", "template", "probe",
+            );
+            if services {
+                return json!({"services": [], "blocked": true, "blocked_reason": reason,
+                    "host": host, "port": port});
+            }
+            let mut out = grpc::blank(&host, port, tls, &[]);
+            out["blocked"] = json!(true);
+            out["blocked_reason"] = json!(reason);
+            out["method_path"] = json!(method);
+            return out;
+        }
+        let headers = self.roster[idx].headers(&format!("{scheme}://{shown_host}:{port}/"));
+        let (profile_md, mut dropped) =
+            grpc::metadata(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let template_pairs: Vec<(String, String)> = args
+            .get("metadata")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str().map_or_else(|| v.to_string(), str::to_string),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (template_md, tpl_dropped) =
+            grpc::metadata(template_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        dropped.extend(tpl_dropped);
+        let mut merged: Vec<(String, String)> = profile_md
+            .iter()
+            .filter(|(k, _)| !template_md.iter().any(|(t, _)| t == k))
+            .cloned()
+            .collect();
+        merged.extend(template_md.iter().cloned());
+        merged.truncate(grpc::MAX_METADATA);
+        let mut sources = Vec::new();
+        if !profile_md.is_empty() {
+            sources.push("profile.headers");
+        }
+        if !template_md.is_empty() {
+            sources.push("template.metadata");
+        }
+        let metadata_keys: Vec<String> = merged
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let want_ms = args
+            .get("timeoutMs")
+            .and_then(Value::as_f64)
+            .filter(|ms| *ms > 0.0)
+            .unwrap_or(grpc::DEFAULT_CALL_MS as f64);
+        let timeout = Duration::from_millis(want_ms.clamp(1.0, grpc::MAX_CALL_MS as f64) as u64);
+        let dial = grpc::Dial {
+            host: host.clone(),
+            port,
+            tls,
+            metadata: merged.clone(),
+            timeout,
+        };
+        let proxy = self.run.proxy.clone();
+
+        if services {
+            if !self.run.grpc_reflection {
+                return json!({"services": [], "host": host, "port": port,
+                    "error": "reflection is disabled for this run (--no-grpc-reflection); no request was made"});
+            }
+            self.scope.wait_for_request().await;
+            *self.exchanges.entry(exchange::GRPC).or_default() += 1;
+            let started = Instant::now();
+            let listed = grpc::list_services(&dial, proxy.as_deref()).await;
+            self.audit.request(
+                &profile,
+                template,
+                "GRPC",
+                &full,
+                if listed.path_used.is_empty() { 0 } else { 200 },
+                started.elapsed().as_secs_f64() * 1000.0,
+                "",
+                &listed.error,
+                "template",
+                "probe",
+            );
+            let mut out = json!({"services": listed.services, "host": host, "port": port});
+            if !listed.error.is_empty() {
+                out["error"] = json!(listed.error);
+            }
+            return out;
+        }
+
+        let message = args.get("message").filter(|m| m.is_object());
+        let body_b64 = args.get("bodyB64").and_then(Value::as_str).unwrap_or("");
+        let refuse = |error: String, source: Option<&str>| {
+            let mut out = grpc::blank(&host, port, tls, &metadata_keys);
+            out["method_path"] = json!(method);
+            if let Some(source) = source {
+                out["descriptor_source"] = json!(source);
+            }
+            out["error"] = json!(error);
+            out
+        };
+        if message.is_some() && !body_b64.is_empty() {
+            return refuse(
+                "pass either message (a JSON object, encoded with the service's own types) or bodyB64 (raw protobuf bytes), not both".into(),
+                None,
+            );
+        }
+
+        let mut types = None;
+        let mut descriptor_source = "none";
+        let mut reflect_note = String::new();
+        if let Some(Ok(pool)) = &self.grpc_set {
+            if let Some(t) = grpc::method_types(pool, &method) {
+                types = Some(t);
+                descriptor_source = "descriptor-set";
+            }
+        }
+        if types.is_none() {
+            if let Some(t) = grpc::method_types(&self.grpc_reflected, &method) {
+                types = Some(t);
+                descriptor_source = "reflection";
+            }
+        }
+        let service = grpc::split_method(&method)
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_default();
+        if types.is_none() && self.run.grpc_reflection {
+            let key = (host.clone(), port, service.clone());
+            if let Some(note) = self.grpc_reflect_notes.get(&key) {
+                reflect_note = note.clone();
+            } else {
+                let refl_url = format!(
+                    "{scheme}://{shown_host}:{port}{}",
+                    grpc::REFLECTION_PATHS[0]
+                );
+                match self.scope.check_url("POST", &refl_url) {
+                    Err(reason) => reflect_note = format!("reflection not attempted: {reason}"),
+                    Ok(()) => {
+                        self.scope.wait_for_request().await;
+                        let started = Instant::now();
+                        let reflected =
+                            grpc::reflect(&dial, proxy.as_deref(), &service, &self.grpc_reflected)
+                                .await;
+                        self.audit.request(
+                            &profile,
+                            template,
+                            "GRPC",
+                            &refl_url,
+                            if reflected.files.is_empty() { 0 } else { 200 },
+                            started.elapsed().as_secs_f64() * 1000.0,
+                            "",
+                            &reflected.error,
+                            "template",
+                            "probe",
+                        );
+                        reflect_note = reflected.error.clone();
+                        if !reflected.files.is_empty() {
+                            if let Err(e) = self
+                                .grpc_reflected
+                                .add_file_descriptor_protos(reflected.files)
+                            {
+                                reflect_note =
+                                    format!("the service's descriptors do not resolve: {e}");
+                            }
+                            if let Some(t) = grpc::method_types(&self.grpc_reflected, &method) {
+                                types = Some(t);
+                                descriptor_source = "reflection";
+                            }
+                        }
+                    }
+                }
+                self.grpc_reflect_notes.insert(key, reflect_note.clone());
+            }
+        }
+
+        let body = match (message, &types) {
+            (Some(_), None) => {
+                let mut why = format!(
+                    "cannot build a typed message for {method}: no descriptor for it. Supply one with --grpc-descriptor-set, or enable reflection."
+                );
+                if let Some(Err(e)) = &self.grpc_set {
+                    why.push_str(&format!(" The descriptor set could not be used: {e}."));
+                }
+                if !reflect_note.is_empty() {
+                    why.push_str(&format!(" Reflection said: {reflect_note}"));
+                }
+                return refuse(why, Some("none"));
+            }
+            (Some(m), Some((input, _))) => match grpc::encode(input, m) {
+                Ok(bytes) => bytes,
+                Err(e) => return refuse(e, Some(descriptor_source)),
+            },
+            (None, _) => {
+                match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body_b64) {
+                    Ok(bytes) => bytes,
+                    Err(e) => return refuse(format!("bodyB64 is not valid base64: {e}"), None),
+                }
+            }
+        };
+
+        self.scope.wait_for_request().await;
+        *self.exchanges.entry(exchange::GRPC).or_default() += 1;
+        let started = Instant::now();
+        let answer = grpc::call(&dial, proxy.as_deref(), &method, &body).await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let mut out = grpc::to_value(&answer, &dial, &method, &metadata_keys);
+        if let (Some((_, output)), Some(0)) = (&types, answer.status) {
+            match grpc::decode(
+                output,
+                answer.messages.first().map_or(&[][..], Vec::as_slice),
+            ) {
+                Ok(decoded) => out["body_json"] = decoded,
+                Err(e) => out["decode_error"] = json!(e),
+            }
+        }
+        out["descriptor_source"] = json!(descriptor_source);
+        if !reflect_note.is_empty() {
+            out["reflection_note"] = json!(reflect_note);
+        }
+        out["identity_source"] = json!(if sources.is_empty() {
+            "none".to_string()
+        } else {
+            sources.join("+")
+        });
+        if !dropped.is_empty() {
+            dropped.sort();
+            dropped.dedup();
+            out["metadata_dropped"] = json!(dropped);
+        }
+        self.audit.request(
+            &profile,
+            template,
+            "GRPC",
+            &full,
+            out["status"].as_u64().unwrap_or(0) as u16,
+            ms,
+            "",
+            answer.error.as_deref().unwrap_or(""),
+            "template",
+            "probe",
+        );
+        for message in &answer.messages {
+            if message.is_empty() {
+                continue;
+            }
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel: exchange::GRPC,
+                text: String::from_utf8_lossy(message)
+                    .chars()
+                    .take(BODY_OBS_MAX_CHARS)
+                    .collect(),
+                sha256: Some(hex::encode(Sha256::digest(message))),
+            });
+        }
+        out
     }
 
     /// `JsEngine._http_endpoint`.
@@ -3678,7 +4026,25 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         sealed: Vec::new(),
         markers: Vec::new(),
         udp_pins: BTreeMap::new(),
+        grpc_set: run.grpc_descriptor_set.as_ref().map(|path| {
+            std::fs::read(path)
+                .map_err(|e| format!("--grpc-descriptor-set {}: {e}", path.display()))
+                .and_then(|bytes| {
+                    grpc::load_descriptor_set(&bytes)
+                        .map_err(|e| format!("--grpc-descriptor-set {}: {e}", path.display()))
+                })
+        }),
+        grpc_reflected: grpc::base_pool(),
+        grpc_reflect_notes: HashMap::new(),
     };
+    match &engine.grpc_set {
+        Some(Ok(pool)) => eprintln!(
+            "  · gRPC descriptors: services {}",
+            grpc::known_services(pool).join(", ")
+        ),
+        Some(Err(e)) => eprintln!("  ⚠ {e}"),
+        None => {}
+    }
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
         eprintln!(
@@ -4684,9 +5050,11 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
 
 async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
-    let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli", "socket"]
-        .iter()
-        .any(|op| msg["op"] == *op);
+    let http_op = [
+        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc",
+    ]
+    .iter()
+    .any(|op| msg["op"] == *op);
     if http_op && engine.run.program.is_some() {
         json!({"rpc": rpc, "name": "CxgUnsupported", "error": format!(
             "cxg.{} talks to a network host, and this run's target is the program {}; drive it with cxg.cli.run",
@@ -4801,6 +5169,23 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
             Some(idx) => {
                 let op = msg["socket_op"].as_str().unwrap_or_default().to_string();
                 let result = engine.socket(id, idx, &op, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "grpc" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.grpc.callAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let result = engine.grpc(id, idx, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
         }
