@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- Identities on a program target. `--auth` now applies to a `cli://` scan, and a
+  `cxg.cli.run` (or the new `cxg.cli.runAs(idx, opts)`) counts for an identity only when
+  the kit wrote `__CXG_TOKEN__` in an argument, a variable or stdin, which cxg replaces with
+  that identity's bearer token. A run without it, and every `cxg.file.read`, belongs to no
+  identity, so two tokenless runs that print the same record prove no cross-identity leak.
+  The token reaches no record, and a token the program echoes comes back as the
+  placeholder. HTTP liveness paths are not asked of a program target.
 - DNS on the native runtime. `cxg.dns` (capability `dns`; `query`, `queryAs`, `axfr`,
   `axfrAs`) asks a DNS server itself over UDP or TCP, keeps an answer only when its id and
   question match, retries a truncated answer over TCP and bounds a zone transfer, which is

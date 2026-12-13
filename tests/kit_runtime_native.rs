@@ -4299,3 +4299,177 @@ async function cxgProbe(cxg) {{
         }
     }
 }
+
+/// A ledger client that looks a record up with the caller's token. `show-any` hands any record
+/// to any valid token, `show` only to its owner, and `public` needs no token at all. The token
+/// is the third argument, or `LEDGER_TOKEN` when there is none. It echoes
+/// the token it was given on stderr, as a careless client would.
+const LEDGER_CLIENT: &str = r#"#!/bin/sh
+cmd=$1; id=$2; tok=${3:-$LEDGER_TOKEN}
+case "$tok" in
+  tok-a-*) user=alice ;;
+  tok-b-*) user=bob ;;
+  *) user="" ;;
+esac
+[ -n "$tok" ] && echo "using token $tok" >&2
+case "$id" in
+  alice-1) owner=alice; record="owner=alice ledger=alice-ledger-4471" ;;
+  *) echo "no such record" >&2; exit 2 ;;
+esac
+case "$cmd" in
+  public) echo "$record" ;;
+  show-any) [ -n "$user" ] || { echo "login first" >&2; exit 1; }; echo "$record" ;;
+  show) [ "$user" = "$owner" ] || { echo "denied" >&2; exit 1; }; echo "$record" ;;
+  *) exit 64 ;;
+esac
+"#;
+
+/// A program run counts for an identity only where its token went in: cxg puts the identity's
+/// bearer token in place of `__CXG_TOKEN__` in an argument, a variable or stdin. Two runs that
+/// carried each identity's token and both printed alice's record prove a cross-identity leak;
+/// two runs that carried none print the same record and prove nothing, because the program
+/// answered no identity. The token reaches no record, even when the program echoes it.
+#[test]
+fn a_program_run_counts_for_an_identity_only_where_its_token_went_in() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    const TOKENS: &[(&str, &str)] = &[("alice", "tok-a-71c0e2"), ("bob", "tok-b-94ad13")];
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    let app = home.path().join("ledger.sh");
+    fs::write(&app, LEDGER_CLIENT).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let target = format!("cli://{}", app.display());
+    for (name, token) in TOKENS {
+        token_profile(&auth, name, token, &target);
+    }
+    let kit = |id: &str, cmd: &str, with_token: bool| {
+        let tok = if with_token { ", '__CXG_TOKEN__'" } else { "" };
+        format!(
+            r#"// @id: {id}
+// @vuln_class: idor
+// @requires_capability: cli
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  const mine = await cxg.cli.runAs(cxg.identities.owner.index, {{args: ['{cmd}', 'alice-1'{tok}]}});
+  const theirs = await cxg.cli.runAs(cxg.identities.attacker.index, {{args: ['{cmd}', 'alice-1'{tok}]}});
+  return [{{id: '{id}', confirmed: true, endpoint: 'cli ledger {cmd}',
+    description: 'bob reads alice ledger', evidence: {{outcome: 'confirmed',
+    mine: mine.stdout, theirs: theirs.stdout, theirs_exit: theirs.exit_code,
+    theirs_stderr: theirs.stderr, cross_identity_overlap: ['alice-ledger-4471']}}}}];
+}}
+"#
+        )
+    };
+    fs::write(kits.join("cli-idor.js"), kit("cli-idor", "show-any", true)).unwrap();
+    fs::write(kits.join("cli-safe.js"), kit("cli-safe", "show", true)).unwrap();
+    fs::write(
+        kits.join("cli-tokenless.js"),
+        kit("cli-tokenless", "public", false),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("cli-edges.js"),
+        r#"// @id: cli-edges
+// @vuln_class: idor
+// @requires_capability: cli
+// @requires_identities: {"owner": "alice"}
+async function cxgProbe(cxg) {
+  const wrong = [];
+  for (const bad of [() => cxg.cli.runAs(-1, {}), () => cxg.cli.runAs(0, {}, 1)]) {
+    try { await bad(); } catch (e) { wrong.push(e.name); }
+  }
+  let range = '';
+  try { await cxg.cli.runAs(9, {args: ['public', 'alice-1']}); } catch (e) { range = e.name; }
+  const viaEnv = await cxg.cli.run({args: ['show', 'alice-1'], env: {LEDGER_TOKEN: '__CXG_TOKEN__'}});
+  return [{id: 'cli-edges', confirmed: false, endpoint: 'cli', description: 'edges',
+    evidence: {outcome: 'unevaluated', wrong, range, env_exit: viaEnv.exit_code}}];
+}
+"#,
+    )
+    .unwrap();
+    stamp(&kits);
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args(["--disable-update-check", "scan", "--scope", &target])
+        .arg("--template-dir")
+        .arg(&kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let raw = fs::read_to_string(session.join("report.json"))
+        .unwrap_or_else(|e| panic!("{e}: {output:?}"));
+    let report: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(report["runtime"], "native", "{output:?}");
+
+    let leak = finding(&report, "cli-idor");
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    assert_eq!(
+        leak["evidence"]["_cxg_overlap_observed"]["via"]["bob"],
+        serde_json::json!(["cli"]),
+        "{leak:#}"
+    );
+    // The echoed token came back as the placeholder.
+    assert_eq!(
+        leak["evidence"]["theirs_stderr"], "using token __CXG_TOKEN__\n",
+        "{leak:#}"
+    );
+    // The owner-checked command refused bob, so the claim is only the kit's word.
+    let held = finding(&report, "cli-safe");
+    assert_eq!(held["proof_status"], "unverified", "{held:#}");
+    assert_eq!(held["evidence"]["theirs_exit"], 1);
+    assert!(held["evidence"]["mine"]
+        .to_string()
+        .contains("alice-ledger-4471"));
+    // Both tokenless runs printed alice's record, and neither answered an identity.
+    let tokenless = finding(&report, "cli-tokenless");
+    assert_eq!(tokenless["proof_status"], "unsupported", "{tokenless:#}");
+    assert!(tokenless["evidence"]["theirs"]
+        .to_string()
+        .contains("alice-ledger-4471"));
+    let runs = tokenless["evidence"]["_cxg_process"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{tokenless:#}"));
+    assert!(
+        runs.iter().all(|r| r["identity"] == "(no credential)"),
+        "{tokenless:#}"
+    );
+
+    let edges = &finding(&report, "cli-edges")["evidence"];
+    assert_eq!(
+        edges["wrong"],
+        serde_json::json!(["CxgPrimitiveArgumentError", "CxgPrimitiveArgumentError"]),
+        "{edges:#}"
+    );
+    assert_eq!(edges["range"], "RangeError", "{edges:#}");
+    // The token went in through a variable the program expanded.
+    assert_eq!(edges["env_exit"], 0, "{edges:#}");
+
+    let audit = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    for (_, token) in TOKENS {
+        assert!(!raw.contains(token), "token in the report");
+        assert!(!audit.contains(token), "token in the audit log");
+    }
+}
