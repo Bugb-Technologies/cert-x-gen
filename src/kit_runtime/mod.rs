@@ -957,6 +957,37 @@ impl Engine<'_> {
         carried
     }
 
+    /// After an operation ran: where what one identity received on one channel is a stream of
+    /// JSON events, also record what the stream spells out (`exchange::joined_stream`), so the
+    /// proof rules read a streamed answer as its text and not as the pieces it came in.
+    fn join_streams(&mut self, from: usize) {
+        let from = from.min(self.received.len());
+        let mut groups: Vec<(String, &'static str)> = Vec::new();
+        for r in &self.received[from..] {
+            if !groups
+                .iter()
+                .any(|(i, c)| *i == r.identity && *c == r.channel)
+            {
+                groups.push((r.identity.clone(), r.channel));
+            }
+        }
+        for (identity, channel) in groups {
+            let parts: Vec<&str> = self.received[from..]
+                .iter()
+                .filter(|r| r.identity == identity && r.channel == channel)
+                .map(|r| r.text.as_str())
+                .collect();
+            if let Some(text) = exchange::joined_stream(&parts) {
+                self.received.push(exchange::Received {
+                    identity,
+                    channel,
+                    text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                    sha256: None,
+                });
+            }
+        }
+    }
+
     /// After an operation ran: record every marker of `template` that came back in what an
     /// identity received during it.
     fn markers_returned(&mut self, template: &str, op: &str, from: usize, carried: &[usize]) {
@@ -6093,6 +6124,7 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
     let received_before = engine.received.len();
     let reply = Box::pin(answer_op(engine, id, runner, msg)).await;
     let op = msg["op"].as_str().unwrap_or_default();
+    engine.join_streams(received_before);
     engine.markers_returned(id, op, received_before, &carried);
     reply
 }

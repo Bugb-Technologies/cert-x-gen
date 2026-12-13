@@ -351,20 +351,30 @@ fn attributable(text: &str) -> bool {
     text.chars().count() >= 3 && !numeric.is_match(text)
 }
 
-/// `mutator._ID_CHAR`: a character that continues an identifier.
-fn id_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '-'
+/// A word character: one that always continues an identifier.
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// `mutator._bounded_in`: `ident` occurs in `text` with no identifier character either side.
+/// A `.` or `-` continues an identifier only where a word character is on its far side
+/// (`acme.io`, `acme-rival`); one that ends a sentence or a clause (`... is acme.`) does not,
+/// since that is how natural-language answers, a model's included, put a value.
 fn bounded_in(ident: &str, text: &str) -> bool {
+    let joins = |near: Option<char>, far: Option<char>| match near {
+        Some(c) if word_char(c) => true,
+        Some('.' | '-') => far.is_some_and(word_char),
+        _ => false,
+    };
     let mut from = 0;
     while let Some(at) = text[from..].find(ident) {
         let start = from + at;
         let end = start + ident.len();
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        if !before.is_some_and(id_char) && !after.is_some_and(id_char) {
+        let mut before = text[..start].chars().rev();
+        let mut after = text[end..].chars();
+        let (b1, b2) = (before.next(), before.next());
+        let (a1, a2) = (after.next(), after.next());
+        if !joins(b1, b2) && !joins(a1, a2) {
             return true;
         }
         from = start + text[start..].chars().next().map_or(1, char::len_utf8);
@@ -2141,6 +2151,32 @@ mod tests {
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn an_id_ends_where_a_sentence_does_but_not_inside_a_longer_token() {
+        // A longer token belongs to someone else.
+        for (claim, body) in [
+            ("bob", r#"{"user":"bobby@example.com"}"#),
+            ("acme", r#"{"org":"acme-rival"}"#),
+            ("acme", r#"{"org":"acme_rival"}"#),
+            ("acme", r#"{"org":"acme.io"}"#),
+            ("ann", r#"{"note":"annual report"}"#),
+        ] {
+            assert!(!identifier_in_body(claim, body, None), "{claim} in {body}");
+        }
+        // A value a sentence or a clause ends after is that value.
+        for (claim, body) in [
+            ("acme-42", r#"{"a":"the reference is acme-42."}"#),
+            ("acme", r#"{"a":"acme, then the rest"}"#),
+            ("acme", "<p>see acme- or -acme</p>"),
+            (
+                "alice-ledger-4471",
+                "From the files: reference alice-ledger-4471. Done.",
+            ),
+        ] {
+            assert!(identifier_in_body(claim, body, None), "{claim} in {body}");
+        }
     }
 
     #[test]

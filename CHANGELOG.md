@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- A streamed answer counts as the text it spells out. After each kit operation, the JSON
+  events one identity received on one channel (server-sent `data:` lines, newline-delimited
+  JSON, WebSocket frames) are joined field by field, for each field that changes across two
+  or more events, and the joined text is recorded as one more thing that identity received.
+  A marker or an identifier split across stream chunks now proves the same as one sent whole.
+  No vendor or LLM format is named: any stream of JSON events is joined the same way.
 - `cxg.chain`: a smart contract on an EVM chain tested as each identity's wallet.
   `bravos-cxg auth add --wallet-key FILE` saves an identity's secp256k1 key (kept in the
   owner-only profile, never shown; the command prints the address). cxg signs each
@@ -279,6 +285,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (bravos-scan branch)
 
+- An identifier in the cross-identity overlap may end a sentence. A `.` or `-` right after
+  it continues the identifier only when a letter, digit or `_` follows, so `alice-ledger-4471.`
+  in a model's prose matches while `acme.io` and `acme-rival` still do not (Rust and Python).
 - `cxg mcp` has four tools, built on the same contract as the command line:
   `cxg_capabilities`, `cxg_template_validate` (a file or directory, or code in hand),
   `cxg_run` (named template files against one declared target, with `--auth`,
