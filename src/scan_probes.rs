@@ -135,6 +135,45 @@ pub async fn execute(
                     }
                 }
             };
+            // A template that plants a canary gets one, whether or not the run named one
+            // with no flag. The operator's own canary always wins.
+            let operator_canary = args.probe_run.as_ref().and_then(|r| {
+                kit_runtime::oast::OastConfig::from_flags(
+                    r.oast.as_deref(),
+                    r.oast_interactsh.as_deref(),
+                    r.oast_listener.as_deref(),
+                    r.oast_listener_dns,
+                    r.oast_redirect_location.as_deref(),
+                    r.oast_redirect_status.as_deref(),
+                    r.oast_dns_rebind_ip.as_deref(),
+                )
+            });
+            let plants_canary = staged.iter().any(|path| {
+                kit_runtime::kit::Kit::parse(path).is_ok_and(|kit| kit.uses_namespace("oast"))
+            });
+            let automatic = if operator_canary.is_some() {
+                kit_runtime::oast::Automatic::NotNeeded
+            } else {
+                kit_runtime::oast::automatic(&target, plants_canary)
+            };
+            let (auto_canary, oast_canary) = match automatic {
+                kit_runtime::oast::Automatic::NotNeeded => (
+                    None,
+                    (operator_canary.is_some() && plants_canary)
+                        .then(|| json!({"origin": "operator", "detail": ""})),
+                ),
+                kit_runtime::oast::Automatic::Listener { config, reason } => {
+                    eprintln!("  · canary: {reason}");
+                    (
+                        Some(config),
+                        Some(json!({"origin": "automatic", "detail": reason})),
+                    )
+                }
+                kit_runtime::oast::Automatic::Unreachable { reason } => {
+                    eprintln!("  · canary: {reason}");
+                    (None, Some(json!({"origin": "none", "detail": reason})))
+                }
+            };
             let outcome = if native {
                 // D15: the kit runs in Node and cxg makes every request, through the
                 // scope route when one is running. Same report.json and audit.jsonl.
@@ -163,17 +202,8 @@ pub async fn execute(
                     scope_file: args.probe_inputs.scope_file.clone(),
                     attestation: args.probe_run.as_ref().and_then(|r| r.attestation.clone()),
                     codebase: args.probe_inputs.codebase.clone(),
-                    oast: args.probe_run.as_ref().and_then(|r| {
-                        kit_runtime::oast::OastConfig::from_flags(
-                            r.oast.as_deref(),
-                            r.oast_interactsh.as_deref(),
-                            r.oast_listener.as_deref(),
-                            r.oast_listener_dns,
-                            r.oast_redirect_location.as_deref(),
-                            r.oast_redirect_status.as_deref(),
-                            r.oast_dns_rebind_ip.as_deref(),
-                        )
-                    }),
+                    oast: operator_canary.clone().or(auto_canary.clone()),
+                    oast_canary: oast_canary.clone(),
                 };
                 kit_runtime::run(&native)
                     .await
@@ -187,6 +217,9 @@ pub async fn execute(
                     run
                 };
                 run.target = Some(target.clone());
+                if let Some(kit_runtime::oast::OastConfig::Listener { spec, .. }) = &auto_canary {
+                    run.oast_listener = Some(spec.clone());
+                }
                 run.probe_inputs = args.probe_inputs.clone();
                 run.probe_inputs.session_dir = Some(session.clone());
                 run.template_dir = Some(inputs.clone());

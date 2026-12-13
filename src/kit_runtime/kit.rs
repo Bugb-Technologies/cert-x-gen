@@ -292,6 +292,14 @@ impl Kit {
             .collect()
     }
 
+    /// Whether this kit calls the bridge namespace `ns` (`cxg.<ns>`), by the same matcher the
+    /// unported-namespace check uses.
+    pub fn uses_namespace(&self, ns: &str) -> bool {
+        BRIDGE_USES
+            .iter()
+            .any(|(name, re)| *name == ns && re.is_match(&self.source))
+    }
+
     /// `{file, line}` from the exposure headers, when both are present and the line is an int.
     pub fn exposure_annotation(&self) -> Value {
         match (

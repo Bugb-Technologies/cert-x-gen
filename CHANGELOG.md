@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- A template that plants a canary (`cxg.oast`) gets one without a flag. When the run names no
+  canary and the target is on this machine (`localhost`, `127.0.0.0/8`, `::1`), `bravos-cxg`
+  starts its own listener on `127.0.0.1` and says so; the callback is read back and proves the
+  claim as with `--oast-listener`. For a target elsewhere no listener is guessed: the run says
+  the claim cannot be proven and names `--oast-listener <address>` or `--oast-interactsh`. The
+  report records where the canary came from in `oast_canary` (`operator`, `automatic` or `none`).
+  A canary the operator names always wins.
 - The binary is `bravos-cxg` (D17), so the Bravos edition never shadows a `cxg` from the upstream release. `--version` reads `bravos-cxg <version> (Bravos edition)`, `--help` and every command example name `bravos-cxg`, and `capabilities --json` adds `binary` and `edition` (the `engine` stays `cxg`). The crate is still `cert-x-gen`, so `cargo install --git … cert-x-gen` installs `bravos-cxg`. Messages the Python engine also prints, such as the scope-file refusal, still say `cxg` so the two engines match word for word.
 - The native kit runtime is now the default engine for JS kits (D16). A run it cannot do the
   way the Python engine does goes to the Python engine, and cxg prints why: a kit that calls
