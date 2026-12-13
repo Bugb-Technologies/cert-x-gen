@@ -1,6 +1,8 @@
 # Design draft: mobile (Android) proof in bravos-cxg
 
-Status: draft for review, nothing built. Base: `origin/bravos-scan` at bc64174.
+Status: the WebView path is built (`src/kit_runtime/android.rs`, `cxg.app`; proven by
+`tests/kit_runtime_android.rs`). cxg-probe and the native channels are a later PR. Where this
+draft and the code differ, the code and `pentest/docs/TEMPLATES.md` § `cxg.app` win.
 
 ## The rule this has to keep
 
@@ -60,8 +62,9 @@ bravos-cxg auth add --profile alice --target android://emulator-5554/io.example.
 ```
 
 The directory is a copy of the app's private data taken while signed in as that user:
-`files/`, `shared_prefs/`, `databases/` and `no_backup/`. Leave out `cache/`,
-`code_cache/` and `lib`. A capture helper is a small follow-up:
+everything in the app's data directory except `cache/`, `code_cache/` and `lib`. That
+covers `files/`, `shared_prefs/`, `databases/` and `no_backup/`, and also `app_webview/`,
+where a hybrid app's WebView keeps its cookies and local storage. A capture helper is a small follow-up:
 `bravos-cxg auth capture --target android://… --profile alice` would run
 `adb exec-out run-as <pkg> tar cf - files shared_prefs databases no_backup` and unpack the
 result owner-only. As on desktop, the directory is the credential. A profile without one
@@ -178,13 +181,11 @@ Gradle route would add a Gradle distribution (~140 MB) and an Android Gradle Plu
 dependency cache (roughly 0.5–1 GB). AGP may also refuse to run on JDK 26, which would
 mean a JDK 21 (~200 MB). It only pays off for a bigger app.
 
-## Open questions for Shahid
+## Decisions (2026-12-14)
 
-1. Is `android://serial/package` the right target spelling, or should it hang off
-   `cli://` the way desktop apps do?
-2. Root fallback: allowed by default on emulator images, or behind an explicit
-   `--allow-root-seed` flag?
-3. Should cxg-probe.apk be built in CI and pinned by SHA-256 (like joseph's pin-bump),
-   or built locally from source at `bravos-cxg pentest install`?
-4. First cut: WebView only (reuses everything), then cxg-probe for native? That is the
-   order this draft assumes.
+1. The target is `android://<serial>/<package>`, and `android:///<package>` means the one
+   device adb lists ready. If adb lists several, the target is refused.
+2. Root seeding needs no flag. Use `run-as` for a debuggable app, and root only where
+   `ro.debuggable=1`. Which one was used is recorded as `seeded_via`.
+3. cxg-probe.apk is built from committed source and pinned by SHA-256, in a later PR.
+4. WebView first. The first PR covers the WebView and hybrid path only.

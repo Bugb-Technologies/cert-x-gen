@@ -1781,7 +1781,10 @@ fn expand_scope_entry(
     // targets. Taken verbatim before any of the splitting below, so a binary
     // whose path contains a comma is not cut in half, and one that happens to
     // sit next to a readable file is not read as a target list.
-    if trimmed.starts_with("cli://") || trimmed.starts_with("cli:") {
+    if trimmed.starts_with("cli://")
+        || trimmed.starts_with("cli:")
+        || trimmed.starts_with("android://")
+    {
         acc.push(trimmed.to_string());
         return Ok(());
     }

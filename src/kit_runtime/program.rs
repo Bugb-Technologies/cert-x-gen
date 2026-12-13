@@ -40,12 +40,18 @@ pub struct Program {
     pub stdin_file: Option<PathBuf>,
     /// `--input`: the operator's seed corpus, handed to the kit by path.
     pub input_dir: Option<PathBuf>,
+    /// An `android://` target: the app `cxg.app` drives on a device. `path` is then empty and
+    /// nothing runs it as a local binary.
+    pub android: Option<super::android::App>,
 }
 
 impl Program {
-    /// `cli://<path>`, the run's target string.
+    /// `cli://<path>` (or `android://<serial>/<package>`), the run's target string.
     pub fn target(&self) -> String {
-        format!("cli://{}", self.path.display())
+        match &self.android {
+            Some(app) => app.target(),
+            None => format!("cli://{}", self.path.display()),
+        }
     }
 
     /// What the kit sees as `cxg.program`.
@@ -56,6 +62,7 @@ impl Program {
             "stdin_file": self.stdin_file,
             "input_dir": self.input_dir,
             "home": home,
+            "android": self.android.as_ref().map(|a| json!({"serial": a.device.serial, "package": a.package})),
         })
     }
 }

@@ -102,7 +102,7 @@ pub fn kit_runtime() -> Value {
     json!({
         "capabilities": kit::NATIVE_CAPABILITIES,
         "namespaces": kit::NATIVE_NAMESPACES,
-        "target_kinds": ["http", "https", "cli"],
+        "target_kinds": ["http", "https", "cli", "android"],
         "program_target_classes": triage::PROGRAM_CLASSES,
         "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
         "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,

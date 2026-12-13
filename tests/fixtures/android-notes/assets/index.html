@@ -1,0 +1,13 @@
+<!doctype html><html><head><title>Notes</title></head><body>
+<!-- @comment -- "Wraps the Java bridge as window.notesApi; an err: answer becomes a rejected promise, the way a Tauri command's Err does" -->
+<script>
+function call(answer) {
+  return answer.startsWith('ok:')
+    ? Promise.resolve(answer.slice(3))
+    : Promise.reject(new Error(answer.slice(4)));
+}
+window.notesApi = {
+  get: (id) => call(notesBridge.note(id)),
+  getSafe: (id) => call(notesBridge.safeNote(id)),
+};
+</script></body></html>

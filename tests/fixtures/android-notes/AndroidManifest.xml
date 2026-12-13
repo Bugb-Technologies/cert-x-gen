@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test fixture for tests/kit_runtime_android.rs. No annotation here: XML forbids a double hyphen inside a comment. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.bugb.notesandroid">
+    <application android:label="Notes" android:debuggable="true" android:allowBackup="false">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

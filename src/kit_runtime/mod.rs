@@ -10,6 +10,7 @@
 //!
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
+pub mod android;
 pub mod app;
 pub mod chain;
 pub mod class_oracle;
@@ -603,6 +604,8 @@ struct Engine<'a> {
     program_home: Option<PathBuf>,
     /// The desktop app instances the running kit has, one per identity it evaluated as.
     apps: HashMap<usize, app::Instance>,
+    /// An Android app target's data as it was before the running kit, put back when it ends.
+    android_lease: Option<android::Lease>,
     /// Where `cxg.ssh` keeps the run's known_hosts and each call's key, owner-only.
     ssh_work: Option<tempfile::TempDir>,
     /// JSON-RPC request ids for `cxg.chain`, so each call in the run has its own.
@@ -3075,7 +3078,10 @@ impl Engine<'_> {
         caller: usize,
         args: &Value,
     ) -> std::result::Result<Value, String> {
-        let (Some(prog), Some(home)) = (self.run.program.clone(), self.program_home.clone()) else {
+        let (Some(prog), Some(home)) = (
+            self.run.program.clone().filter(|p| p.android.is_none()),
+            self.program_home.clone(),
+        ) else {
             return Err(format!(
                 "cxg.cli.run drives a program target (cli://<binary>); this run's target is {}",
                 self.run.target
@@ -3247,6 +3253,41 @@ impl Engine<'_> {
         for (_, instance) in self.apps.drain() {
             instance.stop().await;
         }
+        // @comment -- "an Android app's own data is put back as it was before the kit, so no identity's session stays in the device's copy of the app; a failure to put it back is recorded, never hidden"
+        if let Some(lease) = self.android_lease.take() {
+            let (serial, package) = (lease.device.serial.clone(), lease.package.clone());
+            let mut row = json!({"_event": "app_restore", "ts": now(), "serial": serial,
+                "package": package});
+            if let Err(e) = lease.release().await {
+                row["error"] = json!(e);
+            }
+            self.audit.write(row);
+        }
+    }
+
+    /// Launch an Android app as the identity whose copy is `dir`. A device runs one process per
+    /// package, so the identity live before it is stopped first; and the first launch of a
+    /// kit reads out what the app held, to put back when the kit ends.
+    // @comment -- "one live identity per device: every other identity's instance is stopped before this one's data is written, so two identities never share the app's process or its data"
+    async fn launch_android(
+        &mut self,
+        android_app: &android::App,
+        dir: &Path,
+    ) -> std::result::Result<app::Instance, String> {
+        for (_, other) in self.apps.drain() {
+            other.stop().await;
+        }
+        let via = match &self.android_lease {
+            Some(lease) => lease.via,
+            None => {
+                let lease =
+                    android::Lease::take(android_app.device.clone(), &android_app.package).await?;
+                let via = lease.via;
+                self.android_lease = Some(lease);
+                via
+            }
+        };
+        app::launch_android(android_app, via, dir).await
     }
 
     /// `cxg.app.evaluate`: evaluate an expression in the desktop app's window as the identity
@@ -3261,7 +3302,7 @@ impl Engine<'_> {
     ) -> std::result::Result<Value, String> {
         let (Some(prog), Some(home)) = (self.run.program.clone(), self.program_home.clone()) else {
             return Err(format!(
-                "cxg.app drives a desktop app target (cli://<binary>); this run's target is {}",
+                "cxg.app drives a desktop app target (cli://<binary>) or an Android app (android://<serial>/<package>); this run's target is {}",
                 self.run.target
             ));
         };
@@ -3302,16 +3343,28 @@ impl Engine<'_> {
             if let Err(e) = prepared {
                 return Ok(dispatch_failed(e));
             }
-            match app::launch(&prog, &home, &dir).await {
+            let launched = match &prog.android {
+                None => app::launch(&prog, &home, &dir).await,
+                Some(android_app) => self.launch_android(android_app, &dir).await,
+            };
+            let program_name = match &prog.android {
+                Some(_) => json!(prog.target()),
+                None => json!(prog.path),
+            };
+            match launched {
                 Ok(instance) => {
-                    self.audit.write(json!({"_event": "app_launch", "ts": now(),
-                        "template_id": template, "identity": identity, "program": prog.path,
-                        "seeded": carried, "via": instance.via()}));
+                    let mut row = json!({"_event": "app_launch", "ts": now(),
+                        "template_id": template, "identity": identity, "program": program_name,
+                        "seeded": carried, "via": instance.via()});
+                    if let Some(via) = instance.seeded_via() {
+                        row["seeded_via"] = json!(via);
+                    }
+                    self.audit.write(row);
                     self.apps.insert(idx, instance);
                 }
                 Err(e) => {
                     self.audit.write(json!({"_event": "app_launch", "ts": now(),
-                        "template_id": template, "identity": identity, "program": prog.path,
+                        "template_id": template, "identity": identity, "program": program_name,
                         "error": e}));
                     return Ok(dispatch_failed(e));
                 }
@@ -3927,7 +3980,12 @@ impl Engine<'_> {
         caller: usize,
         path: &Value,
     ) -> std::result::Result<Value, String> {
-        let Some(home) = self.program_home.clone() else {
+        let local = self
+            .run
+            .program
+            .as_ref()
+            .is_some_and(|p| p.android.is_none());
+        let Some(home) = self.program_home.clone().filter(|_| local) else {
             return Err(format!(
                 "cxg.file.read reads what a program target left in its home; this run's target is {}",
                 self.run.target
@@ -5102,6 +5160,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         hard_kill: None,
         program_home: None,
         apps: HashMap::new(),
+        android_lease: None,
         ssh_work: None,
         chain_rpc_id: 0,
         process_observations: Vec::new(),
@@ -5452,7 +5511,14 @@ async fn dispatch(
     let wants_http = caps
         .iter()
         .any(|c| matches!(c.as_str(), "http_raw" | "websocket"));
-    if wants_program && engine.run.program.is_none() {
+    // An Android app is a program target for cxg.app alone: there is no local binary to run
+    // and no home of its own to read files back from.
+    let local_program = engine
+        .run
+        .program
+        .as_ref()
+        .is_some_and(|p| p.android.is_none());
+    if wants_program && !local_program {
         ledgers.dispatch_skipped.push(not_run(
             "target_kind",
             &id,

@@ -17,6 +17,7 @@
 //! @comment -- "The debug port is bound by the app on loopback and only cxg is told its number; the instance runs in its own process group, which cxg kills when the kit ends, so no debug port outlives the kit that opened it."
 //! @comment -- "An identity's app data directory is copied, never pointed at: the copy is owner-only, the runtime's own single-instance lock files are left behind, and the run cannot change the session the operator saved."
 
+use super::android;
 use super::program::{self, Program};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -126,28 +127,93 @@ fn display_env() -> Vec<(String, String)> {
 /// One running instance of the app, as one identity.
 #[derive(Debug)]
 pub struct Instance {
-    child: tokio::process::Child,
+    /// The local process cxg started; `None` for an app on an Android device.
+    child: Option<tokio::process::Child>,
     pid: Option<u32>,
     /// The app window's debug socket.
     window: Window,
     /// The data directory it runs with.
     pub dir: PathBuf,
     /// The runtime's own temporary directory, removed with the instance.
-    _scratch: tempfile::TempDir,
+    _scratch: Option<tempfile::TempDir>,
+    /// An Android app: the app, the local port its devtools socket is forwarded to, and how
+    /// its data was written.
+    android: Option<(android::App, u16, android::SeededVia)>,
 }
 
 impl Instance {
     /// Stop the instance and everything it started.
     pub async fn stop(mut self) {
+        if let Some((app, port, _)) = self.android.take() {
+            app.device.unforward(port).await;
+            let _ = app.device.force_stop(&app.package).await;
+            return;
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             program::kill_group(pid);
         }
         #[cfg(not(unix))]
         let _ = self.pid;
-        let _ = self.child.kill().await;
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        }
     }
+
+    /// How an Android app's data was written for this identity (`run-as` or `root`).
+    pub fn seeded_via(&self) -> Option<&'static str> {
+        self.android.as_ref().map(|(_, _, via)| via.as_str())
+    }
+}
+
+/// Start an Android app as the identity whose copy is `dir`: stop it, replace its private data
+/// with that copy, start its launcher activity, forward the WebView devtools socket of the
+/// process that started, and wait for the window to load.
+// @comment -- "the identity's copy is streamed into the app's own data directory with the authority the lease found (run-as, or root on a debuggable image) and nowhere else on the device; the forward is bound to 127.0.0.1 and removed, and the app stopped, when the instance stops"
+pub async fn launch_android(
+    app: &android::App,
+    via: android::SeededVia,
+    dir: &Path,
+) -> Result<Instance, String> {
+    let deadline = Instant::now() + LAUNCH_TIMEOUT;
+    let device = &app.device;
+    device.force_stop(&app.package).await?;
+    let tar = android::pack(dir).map_err(|e| format!("could not read {}: {e}", dir.display()))?;
+    device.restore(&app.package, via, &tar).await?;
+    let (pid, port) = device.start(&app.package, deadline).await?;
+    let fail = |why: String| async move {
+        device.unforward(port).await;
+        let _ = device.force_stop(&app.package).await;
+        Err(why)
+    };
+    let origin = format!("127.0.0.1:{port}");
+    let mut last = String::from("no window listed");
+    let page = loop {
+        if let Some(page) = first_page(&origin).await {
+            match ready(&Window::Cdp(page.clone())).await {
+                Ok(()) => break page,
+                Err(why) => last = why,
+            }
+        }
+        if Instant::now() >= deadline {
+            return fail(format!(
+                "{} (pid {pid}) opened no WebView page that finished loading within {}s ({last})",
+                app.package,
+                LAUNCH_TIMEOUT.as_secs()
+            ))
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    Ok(Instance {
+        child: None,
+        pid: None,
+        window: Window::Cdp(page),
+        dir: dir.to_path_buf(),
+        _scratch: None,
+        android: Some((app.clone(), port, via)),
+    })
 }
 
 /// Copy an identity's app data directory to `dest`, leaving the runtime's lock files behind.
@@ -311,11 +377,12 @@ async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Ins
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     Ok(Instance {
-        child,
+        child: Some(child),
         pid,
         window: Window::WebKit(socket),
         dir: dir.to_path_buf(),
-        _scratch: scratch,
+        _scratch: Some(scratch),
+        android: None,
     })
 }
 
@@ -400,11 +467,12 @@ async fn launch_chromium(program: &Program, home: &Path, dir: &Path) -> Result<I
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     Ok(Instance {
-        child,
+        child: Some(child),
         pid,
         window: Window::Cdp(page),
         dir: dir.to_path_buf(),
-        _scratch: scratch,
+        _scratch: Some(scratch),
+        android: None,
     })
 }
 
@@ -439,13 +507,37 @@ fn devtools_origin(ws_url: &str) -> Option<String> {
 /// The first app window the runtime lists.
 async fn first_page(origin: &str) -> Option<String> {
     let body = http_get(origin, "/json/list").await?;
-    let targets: Value = serde_json::from_slice(&body).ok()?;
-    targets.as_array()?.iter().find_map(|t| {
-        let url = t["url"].as_str().unwrap_or_default();
-        (t["type"] == "page" && !url.starts_with("devtools://"))
-            .then(|| t["webSocketDebuggerUrl"].as_str().map(str::to_string))
-            .flatten()
-    })
+    pick_page(&serde_json::from_slice(&body).ok()?)
+}
+
+/// The window to drive from a `/json/list`: the first page on screen, where the runtime says
+/// which are (an Android WebView describes each page as `{"attached":…,"visible":…}`), else
+/// the first page. A DevTools window of the runtime's own is never one.
+// @comment -- "an Android app can hold several WebViews; the one attached and visible is the screen the user sees, and a desktop runtime that describes none falls back to its first page as before"
+fn pick_page(targets: &Value) -> Option<String> {
+    let pages: Vec<&Value> = targets
+        .as_array()?
+        .iter()
+        .filter(|t| {
+            t["type"] == "page"
+                && !t["url"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("devtools://")
+                && t["webSocketDebuggerUrl"].is_string()
+        })
+        .collect();
+    let on_screen = |t: &&&Value| {
+        t["description"]
+            .as_str()
+            .and_then(|d| serde_json::from_str::<Value>(d).ok())
+            .is_some_and(|d| d["attached"] == true && d["visible"] == true)
+    };
+    pages
+        .iter()
+        .find(on_screen)
+        .or(pages.first())
+        .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string))
 }
 
 static WEBKIT_PAGE: LazyLock<regex::Regex> =
@@ -945,6 +1037,30 @@ mod tests {
         assert!(
             matches!(webkit_step(&refused, true), WebKitStep::Done(Err(e)) if e.contains("was not found"))
         );
+    }
+
+    #[test]
+    fn the_page_on_screen_is_the_one_driven() {
+        let page = |id: &str, desc: &str| {
+            json!({"type": "page", "url": "file:///android_asset/index.html", "description": desc,
+                "webSocketDebuggerUrl": format!("ws://127.0.0.1:1/devtools/page/{id}")})
+        };
+        let hidden = r#"{"attached":false,"visible":false}"#;
+        let shown = r#"{"attached":true,"visible":true}"#;
+        let list = json!([page("a", hidden), page("b", shown)]);
+        assert_eq!(
+            pick_page(&list).as_deref(),
+            Some("ws://127.0.0.1:1/devtools/page/b")
+        );
+        // A runtime that describes nothing: its first page, as before.
+        let desktop = json!([
+            {"type": "page", "url": "devtools://devtools/x", "webSocketDebuggerUrl": "ws://127.0.0.1:1/d"},
+            page("c", ""), page("d", "")]);
+        assert_eq!(
+            pick_page(&desktop).as_deref(),
+            Some("ws://127.0.0.1:1/devtools/page/c")
+        );
+        assert_eq!(pick_page(&json!([])), None);
     }
 
     #[test]
