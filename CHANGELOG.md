@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.app.evaluate` and `cxg.app.evaluateAs`: a desktop app built on Chromium (Electron
+  included) driven as each identity. `bravos-cxg auth add --user-data-dir DIR` saves an
+  identity as the app's data directory; cxg launches the `cli://` target once per identity
+  on a copy of that directory, with a debug port on this machine only, and evaluates the
+  kit's expression in its window over the DevTools Protocol. A value counts for an identity
+  only where its profile gave cxg a data directory, the apps are stopped with everything
+  they started when the kit ends, and the app runs with a short temporary directory of its
+  own so a long session path cannot crash it.
 - Identities on a program target. `--auth` now applies to a `cli://` scan, and a
   `cxg.cli.run` (or the new `cxg.cli.runAs(idx, opts)`) counts for an identity only when
   the kit wrote `__CXG_TOKEN__` in an argument, a variable or stdin, which cxg replaces with

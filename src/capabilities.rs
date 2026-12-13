@@ -304,6 +304,7 @@ mod tests {
             "grpc",
             "sse",
             "dns",
+            "app",
         ] {
             assert!(
                 kits["capabilities"]

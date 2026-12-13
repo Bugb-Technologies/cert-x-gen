@@ -52,6 +52,12 @@ pub struct Profile {
     pub liveness_expected_status: Option<Vec<u16>>,
     /// The identity's DNS transaction key (TSIG), when it has one
     pub dns_key: Option<DnsKey>,
+    /// A desktop identity's app data directory, where the app keeps its session
+    pub user_data_dir: Option<PathBuf>,
+}
+
+fn kind_is_desktop(meta: &Value) -> bool {
+    meta.get("kind").and_then(Value::as_str) == Some("user_data_dir")
 }
 
 /// The TSIG algorithms an identity's DNS key may name (RFC 8945).
@@ -190,6 +196,16 @@ impl AuthStore {
                 self.dir.display()
             )));
         }
+        let user_data_dir = meta
+            .get("user_data_dir")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        if kind == "user_data_dir" && user_data_dir.is_none() {
+            return Err(Error::config(format!(
+                "auth profile '{name}' is a desktop identity with no user_data_dir"
+            )));
+        }
         if kind == "storage_state" && state.is_none() && headers.is_empty() && dns_key.is_none() {
             return Err(Error::config(format!(
                 "auth profile '{name}' has neither a saved session, headers nor a DNS key"
@@ -219,7 +235,38 @@ impl AuthStore {
                         .collect()
                 }),
             dns_key,
+            user_data_dir: user_data_dir.filter(|_| kind_is_desktop(&meta)),
         })
+    }
+
+    /// Save a desktop identity: the app data directory where the app keeps that user's
+    /// session. cxg copies it for each run and never writes to it.
+    // @comment -- "records where a desktop identity's session lives; the directory itself is the credential and is never copied into the store"
+    pub fn save_desktop(&self, name: &str, target: &str, dir: &Path) -> Result<()> {
+        validate_name(name)?;
+        if !dir.is_dir() {
+            return Err(Error::config(format!(
+                "--user-data-dir: {} is not a directory",
+                dir.display()
+            )));
+        }
+        let dir = dir.canonicalize()?;
+        std::fs::create_dir_all(&self.dir)?;
+        let _ = std::fs::remove_file(self.state_path(name));
+        let mut meta = Map::new();
+        meta.insert("name".into(), json!(name));
+        meta.insert("target".into(), json!(target));
+        meta.insert("kind".into(), json!("user_data_dir"));
+        meta.insert("user_data_dir".into(), json!(dir));
+        meta.insert("extra_headers".into(), json!({}));
+        for key in ["label", "tier", "persona", "cohort"] {
+            meta.insert(key.into(), Value::Null);
+        }
+        meta.insert("tags".into(), json!({}));
+        write_private(
+            &self.meta_path(name),
+            &serde_json::to_vec_pretty(&Value::Object(meta))?,
+        )
     }
 
     /// Give a profile a DNS transaction key, creating the profile when it does not exist.
@@ -342,6 +389,9 @@ impl Profile {
         .unwrap_or_default();
         if let Some(key) = &self.dns_key {
             canonical.extend(serde_json::to_vec(&key.to_meta()).unwrap_or_default());
+        }
+        if let Some(dir) = &self.user_data_dir {
+            canonical.extend(format!("user_data_dir:{}", dir.display()).into_bytes());
         }
         format!("sha256:{}", hex::encode(Sha256::digest(canonical)))
     }

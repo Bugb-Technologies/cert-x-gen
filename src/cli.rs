@@ -329,6 +329,7 @@ pub enum AuthAction {
     ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
     ///     bravos-cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
     ///     bravos-cxg auth add --profile alice --target dns://ns1.example.com --dns-key alice-key --dns-key-secret-env ALICE_TSIG
+    ///     bravos-cxg auth add --profile alice --target cli:///Applications/Notes.app/Contents/MacOS/Notes --user-data-dir ~/notes-alice
     Add {
         /// Profile name (letters, digits, '.', '_', '-')
         #[arg(long)]
@@ -357,6 +358,10 @@ pub enum AuthAction {
         /// The DNS key's algorithm
         #[arg(long, value_name = "ALG", default_value = "hmac-sha256")]
         dns_key_algorithm: String,
+        /// A desktop identity: the app data directory where the app keeps this user's
+        /// session (signed in once, by hand). cxg runs a copy of it and never writes to it.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["headers", "cookies", "bearer", "bearer_env", "dns_key"])]
+        user_data_dir: Option<PathBuf>,
     },
     /// Import a browser session exported as a Playwright storage_state.
     ///

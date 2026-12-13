@@ -333,6 +333,25 @@ function cliRun(primitive, idx, opts, argc) {
     timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs,
   } });
 }
+// cxg.app: a desktop app (cli://<binary> built on Chromium or Electron) that cxg launches itself,
+// once per identity, on a copy of that identity's data directory, and asks over the app's own
+// debug protocol. evaluate(expression) runs a JavaScript expression in the app's page and
+// returns its value; evaluateAs does so in the app another identity is signed in to. opts are
+// timeoutMs. A value counts for an identity only where its profile gave cxg a data directory.
+function appEvaluate(primitive, idx, expression, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    throw Object.assign(new TypeError(primitive + ': ' + reason), { name: 'CxgPrimitiveArgumentError' });
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (typeof expression !== 'string' || !expression.trim()) fail('expression must be a non-empty string');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  const o = opts || {};
+  return call('app', { idx, args: { expression, timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs } });
+}
 function fileRead(path, argc) {
   if (argc !== 1 || typeof path !== 'string') {
     throw Object.assign(new TypeError('cxg.file.read(path): path must be a string'), { name: 'CxgPrimitiveArgumentError' });
@@ -436,6 +455,10 @@ const cxg = {
     runAs: function (idx, opts) { return cliRun('cxg.cli.runAs', idx, opts, arguments.length); },
   },
   file: { read: function (path) { return fileRead(path, arguments.length); } },
+  app: {
+    evaluate: function (expression, opts) { return appEvaluate('cxg.app.evaluate', null, expression, opts, arguments.length); },
+    evaluateAs: function (idx, expression, opts) { return appEvaluate('cxg.app.evaluateAs', idx, expression, opts, arguments.length); },
+  },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

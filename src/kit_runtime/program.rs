@@ -172,7 +172,7 @@ async fn drain<R: AsyncRead + Unpin>(mut r: R) -> (Vec<u8>, usize) {
 }
 
 #[cfg(unix)]
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     // The child leads its own process group (`process_group(0)`), so its pid names the group.
     if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);

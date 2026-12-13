@@ -10,6 +10,7 @@
 //!
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
+pub mod app;
 pub mod class_oracle;
 pub mod dns;
 pub mod endpoint;
@@ -595,6 +596,8 @@ struct Engine<'a> {
     hard_kill: Option<String>,
     /// The home cxg made for the kit now running against a program target.
     program_home: Option<PathBuf>,
+    /// The desktop app instances the running kit has, one per identity it evaluated as.
+    apps: HashMap<usize, app::Instance>,
     /// Every `cxg.cli.run` cxg performed: what it ran and how the process ended.
     process_observations: Vec<Value>,
     /// Every `cxg.file.read`: the file's path, mode and digest as cxg read it.
@@ -3187,6 +3190,124 @@ impl Engine<'_> {
         }))
     }
 
+    /// Stop every desktop app instance the last kit started.
+    async fn stop_apps(&mut self) {
+        for (_, instance) in self.apps.drain() {
+            instance.stop().await;
+        }
+    }
+
+    /// `cxg.app.evaluate`: evaluate an expression in the desktop app's window as the identity
+    /// at `idx`, starting that identity's instance on first use. The app's answer is returned
+    /// in an envelope, never raised: `reached` is set only when the app itself answered.
+    // @comment -- "An instance counts for an identity only when it runs with a copy of that identity's own app data directory, which is where a desktop app keeps its session. An identity with none runs a fresh, empty directory and its answers belong to no identity, so two sessionless windows that show the same public data prove nothing."
+    async fn app_evaluate(
+        &mut self,
+        template: &str,
+        idx: usize,
+        args: &Value,
+    ) -> std::result::Result<Value, String> {
+        let (Some(prog), Some(home)) = (self.run.program.clone(), self.program_home.clone()) else {
+            return Err(format!(
+                "cxg.app drives a desktop app target (cli://<binary>); this run's target is {}",
+                self.run.target
+            ));
+        };
+        let Some(expression) = args["expression"].as_str().filter(|e| !e.trim().is_empty()) else {
+            return Err("cxg.app.evaluate: expression must be a non-empty string".into());
+        };
+        let ceiling = self.run.template_timeout;
+        let timeout =
+            match pyfmt::float_of(&args["timeoutMs"]).filter(|t| t.is_finite() && *t > 0.0) {
+                Some(ms) => Duration::from_secs_f64(ms / 1000.0).min(ceiling),
+                None => app::DEFAULT_TIMEOUT.min(ceiling),
+            };
+        let member_dir = self.roster[idx]
+            .store
+            .as_ref()
+            .and_then(|p| p.user_data_dir.clone());
+        let carried = member_dir.is_some();
+        let identity = self.credited(idx, carried);
+        let started = Instant::now();
+        let dispatch_failed = |error: String| json!({"ok": false, "dispatch_failed": true, "error": error, "identity": identity});
+        if !self.apps.contains_key(&idx) {
+            let safe: String = self.roster[idx]
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let dir = home.join(format!("app-data-{idx}-{safe}"));
+            let prepared = match &member_dir {
+                Some(source) => app::seed(source, &dir).map_err(|e| {
+                    format!(
+                        "could not copy {}'s app data directory: {e}",
+                        self.roster[idx].name
+                    )
+                }),
+                None => app::restrict(&dir)
+                    .map_err(|e| format!("could not make {}: {e}", dir.display())),
+            };
+            if let Err(e) = prepared {
+                return Ok(dispatch_failed(e));
+            }
+            match app::launch(&prog, &home, &dir).await {
+                Ok(instance) => {
+                    self.audit.write(json!({"_event": "app_launch", "ts": now(),
+                        "template_id": template, "identity": identity, "program": prog.path,
+                        "seeded": carried}));
+                    self.apps.insert(idx, instance);
+                }
+                Err(e) => {
+                    self.audit.write(json!({"_event": "app_launch", "ts": now(),
+                        "template_id": template, "identity": identity, "program": prog.path,
+                        "error": e}));
+                    return Ok(dispatch_failed(e));
+                }
+            }
+        }
+        *self.exchanges.entry(exchange::APP).or_default() += 1;
+        let evaluated = self.apps[&idx].evaluate(expression, timeout).await;
+        let ms = started.elapsed().as_millis() as u64;
+        let mut row = json!({"_event": "app_evaluate", "ts": now(), "template_id": template,
+            "identity": identity, "expression": expression, "duration_ms": ms});
+        let out = match evaluated {
+            Err(e) => {
+                row["error"] = json!(e);
+                dispatch_failed(e)
+            }
+            Ok(app::Evaluated::Threw(error)) => {
+                row["threw"] = json!(error);
+                json!({"ok": false, "reached": true, "error": self.mask_minted(&error),
+                    "identity": identity, "via": "cdp"})
+            }
+            Ok(app::Evaluated::Value(value)) => {
+                let text = app::value_text(&value);
+                let sha = program::sha256_hex(text.as_bytes());
+                row["value_sha256"] = json!(sha);
+                if identity != exchange::NO_IDENTITY {
+                    self.actors.push(identity.clone());
+                }
+                if !text.is_empty() {
+                    self.received.push(exchange::Received {
+                        identity: identity.clone(),
+                        channel: exchange::APP,
+                        text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                        sha256: Some(sha),
+                    });
+                }
+                let shown = if self.minted_secrets.is_empty() {
+                    value
+                } else {
+                    serde_json::from_str(&self.mask_minted(&value.to_string())).unwrap_or(value)
+                };
+                json!({"ok": true, "reached": true, "value": shown, "identity": identity,
+                    "via": "cdp"})
+            }
+        };
+        self.audit.write(row);
+        Ok(out)
+    }
+
     /// `cxg.file.read`: read a file back from the program's home.
     fn file_read(
         &mut self,
@@ -4180,7 +4301,12 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
     // bearer token cxg puts in place of __CXG_TOKEN__, and a run counts for the identity only
     // then (`Engine::cli_run`).
     for name in &run.auth {
-        if !usable.contains(name) && store.load(name).is_ok_and(|p| p.kind == "storage_state") {
+        // A desktop identity (an app data directory) is usable only against a program target.
+        if !usable.contains(name)
+            && store.load(name).is_ok_and(|p| {
+                p.kind == "storage_state" || (p.kind == "user_data_dir" && run.program.is_some())
+            })
+        {
             usable.push(name.clone());
         }
     }
@@ -4323,6 +4449,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         scope: guard,
         hard_kill: None,
         program_home: None,
+        apps: HashMap::new(),
         process_observations: Vec::new(),
         file_observations: Vec::new(),
         minted_secrets: Vec::new(),
@@ -4374,6 +4501,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
 
     for kit in &kits {
         dispatch(&mut engine, kit, &mut ledgers, &runner_path, &mut seen_ids).await;
+        engine.stop_apps().await;
         if engine.hard_kill.is_some() {
             break;
         }
@@ -5375,6 +5503,23 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
                 json!({"rpc": rpc, "error": format!("cxg.cli.runAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
             }
             Some(idx) => match engine.cli_run(id, idx, &msg["args"]).await {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            },
+        }
+    } else if msg["op"] == "app" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.app.evaluateAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => match engine.app_evaluate(id, idx, &msg["args"]).await {
                 Ok(result) => json!({"rpc": rpc, "result": result}),
                 Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
             },

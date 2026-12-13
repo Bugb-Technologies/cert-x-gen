@@ -22,6 +22,8 @@ pub const GRPC: &str = "grpc";
 pub const SSE: &str = "sse";
 /// Records a DNS server answered with.
 pub const DNS: &str = "dns";
+/// What a desktop app's own code returned in its window (`cxg.app`).
+pub const APP: &str = "app";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).

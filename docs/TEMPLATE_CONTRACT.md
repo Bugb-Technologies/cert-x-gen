@@ -111,6 +111,7 @@ A template names roles, never secrets. `bravos-cxg auth` keeps the credentials:
 bravos-cxg auth add --profile alice --target https://uat.example.com --bearer-env ALICE_TOKEN
 bravos-cxg auth add --profile svc --target http://127.0.0.1:8080 --header 'X-Api-Key: …'
 bravos-cxg auth add --profile alice --target dns://ns1.example.com --dns-key alice-key --dns-key-secret-env ALICE_TSIG
+bravos-cxg auth add --profile alice --target cli:///path/to/DesktopApp --user-data-dir ~/app-alice
 bravos-cxg auth import --profile bob --target https://uat.example.com --storage-state bob.json
 bravos-cxg auth list            # names, targets, header names, fingerprints; never a value
 bravos-cxg auth verify --profile alice --path /api/me   # exit 0 alive, 1 refused, 2 could not check
