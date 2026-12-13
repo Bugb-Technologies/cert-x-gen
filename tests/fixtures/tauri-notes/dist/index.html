@@ -1,0 +1,8 @@
+<!doctype html><html><head><title>Notes</title></head><body>
+<script>
+const invoke = window.__TAURI__.core.invoke;
+window.notesApi = {
+  get: (id) => invoke('note', { id }),
+  getSafe: (id) => invoke('safe_note', { id }),
+};
+</script></body></html>
