@@ -2310,3 +2310,235 @@ fn a_program_target_is_proven_by_what_cxg_saw_it_do() {
 fn json_path(p: &std::path::Path) -> Value {
     Value::from(p.to_string_lossy().into_owned())
 }
+
+fn splitmix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// `/me` is 200 for any bearer. `POST /api/keys/weak` issues a key made from the second the
+/// request arrived in; `POST /api/keys/strong` issues sixteen bytes of `/dev/urandom`;
+/// `GET /api/keys/static` serves the same key every time. Every issued key is kept in `issued`.
+fn serve_keys(issued: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> u16 {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; length];
+            let _ = reader.read_exact(&mut body);
+            let key = match path.as_str() {
+                "/api/keys/weak" => {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    Some(format!("dk_{:016x}", splitmix64(secs)))
+                }
+                "/api/keys/strong" => {
+                    let mut bytes = [0u8; 16];
+                    fs::File::open("/dev/urandom")
+                        .unwrap()
+                        .read_exact(&mut bytes)
+                        .unwrap();
+                    Some(format!(
+                        "dk_{}",
+                        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    ))
+                }
+                "/api/keys/static" => Some("dk_static_5f81c2e9a0".to_string()),
+                _ => None,
+            };
+            let (code, reply) = match key {
+                Some(k) => {
+                    issued.lock().unwrap().push(k.clone());
+                    (
+                        200,
+                        serde_json::json!({"device": {"device_key": k}}).to_string(),
+                    )
+                }
+                None if path == "/me" => (200, "{}".to_string()),
+                None => (404, "{}".to_string()),
+            };
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    port
+}
+
+/// A kit that rebuilds a key from the second the request was made in: it reads cxg's timing,
+/// compares each candidate with the digest cxg sealed, and claims only a match. `extra` runs
+/// before the result is returned.
+fn key_kit(id: &str, path: &str, extra: &str) -> String {
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: insecure_randomness
+// @requires_identities: {{"user": "alice"}}
+// @requires_auth_count: 1
+const MASK = (1n << 64n) - 1n;
+function keyFor(secs) {{
+  let z = (secs + 0x9e3779b97f4a7c15n) & MASK;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK;
+  return 'dk_' + (z ^ (z >> 31n)).toString(16).padStart(16, '0');
+}}
+async function cxgProbe(cxg) {{
+  const r = await cxg.fetchAs(cxg.identities.user.index, '{path}',
+    {{method: 'POST', seal: ['device_key'], body: '{{}}'}});
+  const sealed = (r.sealed || [])[0];
+  const from = BigInt(r.timing.sent_unix_ns) / 1000000000n;
+  const to = BigInt(r.timing.received_unix_ns) / 1000000000n;
+  let found = null, first = null;
+  for (let s = from; s <= to; s++) {{
+    const k = keyFor(s);
+    first = first || k;
+    if (cxg.sealed.sha256(k) === sealed.sha256) found = k;
+  }}
+  const claim = await cxg.sealed.claim(sealed.label, found || first);
+  const evidence = {{outcome: 'confirmed', seen: r.body_json.device.device_key, text: r.body_text,
+    found: !!found, matched: claim.matched}};
+  {extra}
+  return [{{id: '{id}', vuln_class: 'insecure_randomness', confirmed: true,
+    endpoint: 'POST {path}', description: 'device key rebuilt from timing', evidence}}];
+}}
+"#
+    )
+}
+
+/// A predictable secret is proven only when the kit names a value cxg took out of a response
+/// before the kit could see it. The key made from the clock is proven; the random key, and a
+/// key the kit had already been shown, are not, whatever the kit claims or stamps.
+#[test]
+fn a_sealed_value_proves_a_secret_the_kit_was_never_shown() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let issued = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let port = serve_keys(issued.clone());
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        kits.join("weak.js"),
+        key_kit("key-weak", "/api/keys/weak", ""),
+    )
+    .unwrap();
+    // The kit forges the stamp cxg writes; cxg discards a kit's own reserved keys.
+    fs::write(
+        kits.join("strong.js"),
+        key_kit(
+            "key-strong",
+            "/api/keys/strong",
+            "evidence._cxg_sealed = [{label: 'device_key', matched: true, seen_before: false}];",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("shown.js"),
+        r#"// @attach_scheme: path
+// @id: key-shown
+// @vuln_class: predictable_secret
+// @requires_identities: {"user": "alice"}
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {
+  const u = cxg.identities.user.index;
+  const plain = await cxg.fetchAs(u, '/api/keys/static');
+  const r = await cxg.fetchAs(u, '/api/keys/static', {seal: ['device_key']});
+  const claim = await cxg.sealed.claim(r.sealed[0].label, plain.body_json.device.device_key);
+  return [{id: 'key-shown', vuln_class: 'predictable_secret', confirmed: true,
+    endpoint: 'GET /api/keys/static', description: 'a key the kit was shown',
+    evidence: {outcome: 'confirmed', matched: claim.matched}}];
+}
+"#,
+    )
+    .unwrap();
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &[]);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let raw_report = fs::read_to_string(session.join("report.json")).unwrap();
+    let report: Value = serde_json::from_str(&raw_report).unwrap();
+    let find = |id: &str| {
+        [
+            "confirmed_findings",
+            "ambiguous",
+            "mitigation_verifications",
+        ]
+        .iter()
+        .flat_map(|l| report[*l].as_array().cloned().unwrap_or_default())
+        .find(|f| f["id"] == id)
+        .unwrap_or_else(|| panic!("{id} missing: {report:#} {output:?}"))
+    };
+    let weak = find("key-weak");
+    assert_eq!(weak["proof_status"], "proven", "{weak:#}");
+    let seal = &weak["evidence"]["_cxg_sealed"][0];
+    assert_eq!(seal["matched"], true, "{weak:#}");
+    assert_eq!(seal["seen_before"], false, "{weak:#}");
+    assert_eq!(seal["claims"], 1, "{weak:#}");
+    // The kit read the placeholder where the key was, in the parsed body and the raw text.
+    assert_eq!(weak["evidence"]["seen"], "__CXG_SEALED__", "{weak:#}");
+    assert!(weak["evidence"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("__CXG_SEALED__"));
+    let strong = find("key-strong");
+    assert_eq!(strong["evidence"]["found"], false, "{strong:#}");
+    assert_ne!(strong["proof_status"], "proven", "{strong:#}");
+    assert_eq!(
+        strong["evidence"]["_cxg_sealed"][0]["matched"], false,
+        "{strong:#}"
+    );
+    let shown = find("key-shown");
+    assert_eq!(shown["evidence"]["matched"], true, "{shown:#}");
+    assert_eq!(
+        shown["evidence"]["_cxg_sealed"][0]["seen_before"], true,
+        "{shown:#}"
+    );
+    assert_ne!(shown["proof_status"], "proven", "{shown:#}");
+    // The audit log records each seal and claim by digest; no sealed key is written there.
+    let audit = audit_rows(&session);
+    assert_eq!(
+        audit.iter().filter(|r| r["_event"] == "sealed").count(),
+        3,
+        "{audit:#?}"
+    );
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|r| r["_event"] == "sealed_claim")
+            .count(),
+        3,
+        "{audit:#?}"
+    );
+    let audit_text = fs::read_to_string(session.join("audit.jsonl")).unwrap();
+    let issued = issued.lock().unwrap();
+    for key in issued.iter().filter(|k| !k.starts_with("dk_static")) {
+        assert!(!audit_text.contains(key.as_str()), "{key} in the audit log");
+        assert!(!raw_report.contains(key.as_str()), "{key} in the report");
+    }
+}

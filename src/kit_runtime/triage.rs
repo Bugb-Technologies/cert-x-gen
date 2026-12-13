@@ -183,6 +183,12 @@ pub fn canonical(name: &str) -> String {
         "dos" | "hang" | "resource_exhaustion" | "uncontrolled_resource_consumption" => {
             "denial_of_service"
         }
+        "insecure_randomness"
+        | "weak_randomness"
+        | "predictable_token"
+        | "predictable_key"
+        | "weak_prng"
+        | "insufficient_entropy" => "predictable_secret",
         "cmd_injection" | "command_inj" | "os_command_injection" | "rce" => "command_injection",
         "file_inclusion"
         | "lfi"
@@ -632,7 +638,8 @@ fn ported(class: &str) -> bool {
         || PROGRAM_CLASSES.contains(&class)
         || matches!(
             class,
-            "auth_api"
+            "predictable_secret"
+                | "auth_api"
                 | "missing-authn"
                 | "missing_authentication"
                 | "metrics_info_disclosure"
@@ -1271,6 +1278,46 @@ pub const PROCESS_KEY: &str = "_cxg_process";
 pub const FILES_KEY: &str = "_cxg_files";
 /// `_cxg_stored_secret`: the files cxg read back that hold a secret its canary served.
 pub const STORED_SECRET_KEY: &str = "_cxg_stored_secret";
+/// `_cxg_sealed`: the values cxg sealed out of responses in the dispatch, and whether the kit
+/// named one exactly.
+pub const SEALED_KEY: &str = "_cxg_sealed";
+
+// @comment -- "A predictable secret is proven only when the kit named the exact value of a secret cxg took out of a response before the kit saw it, and the value had not reached any identity earlier in the run; the kit's own word, a pattern or a short guess list is not proof."
+fn sealed_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    let sealed = stamped(ev, SEALED_KEY);
+    if sealed.is_empty() {
+        return (
+            ProofStatus::Unsupported,
+            "cxg sealed no value in this probe (seal: [...] on cxg.fetch), so nothing shows the kit found a secret it was never shown".into(),
+            "environment",
+        );
+    }
+    if let Some(s) = sealed
+        .iter()
+        .find(|s| is_true(s, "matched") && !is_true(s, "seen_before"))
+    {
+        return (
+            ProofStatus::Proven,
+            format!(
+                "the kit named the exact value cxg sealed as {} ({} characters) out of the response before the kit saw it, after {} claim(s): the secret can be derived without being read",
+                field_repr(s, "label"), field_shown(s, "length"), field_shown(s, "claims")
+            ),
+            "payload",
+        );
+    }
+    if sealed.iter().any(|s| is_true(s, "matched")) {
+        return (
+            ProofStatus::Unverified,
+            "the kit named a sealed value, but that value had already reached an identity earlier in the run, so naming it shows nothing about how it was made".into(),
+            "payload",
+        );
+    }
+    (
+        ProofStatus::Unverified,
+        "no claim the kit made matched a value cxg sealed".into(),
+        "payload",
+    )
+}
 
 fn stamped(ev: &Map<String, Value>, key: &str) -> Vec<Map<String, Value>> {
     match ev.get(key) {
@@ -1488,6 +1535,7 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
         "sql_injection" => sqli_proof(&ev),
         "race_condition" => race_proof(&ev),
         c if PROGRAM_CLASSES.contains(&c) => program_proof(c, &ev),
+        "predictable_secret" => sealed_proof(&ev),
         c if super::class_oracle::key_for_class(c).is_some() => class_proof(c, &ev),
         _ => (
             ProofStatus::Unsupported,
@@ -2042,6 +2090,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify(&f, &ctx).kind, "inconclusive_refusal");
+    }
+
+    #[test]
+    fn a_predictable_secret_is_proven_only_by_naming_a_sealed_value_never_shown() {
+        let proof = |class: &str, sealed: Value| {
+            let f = obj(json!({"vuln_class": class, "confirmed": true,
+                "evidence": {"outcome": "confirmed", SEALED_KEY: sealed}}));
+            classify(&f, &Context::default()).proof_status
+        };
+        let entry = |matched: bool, seen_before: bool| {
+            json!({"label": "device_key", "sha256": "ab", "length": 35,
+                "seen_before": seen_before, "claims": 1, "matched": matched})
+        };
+        // The alias resolves to predictable_secret.
+        assert_eq!(
+            proof("insecure_randomness", json!([entry(true, false)])),
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            proof(
+                "predictable_secret",
+                json!([entry(false, false), entry(true, false)])
+            ),
+            ProofStatus::Proven
+        );
+        // A value an identity had already received proves nothing about how it was made.
+        assert_eq!(
+            proof("predictable_secret", json!([entry(true, true)])),
+            ProofStatus::Unverified
+        );
+        // No claim matched.
+        assert_eq!(
+            proof("predictable_secret", json!([entry(false, false)])),
+            ProofStatus::Unverified
+        );
+        // Nothing sealed: the kit's word alone.
+        assert_eq!(
+            proof("predictable_secret", json!([])),
+            ProofStatus::Unsupported
+        );
+        let f = obj(json!({"vuln_class": "weak_prng", "confirmed": true,
+            "evidence": {"outcome": "confirmed", "guessed": "dk_0011"}}));
+        assert_eq!(
+            classify(&f, &Context::default()).proof_status,
+            ProofStatus::Unsupported
+        );
     }
 
     fn program_finding(class: &str, evidence: Value) -> Map<String, Value> {

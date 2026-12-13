@@ -6,11 +6,13 @@
 //   -> {"rpc": n, "op": "oast_poll", "label", "timeout_ms"}
 //   -> {"rpc": n, "op": "oast_redirect", "label", "location", "status"}
 //   -> {"rpc": n, "op": "ws", "idx": i|null, "args": {url, messages, protocols, script, timeoutMs}}
+//   -> {"rpc": n, "op": "sealed_claim", "label", "value"}
 //   -> {"rpc": n, "op": "oast_reply", "label", "spec": {status, headers, body}}
 //   -> {"rpc": n, "op": "cli_run", "args": {args, stdin, stdinFile, env, timeoutMs}}
 //   -> {"rpc": n, "op": "file_read", "path"}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import vm from 'node:vm';
@@ -61,12 +63,19 @@ function requireHttpArguments(primitive, path, opts, idx, argc) {
 async function send(primitive, idx, path, opts, argc) {
   requireHttpArguments(primitive, path, opts, idx, argc);
   opts = opts || {};
+  if (opts.seal !== undefined && opts.seal !== null &&
+      (!Array.isArray(opts.seal) || opts.seal.some((k) => typeof k !== 'string'))) {
+    const error = new TypeError(primitive + ': seal must be an array of JSON key names');
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  }
   return await call('fetch', {
     idx,
     method: (opts.method || 'GET').toUpperCase(),
     path,
     body: opts.body === undefined ? null : opts.body,
     headers: opts.headers || {},
+    seal: opts.seal || null,
   });
 }
 
@@ -259,6 +268,26 @@ const cxg = {
   ws: {
     exchange: function (url, opts) { return sendWs('cxg.ws.exchange', null, url, opts, arguments.length); },
     exchangeAs: function (idx, url, opts) { return sendWs('cxg.ws.exchangeAs', idx, url, opts, arguments.length); },
+  },
+  // cxg.sealed: a value sealed out of a response (fetch option seal: ['key']) is shown to the
+  // kit as __CXG_SEALED__; claim(label, value) asks cxg whether the kit's value is it.
+  sealed: {
+    // The lowercase hex SHA-256 of a string's UTF-8 bytes, computed here with no call to cxg:
+    // compare candidates with the digest a seal reports, then claim the one that fits.
+    sha256: function (text) {
+      if (typeof text !== 'string') {
+        throw Object.assign(new TypeError('cxg.sealed.sha256(text): text must be a string'),
+          { name: 'CxgPrimitiveArgumentError' });
+      }
+      return createHash('sha256').update(text, 'utf8').digest('hex');
+    },
+    claim: function (label, value) {
+      if (arguments.length !== 2 || typeof label !== 'string' || typeof value !== 'string') {
+        throw Object.assign(new TypeError('cxg.sealed.claim(label, value): label and value must be strings'),
+          { name: 'CxgPrimitiveArgumentError' });
+      }
+      return call('sealed_claim', { label, value });
+    },
   },
   program: init.program || null,
   cli: { run: function (opts) { return cliRun(opts, arguments.length); } },

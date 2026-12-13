@@ -345,6 +345,68 @@ fn discard_template_stamps(value: &mut Value) {
     }
 }
 
+/// Nanoseconds since the Unix epoch, now.
+fn unix_ns() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// `reply` with every sealed value replaced by `__CXG_SEALED__`: a number equal to one
+/// becomes the placeholder string, and inside any string the value is replaced as it reads
+/// raw and as it reads JSON-escaped (a response body carried as text), the escaped form
+/// first. The reply stays valid JSON whatever was sealed.
+fn mask_sealed_values(reply: &mut Value, sealed: &[SealedValue]) {
+    if sealed.is_empty() {
+        return;
+    }
+    match reply {
+        Value::String(text) => {
+            for s in sealed.iter().filter(|s| !s.value.is_empty()) {
+                let encoded = serde_json::to_string(&s.value).unwrap_or_default();
+                let escaped = &encoded[1..encoded.len() - 1];
+                if text.contains(escaped) || text.contains(&s.value) {
+                    *text = text
+                        .replace(escaped, SEALED_PLACEHOLDER)
+                        .replace(&s.value, SEALED_PLACEHOLDER);
+                }
+            }
+        }
+        Value::Number(n) => {
+            let shown = n.to_string();
+            if sealed.iter().any(|s| s.value == shown) {
+                *reply = Value::String(SEALED_PLACEHOLDER.into());
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| mask_sealed_values(i, sealed)),
+        Value::Object(map) => map.values_mut().for_each(|i| mask_sealed_values(i, sealed)),
+        _ => {}
+    }
+}
+
+/// Each `(key, value)` in `v` whose key is in `keys` and whose value is a string or number.
+fn collect_keyed_strings(v: &Value, keys: &[String], out: &mut Vec<(String, String)>) {
+    match v {
+        Value::Object(map) => {
+            for (k, item) in map {
+                if keys.iter().any(|want| want == k) {
+                    match item {
+                        Value::String(s) => out.push((k.clone(), s.clone())),
+                        Value::Number(n) => out.push((k.clone(), n.to_string())),
+                        _ => {}
+                    }
+                }
+                collect_keyed_strings(item, keys, out);
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|i| collect_keyed_strings(i, keys, out)),
+        _ => {}
+    }
+}
+
 /// `JsEngine._stamp_reserved`.
 fn stamp_reserved(f: &mut Map<String, Value>, key: &str, value: Value) {
     if let Some(Value::Object(ev)) = f.get_mut("evidence") {
@@ -516,7 +578,28 @@ struct Engine<'a> {
     /// `(label, secret)` for each secret cxg minted into a staged canary reply. Never shown
     /// to a kit, a report or the audit log.
     minted_secrets: Vec<(String, String)>,
+    /// Values cxg sealed out of a response (`seal` on `cxg.fetch`): kept here, shown to the
+    /// kit only as `__CXG_SEALED__`.
+    sealed: Vec<SealedValue>,
 }
+
+/// A value cxg took out of a response before the kit saw it.
+#[derive(Debug, Clone)]
+struct SealedValue {
+    label: String,
+    value: String,
+    template: String,
+    /// The value was already in something an identity received before cxg sealed it.
+    seen_before: bool,
+    claims: u64,
+    matched: bool,
+}
+
+/// What a kit sees in place of a sealed value.
+pub const SEALED_PLACEHOLDER: &str = "__CXG_SEALED__";
+
+/// A value shorter than this is not sealed: masking it would rewrite unrelated text.
+const SEAL_MIN_CHARS: usize = 8;
 
 impl Engine<'_> {
     fn index_of(&self, name: &str) -> Option<usize> {
@@ -616,6 +699,7 @@ impl Engine<'_> {
             request = request.body(text);
         }
         let started = Instant::now();
+        let sent_unix_ns = unix_ns();
         self.total_requests += 1;
         let response = match request.send().await {
             Ok(r) => r,
@@ -632,6 +716,7 @@ impl Engine<'_> {
                     "error": reason});
             }
         };
+        let received_unix_ns = unix_ns();
         let status = response.status().as_u16();
         let final_url = response.url().to_string();
         let mut response_headers = BTreeMap::new();
@@ -686,7 +771,99 @@ impl Engine<'_> {
         json!({"status": status, "headers": response_headers, "body_text": text,
             "body_json": body_json, "url": url, "final_url": final_url,
             "response_class": class.response_class, "response_reason": class.response_reason,
-            "rate_limited": class.rate_limited})
+            "rate_limited": class.rate_limited,
+            // When cxg sent the request and when the response's headers arrived, in
+            // nanoseconds since the epoch, as strings (a JS number cannot hold them exactly).
+            "timing": {"sent_unix_ns": sent_unix_ns.to_string(),
+                "received_unix_ns": received_unix_ns.to_string()}})
+    }
+
+    // @comment -- "A sealed value is taken out of a response before the kit sees it and every later reply to the kit masks it, so a kit that names it later found it some other way than reading it: that is what makes a predicted secret proof."
+    /// `seal` on `cxg.fetch`: take the string value of each named JSON key (at any depth) out
+    /// of `result` and keep it. `received_before` is how many received texts predate this
+    /// response, to tell whether the value was already seen.
+    fn seal(
+        &mut self,
+        template: &str,
+        result: &mut Value,
+        keys: &[String],
+        received_before: usize,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        collect_keyed_strings(&result["body_json"], keys, &mut found);
+        let mut records = Vec::new();
+        for (key, value) in found {
+            if value.chars().count() < SEAL_MIN_CHARS
+                || self.sealed.iter().any(|s| s.value == value)
+            {
+                continue;
+            }
+            let taken = self
+                .sealed
+                .iter()
+                .filter(|s| s.label == key || s.label.starts_with(&format!("{key}#")))
+                .count();
+            let label = if taken == 0 {
+                key.clone()
+            } else {
+                format!("{key}#{}", taken + 1)
+            };
+            let seen_before = self.received[..received_before.min(self.received.len())]
+                .iter()
+                .any(|r| r.text.contains(&value));
+            let digest = program::sha256_hex(value.as_bytes());
+            self.audit.write(
+                json!({"_event": "sealed", "ts": now(), "template_id": template,
+                "label": label, "sha256": digest, "length": value.chars().count()}),
+            );
+            records
+                .push(json!({"label": label, "sha256": digest, "length": value.chars().count()}));
+            self.sealed.push(SealedValue {
+                label,
+                value,
+                template: template.to_string(),
+                seen_before,
+                claims: 0,
+                matched: false,
+            });
+        }
+        if let Some(o) = result.as_object_mut() {
+            o.insert("sealed".into(), Value::Array(records));
+        }
+    }
+
+    /// `cxg.sealed.claim(label, value)`: does the kit's value equal the sealed one?
+    fn sealed_claim(
+        &mut self,
+        template: &str,
+        label: &Value,
+        value: &Value,
+    ) -> std::result::Result<Value, String> {
+        let (Some(label), Some(value)) = (label.as_str(), value.as_str()) else {
+            return Err("cxg.sealed.claim(label, value): label and value must be strings".into());
+        };
+        let Some(entry) = self.sealed.iter_mut().find(|s| s.label == label) else {
+            return Err(format!(
+                "cxg.sealed.claim: nothing was sealed under {label:?}"
+            ));
+        };
+        entry.claims += 1;
+        let matched = entry.value == value;
+        entry.matched |= matched;
+        self.audit.write(
+            json!({"_event": "sealed_claim", "ts": now(), "template_id": template,
+            "label": label, "matched": matched, "claims": entry.claims}),
+        );
+        Ok(json!({"label": label, "matched": matched}))
+    }
+
+    /// Every reply to the kit passes here: a sealed value becomes `__CXG_SEALED__`.
+    fn mask_sealed(&self, mut reply: Value) -> Value {
+        mask_sealed_values(&mut reply, &self.sealed);
+        reply
     }
 
     // @comment -- "A WebSocket is held to the same bounds as every request: its http(s) form passes the target-origin check and the scope guard before cxg opens anything, and with a scope route running the socket is opened through its CONNECT."
@@ -3269,6 +3446,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         process_observations: Vec::new(),
         file_observations: Vec::new(),
         minted_secrets: Vec::new(),
+        sealed: Vec::new(),
     };
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
@@ -3838,6 +4016,7 @@ async fn dispatch(
     let process_mark = engine.process_observations.len();
     let file_mark = engine.file_observations.len();
     let minted_mark = engine.minted_secrets.len();
+    let sealed_mark = engine.sealed.len();
     engine.audit.request(
         "engine",
         &id,
@@ -3989,6 +4168,16 @@ async fn dispatch(
                     );
                     stamp_reserved(&mut f, triage::FILES_KEY, Value::Array(file_seen.clone()));
                 }
+                let sealed_seen: Vec<Value> = engine.sealed[sealed_mark..]
+                    .iter()
+                    .filter(|s| s.template == id)
+                    .map(|s| {
+                        json!({"label": s.label, "sha256": program::sha256_hex(s.value.as_bytes()),
+                        "length": s.value.chars().count(), "seen_before": s.seen_before,
+                        "claims": s.claims, "matched": s.matched})
+                    })
+                    .collect();
+                stamp_reserved(&mut f, triage::SEALED_KEY, Value::Array(sealed_seen));
                 if !engine.minted_secrets[minted_mark..].is_empty() {
                     stamp_reserved(
                         &mut f,
@@ -4307,6 +4496,11 @@ async fn execute(
                 Ok(result) => json!({"rpc": rpc, "result": result}),
                 Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
             }
+        } else if msg["op"] == "sealed_claim" {
+            match engine.sealed_claim(id, &msg["label"], &msg["value"]) {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
         } else if msg["op"] == "oast_reply" {
             match engine.oast_reply(id, runner, &msg["label"], &msg["spec"]) {
                 Ok(result) => json!({"rpc": rpc, "result": result}),
@@ -4331,7 +4525,14 @@ async fn execute(
                         "fetch"
                     };
                     let headers = msg["headers"].as_object().cloned().unwrap_or_default();
-                    let result = engine
+                    let seal: Vec<String> = msg["seal"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect();
+                    let received_before = engine.received.len();
+                    let mut result = engine
                         .fetch(
                             id,
                             idx,
@@ -4342,6 +4543,7 @@ async fn execute(
                             headers,
                         )
                         .await;
+                    engine.seal(id, &mut result, &seal, received_before);
                     json!({"rpc": rpc, "result": result})
                 }
             }
@@ -4449,7 +4651,7 @@ async fn execute(
         if let Some(reason) = &engine.hard_kill {
             break Err(format!("scan hard-killed: {reason}"));
         }
-        let mut text = reply.to_string();
+        let mut text = engine.mask_sealed(reply).to_string();
         text.push('\n');
         if stdin.write_all(text.as_bytes()).await.is_err() {
             break Err("the kit runner closed its input".into());
@@ -4478,6 +4680,60 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sealed_value_is_found_at_its_key_anywhere_in_the_body() {
+        let body = json!({"device": {"device_key": "dk_0123456789abcdef", "id": 7},
+            "items": [{"device_key": 12345678901_u64}, {"other": "dk_x"}]});
+        let mut out = Vec::new();
+        collect_keyed_strings(&body, &["device_key".to_string()], &mut out);
+        assert_eq!(
+            out,
+            vec![
+                ("device_key".to_string(), "dk_0123456789abcdef".to_string()),
+                ("device_key".to_string(), "12345678901".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_to_the_kit_never_carries_a_sealed_value() {
+        let sealed = |value: &str| SealedValue {
+            label: "k".into(),
+            value: value.into(),
+            template: "t".into(),
+            seen_before: false,
+            claims: 0,
+            matched: false,
+        };
+        let secret = "dk_\"quoted\"/value";
+        let body = format!(
+            "{{\"device_key\":{}}}",
+            serde_json::to_string(secret).unwrap()
+        );
+        let mut reply = json!({"result": {"body_text": body, "body_json": {"device_key": secret},
+            "count": 12345678901_u64, "other": 7}});
+        assert!(reply.to_string().contains("quoted"));
+        mask_sealed_values(&mut reply, &[sealed(secret), sealed("12345678901")]);
+        let text = reply.to_string();
+        assert!(!text.contains("quoted"), "{text}");
+        assert_eq!(
+            reply["result"]["body_json"]["device_key"],
+            SEALED_PLACEHOLDER
+        );
+        assert_eq!(
+            reply["result"]["body_text"],
+            format!("{{\"device_key\":\"{SEALED_PLACEHOLDER}\"}}")
+        );
+        // A sealed number becomes the placeholder string; the reply is still JSON.
+        assert_eq!(reply["result"]["count"], SEALED_PLACEHOLDER);
+        assert_eq!(reply["result"]["other"], 7);
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        // An empty value masks nothing rather than every gap in the text.
+        let mut plain = json!("abc");
+        mask_sealed_values(&mut plain, &[sealed("")]);
+        assert_eq!(plain, "abc");
+    }
 
     #[test]
     fn a_bearer_jwt_yields_its_identity_claims() {

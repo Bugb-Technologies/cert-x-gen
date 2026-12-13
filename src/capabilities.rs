@@ -95,7 +95,8 @@ pub const TEMPLATE_ENV: &[&str] = &[
 
 /// What the native JS kit runtime offers: the `@requires_capability` values it can honour,
 /// the `cxg.*` namespaces it implements, the target kinds a kit can run against, and the
-/// classes proven from what cxg watched a program target do rather than from HTTP.
+/// classes proven from what cxg watched a program target do rather than from HTTP, and the
+/// classes proven by naming a value cxg sealed out of a response.
 pub fn kit_runtime() -> Value {
     use crate::kit_runtime::{kit, triage};
     json!({
@@ -104,6 +105,8 @@ pub fn kit_runtime() -> Value {
         "target_kinds": ["http", "https", "cli"],
         "program_target_classes": triage::PROGRAM_CLASSES,
         "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
+        "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,
+        "sealed_classes": ["predictable_secret"],
     })
 }
 
@@ -280,7 +283,7 @@ mod tests {
         assert_eq!(yaml["available"], true);
         assert!(render_text(&report).contains("template contract v1"));
         let kits = &report["kit_runtime"];
-        for cap in ["websocket", "cli", "file"] {
+        for cap in ["websocket", "cli", "file", "sealed"] {
             assert!(
                 kits["capabilities"]
                     .as_array()
