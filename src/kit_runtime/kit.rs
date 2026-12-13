@@ -99,6 +99,7 @@ static NAMESPACES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (namespace(&["cli"]), CLI_CAPABILITY),
         (namespace(&["file"]), FILE_CAPABILITY),
         (namespace(&["sealed"]), SEALED_CAPABILITY),
+        (namespace(&["marker"]), MARKER_CAPABILITY),
     ]
 });
 
@@ -134,6 +135,7 @@ pub const BRIDGE_NAMESPACES: &[&str] = &[
     "cli",
     "file",
     "sealed",
+    "marker",
 ];
 
 /// `cxg.cli`: run the program target.
@@ -144,14 +146,24 @@ pub const FILE_CAPABILITY: &str = "file";
 /// `cxg.sealed`: name a value cxg sealed out of a response without having been shown it.
 pub const SEALED_CAPABILITY: &str = "sealed";
 
+/// `cxg.marker`: plant a marker cxg minted and learn where it came back.
+pub const MARKER_CAPABILITY: &str = "marker";
+
 /// The capabilities the native runtime offers today.
-pub const NATIVE_CAPABILITIES: &[&str] =
-    &["http", "http_raw", "websocket", "cli", "file", "sealed"];
+pub const NATIVE_CAPABILITIES: &[&str] = &[
+    "http",
+    "http_raw",
+    "websocket",
+    "cli",
+    "file",
+    "sealed",
+    "marker",
+];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
 pub const NATIVE_NAMESPACES: &[&str] = &[
-    "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file", "sealed",
+    "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file", "sealed", "marker",
 ];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.

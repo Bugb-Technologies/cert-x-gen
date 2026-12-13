@@ -16,6 +16,7 @@ pub mod exchange;
 pub mod excluded_records;
 pub mod identity;
 pub mod kit;
+pub mod marker;
 pub mod missing_authn;
 pub mod oast;
 pub mod oracle_bind;
@@ -582,6 +583,8 @@ struct Engine<'a> {
     /// Values cxg sealed out of a response (`seal` on `cxg.fetch`): kept here, shown to the
     /// kit only as `__CXG_SEALED__`.
     sealed: Vec<SealedValue>,
+    /// Markers cxg minted for kits (`cxg.marker.mint`), and where each came back.
+    markers: Vec<marker::Marker>,
 }
 
 /// A value cxg took out of a response before the kit saw it.
@@ -859,6 +862,69 @@ impl Engine<'_> {
             "label": label, "matched": matched, "claims": entry.claims}),
         );
         Ok(json!({"label": label, "matched": matched}))
+    }
+
+    /// `cxg.marker.mint(label)`: a fresh marker for this template, or the one it already
+    /// minted under that label.
+    fn marker_mint(&mut self, template: &str, label: &Value) -> std::result::Result<Value, String> {
+        let Some(label) = label.as_str().filter(|l| !l.trim().is_empty()) else {
+            return Err("cxg.marker.mint(label): label must be a non-empty string".into());
+        };
+        if let Some(m) = self
+            .markers
+            .iter()
+            .find(|m| m.template == template && m.label == label)
+        {
+            return Ok(m.reply());
+        }
+        let m = marker::Marker::mint(template, label);
+        self.audit
+            .write(json!({"_event": "marker_minted", "ts": now(),
+            "template_id": template, "label": label, "marker": m.value}));
+        let reply = m.reply();
+        self.markers.push(m);
+        Ok(reply)
+    }
+
+    /// Before an operation runs: mark every marker of `template` the operation sends whole.
+    /// Returns which ones it carried.
+    fn markers_sent(&mut self, template: &str, msg: &Value) -> Vec<usize> {
+        let op = msg["op"].as_str().unwrap_or_default();
+        if marker::LOCAL_OPS.contains(&op) {
+            return Vec::new();
+        }
+        let text = msg.to_string();
+        let mut carried = Vec::new();
+        for (i, m) in self.markers.iter_mut().enumerate() {
+            if m.template == template && marker::carried(&m.value, &text) {
+                m.sent = true;
+                carried.push(i);
+            }
+        }
+        carried
+    }
+
+    /// After an operation ran: record every marker of `template` that came back in what an
+    /// identity received during it.
+    fn markers_returned(&mut self, template: &str, op: &str, from: usize, carried: &[usize]) {
+        let received = &self.received[from.min(self.received.len())..];
+        for (i, m) in self.markers.iter_mut().enumerate() {
+            if m.template != template {
+                continue;
+            }
+            for part in received
+                .iter()
+                .filter(|r| marker::returned(&m.value, &r.text))
+            {
+                let back = json!({"identity": part.identity, "channel": part.channel, "op": op,
+                    "sent_by_this_exchange": carried.contains(&i), "derived": !m.sent});
+                self.audit
+                    .write(json!({"_event": "marker_returned", "ts": now(),
+                    "template_id": template, "label": m.label, "identity": part.identity,
+                    "channel": part.channel, "derived": !m.sent}));
+                m.returns.push(back);
+            }
+        }
     }
 
     /// Every reply to the kit passes here: a sealed value becomes `__CXG_SEALED__`.
@@ -3452,6 +3518,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         file_observations: Vec::new(),
         minted_secrets: Vec::new(),
         sealed: Vec::new(),
+        markers: Vec::new(),
     };
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
@@ -4022,6 +4089,7 @@ async fn dispatch(
     let file_mark = engine.file_observations.len();
     let minted_mark = engine.minted_secrets.len();
     let sealed_mark = engine.sealed.len();
+    let marker_mark = engine.markers.len();
     engine.audit.request(
         "engine",
         &id,
@@ -4188,6 +4256,16 @@ async fn dispatch(
                     })
                     .collect();
                 stamp_reserved(&mut f, triage::SEALED_KEY, Value::Array(sealed_seen));
+                let markers_seen: Vec<Value> = engine.markers[marker_mark..]
+                    .iter()
+                    .filter(|m| m.template == id)
+                    .map(marker::Marker::stamp)
+                    .collect();
+                stamp_reserved(
+                    &mut f,
+                    triage::ENGINE_MARKER_KEY,
+                    Value::Array(markers_seen),
+                );
                 if !engine.minted_secrets[minted_mark..].is_empty() {
                     stamp_reserved(
                         &mut f,
@@ -4435,7 +4513,17 @@ fn rank(identities: &[&Value]) -> (Value, Value) {
 
 /// The answer to one request from a kit, whichever transport carried it: `{rpc, result}`,
 /// or `{rpc, error, name}`.
+// @comment -- "Every operation a kit asks for, from the Node runner or the kit endpoint, passes here: what it sends is checked for the run's minted markers before it runs and what came back is searched for them after, so the sent and returned flags a marker proof rests on are the engine's own."
 async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
+    let carried = engine.markers_sent(id, msg);
+    let received_before = engine.received.len();
+    let reply = Box::pin(answer_op(engine, id, runner, msg)).await;
+    let op = msg["op"].as_str().unwrap_or_default();
+    engine.markers_returned(id, op, received_before, &carried);
+    reply
+}
+
+async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
     let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli"]
         .iter()
@@ -4451,6 +4539,11 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
         }
     } else if msg["op"] == "file_read" {
         match engine.file_read(id, runner, &msg["path"]) {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "marker_mint" {
+        match engine.marker_mint(id, &msg["label"]) {
             Ok(result) => json!({"rpc": rpc, "result": result}),
             Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
         }

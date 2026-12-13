@@ -43,6 +43,7 @@ pub const FORWARDED_OPS: &[&str] = &[
     "cli_run",
     "file_read",
     "sealed_claim",
+    "marker_mint",
     "oast_poll",
     "oast_reply",
     "oast_redirect",
