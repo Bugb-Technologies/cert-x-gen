@@ -353,23 +353,36 @@ fn unix_ns() -> u128 {
         .unwrap_or(0)
 }
 
-/// `text` (a JSON reply) with every sealed value replaced by `__CXG_SEALED__`. A value is
-/// masked as it reads once JSON-escaped (a string in the reply) and twice (inside a response
-/// body the reply carries as a string), the deeper form first.
-fn mask_sealed_values(text: String, sealed: &[SealedValue]) -> String {
-    let escape = |v: &str| {
-        let encoded = serde_json::to_string(v).unwrap_or_default();
-        encoded[1..encoded.len() - 1].to_string()
-    };
-    sealed.iter().fold(text, |acc, s| {
-        if s.value.is_empty() {
-            return acc;
+/// `reply` with every sealed value replaced by `__CXG_SEALED__`: a number equal to one
+/// becomes the placeholder string, and inside any string the value is replaced as it reads
+/// raw and as it reads JSON-escaped (a response body carried as text), the escaped form
+/// first. The reply stays valid JSON whatever was sealed.
+fn mask_sealed_values(reply: &mut Value, sealed: &[SealedValue]) {
+    if sealed.is_empty() {
+        return;
+    }
+    match reply {
+        Value::String(text) => {
+            for s in sealed.iter().filter(|s| !s.value.is_empty()) {
+                let encoded = serde_json::to_string(&s.value).unwrap_or_default();
+                let escaped = &encoded[1..encoded.len() - 1];
+                if text.contains(escaped) || text.contains(&s.value) {
+                    *text = text
+                        .replace(escaped, SEALED_PLACEHOLDER)
+                        .replace(&s.value, SEALED_PLACEHOLDER);
+                }
+            }
         }
-        let once = escape(&s.value);
-        let twice = escape(&once);
-        acc.replace(&twice, SEALED_PLACEHOLDER)
-            .replace(&once, SEALED_PLACEHOLDER)
-    })
+        Value::Number(n) => {
+            let shown = n.to_string();
+            if sealed.iter().any(|s| s.value == shown) {
+                *reply = Value::String(SEALED_PLACEHOLDER.into());
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| mask_sealed_values(i, sealed)),
+        Value::Object(map) => map.values_mut().for_each(|i| mask_sealed_values(i, sealed)),
+        _ => {}
+    }
 }
 
 /// Each `(key, value)` in `v` whose key is in `keys` and whose value is a string or number.
@@ -848,8 +861,9 @@ impl Engine<'_> {
     }
 
     /// Every reply to the kit passes here: a sealed value becomes `__CXG_SEALED__`.
-    fn mask_sealed(&self, text: String) -> String {
-        mask_sealed_values(text, &self.sealed)
+    fn mask_sealed(&self, mut reply: Value) -> Value {
+        mask_sealed_values(&mut reply, &self.sealed);
+        reply
     }
 
     // @comment -- "A WebSocket is held to the same bounds as every request: its http(s) form passes the target-origin check and the scope guard before cxg opens anything, and with a scope route running the socket is opened through its CONNECT."
@@ -4637,7 +4651,7 @@ async fn execute(
         if let Some(reason) = &engine.hard_kill {
             break Err(format!("scan hard-killed: {reason}"));
         }
-        let mut text = engine.mask_sealed(reply.to_string());
+        let mut text = engine.mask_sealed(reply).to_string();
         text.push('\n');
         if stdin.write_all(text.as_bytes()).await.is_err() {
             break Err("the kit runner closed its input".into());
@@ -4693,15 +4707,32 @@ mod tests {
             matched: false,
         };
         let secret = "dk_\"quoted\"/value";
-        let reply = json!({"body": format!("{{\"device_key\":{}}}", serde_json::to_string(secret).unwrap()),
-            "body_json": {"device_key": secret}})
-        .to_string();
-        assert!(reply.contains("quoted"));
-        let masked = mask_sealed_values(reply, &[sealed(secret)]);
-        assert!(!masked.contains("quoted"), "{masked}");
-        assert!(masked.contains(SEALED_PLACEHOLDER));
+        let body = format!(
+            "{{\"device_key\":{}}}",
+            serde_json::to_string(secret).unwrap()
+        );
+        let mut reply = json!({"result": {"body_text": body, "body_json": {"device_key": secret},
+            "count": 12345678901_u64, "other": 7}});
+        assert!(reply.to_string().contains("quoted"));
+        mask_sealed_values(&mut reply, &[sealed(secret), sealed("12345678901")]);
+        let text = reply.to_string();
+        assert!(!text.contains("quoted"), "{text}");
+        assert_eq!(
+            reply["result"]["body_json"]["device_key"],
+            SEALED_PLACEHOLDER
+        );
+        assert_eq!(
+            reply["result"]["body_text"],
+            format!("{{\"device_key\":\"{SEALED_PLACEHOLDER}\"}}")
+        );
+        // A sealed number becomes the placeholder string; the reply is still JSON.
+        assert_eq!(reply["result"]["count"], SEALED_PLACEHOLDER);
+        assert_eq!(reply["result"]["other"], 7);
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
         // An empty value masks nothing rather than every gap in the text.
-        assert_eq!(mask_sealed_values("abc".into(), &[sealed("")]), "abc");
+        let mut plain = json!("abc");
+        mask_sealed_values(&mut plain, &[sealed("")]);
+        assert_eq!(plain, "abc");
     }
 
     #[test]
