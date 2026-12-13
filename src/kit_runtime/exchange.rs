@@ -26,6 +26,8 @@ pub const DNS: &str = "dns";
 pub const APP: &str = "app";
 /// `cxg.ssh`: what a command run over SSH printed.
 pub const SSH: &str = "ssh";
+/// `cxg.chain`: a transaction receipt, or what a node answered a JSON-RPC call with.
+pub const CHAIN: &str = "chain";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).

@@ -11,6 +11,7 @@
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
 pub mod app;
+pub mod chain;
 pub mod class_oracle;
 pub mod dns;
 pub mod endpoint;
@@ -475,6 +476,9 @@ struct RawRequest<'a> {
     headers: Map<String, Value>,
     max_redirects: i64,
     multipart: Value,
+    /// The operation the body names, counted as part of the endpoint for the per-endpoint
+    /// budget (a JSON-RPC method); `None` for an ordinary request.
+    operation: Option<String>,
 }
 
 /// `js_engine._normalise_multipart` plus the framing Playwright does: a string is a form
@@ -601,6 +605,8 @@ struct Engine<'a> {
     apps: HashMap<usize, app::Instance>,
     /// Where `cxg.ssh` keeps the run's known_hosts and each call's key, owner-only.
     ssh_work: Option<tempfile::TempDir>,
+    /// JSON-RPC request ids for `cxg.chain`, so each call in the run has its own.
+    chain_rpc_id: u64,
     /// Every `cxg.cli.run` cxg performed: what it ran and how the process ended.
     process_observations: Vec<Value>,
     /// Every `cxg.file.read`: the file's path, mode and digest as cxg read it.
@@ -658,10 +664,19 @@ impl Engine<'_> {
 
     /// `ScopeGuard.check_url`, refused outright once the run is halting.
     fn scope_check(&self, method: &str, url: &str) -> std::result::Result<(), String> {
+        self.scope_check_at(method, url, None)
+    }
+
+    fn scope_check_at(
+        &self,
+        method: &str,
+        url: &str,
+        operation: Option<&str>,
+    ) -> std::result::Result<(), String> {
         if let Some(reason) = &self.hard_kill {
             return Err(format!("the run was halted: {reason}"));
         }
-        self.scope.check_url(method, url)
+        self.scope.check_url_at(method, url, operation)
     }
 
     /// `JsEngine._observe_http_response`'s scope half: the 5xx breaker, then the cooldown.
@@ -2411,7 +2426,8 @@ impl Engine<'_> {
                 );
                 return problem(reason.into(), true);
             }
-            if let Err(reason) = self.scope_check(&method, &url) {
+            let operation = req.operation.as_deref().filter(|_| hop == 0);
+            if let Err(reason) = self.scope_check_at(&method, &url, operation) {
                 self.audit.request(
                     &profile,
                     req.template,
@@ -2678,6 +2694,7 @@ impl Engine<'_> {
                 headers,
                 max_redirects: -1,
                 multipart: Value::Null,
+                operation: None,
             })
             .await;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -2868,6 +2885,7 @@ impl Engine<'_> {
                 headers,
                 max_redirects,
                 multipart: Value::Null,
+                operation: None,
             })
             .await;
         if result.get("error").is_some_and(triage::truthy) {
@@ -3496,6 +3514,376 @@ impl Engine<'_> {
         })
     }
 
+    /// One JSON-RPC call to a chain node over identity `idx`'s raw transport (so scope, budget
+    /// and audit apply), with what came back credited to `credit`. `Err` carries
+    /// `{error, blocked, blocked_reason, rpc_error}`.
+    async fn chain_rpc_call(
+        &mut self,
+        template: &str,
+        idx: usize,
+        url: &str,
+        method: &str,
+        params: Value,
+        credit: &str,
+    ) -> std::result::Result<Value, Value> {
+        self.chain_rpc_id += 1;
+        let body =
+            json!({"jsonrpc": "2.0", "id": self.chain_rpc_id, "method": method, "params": params});
+        let mut headers = Map::new();
+        headers.insert("Content-Type".into(), json!("application/json"));
+        let before = self.received.len();
+        let actors_before = self.actors.len();
+        let reply = self
+            .raw(RawRequest {
+                template,
+                idx,
+                method: "POST",
+                path: url,
+                body: Value::String(body.to_string()),
+                headers,
+                max_redirects: 0,
+                multipart: Value::Null,
+                operation: Some(method.to_string()),
+            })
+            .await;
+        // A JSON-RPC call carries no chain credential: what it read belongs to `credit`.
+        for r in &mut self.received[before..] {
+            r.identity = credit.to_string();
+            r.channel = exchange::CHAIN;
+        }
+        if credit == exchange::NO_IDENTITY {
+            self.actors.truncate(actors_before);
+        }
+        *self.exchanges.entry(exchange::CHAIN).or_default() += 1;
+        if reply.get("blocked").is_some_and(triage::truthy) {
+            return Err(json!({"error": reply["error"], "blocked": true,
+                "blocked_reason": reply["blocked_reason"]}));
+        }
+        if reply.get("error").is_some_and(triage::truthy) {
+            return Err(json!({"error": reply["error"], "blocked": false}));
+        }
+        let status = reply["status"].as_u64().unwrap_or(0);
+        let answer = &reply["body_json"];
+        if let Some(e) = answer.get("error").filter(|e| !e.is_null()) {
+            let message = e
+                .get("message")
+                .map(py_str)
+                .unwrap_or_else(|| e.to_string());
+            return Err(
+                json!({"error": format!("{method}: {message}"), "blocked": false,
+                "rpc_error": e}),
+            );
+        }
+        match answer.get("result") {
+            Some(result) if (200..300).contains(&status) => Ok(result.clone()),
+            _ => Err(json!({"error": format!(
+                "{method}: the node answered HTTP {status} with no JSON-RPC result"), "blocked": false})),
+        }
+    }
+
+    /// The node a `cxg.chain` call goes to: the kit's `url`, else the run's target.
+    fn chain_url(&self, args: &Value) -> std::result::Result<String, String> {
+        match &args["url"] {
+            Value::Null => Ok(self.run.target.clone()),
+            Value::String(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                Ok(u.clone())
+            }
+            _ => Err("url must be an http(s) URL of a JSON-RPC node".into()),
+        }
+    }
+
+    /// `cxg.chain`: an EVM chain over JSON-RPC. `rpc` reads, and belongs to no identity;
+    /// `send` signs a transaction with the identity's own wallet key and returns its receipt,
+    /// which belongs to that identity; `address` and `encode` need no node.
+    // @comment -- "the identity's wallet key signs inside cxg and never reaches the kit, the report or the audit; only the public address does"
+    // @comment -- "transactions are signed for the chain id the node reports (EIP-155), so a signature made for one chain cannot be replayed on another"
+    // @comment -- "every JSON-RPC call is an HTTP request through the identity's raw transport, so the run's scope, budget and audit decide it like any other request"
+    async fn chain(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let wallet = self.roster[idx]
+            .store
+            .as_ref()
+            .and_then(|p| p.wallet_key.clone());
+        let unsigned = exchange::NO_IDENTITY.to_string();
+        let fail = |reason: String| json!({"ok": false, "error": reason, "via": "chain"});
+        match args["action"].as_str().unwrap_or_default() {
+            "address" => match &wallet {
+                Some(w) => json!({"ok": true, "address": w.address, "identity": self.roster[idx].name, "via": "chain"}),
+                None => fail(format!(
+                    "cxg.chain: identity '{}' holds no wallet key (bravos-cxg auth add --wallet-key)",
+                    self.roster[idx].name
+                )),
+            },
+            "encode" => {
+                let values = args["values"].as_array().cloned().unwrap_or_default();
+                let encoded = match args["signature"].as_str() {
+                    Some(sig) => chain::signature_types(sig).and_then(|types| {
+                        let words = chain::abi_words(&types, &values)?;
+                        let mut data = chain::hex_bytes(&chain::selector(sig))?;
+                        data.extend(words);
+                        Ok(data)
+                    }),
+                    None => {
+                        let types: Vec<String> = args["types"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(py_str)
+                            .collect();
+                        chain::abi_words(&types, &values)
+                    }
+                };
+                match encoded {
+                    Ok(data) => json!({"ok": true, "data": format!("0x{}", hex::encode(data))}),
+                    Err(e) => fail(format!("cxg.chain.encode: {e}")),
+                }
+            }
+            "rpc" => {
+                let url = match self.chain_url(args) {
+                    Ok(u) => u,
+                    Err(e) => return fail(format!("cxg.chain.rpc: {e}")),
+                };
+                let Some(method) = args["method"].as_str().filter(|m| !m.trim().is_empty())
+                else {
+                    return fail("cxg.chain.rpc: method must be a non-empty string".into());
+                };
+                let params = match &args["params"] {
+                    Value::Null => json!([]),
+                    p @ (Value::Array(_) | Value::Object(_)) => p.clone(),
+                    _ => return fail("cxg.chain.rpc: params must be an array or object".into()),
+                };
+                match self
+                    .chain_rpc_call(template, idx, &url, method, params, &unsigned)
+                    .await
+                {
+                    Ok(result) => json!({"ok": true, "result": result, "error": null,
+                        "identity": unsigned, "via": "chain"}),
+                    Err(mut e) => {
+                        e["ok"] = json!(false);
+                        e["result"] = Value::Null;
+                        e["identity"] = json!(unsigned);
+                        e["via"] = json!("chain");
+                        e
+                    }
+                }
+            }
+            "send" => self.chain_send(template, idx, args).await,
+            other => fail(format!(
+                "cxg.chain: unknown action {} (expected address, encode, rpc or send)",
+                triage::py_repr(other)
+            )),
+        }
+    }
+
+    /// Sign and send one transaction as identity `idx`, then wait for its receipt.
+    async fn chain_send(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let started = Instant::now();
+        let Some(wallet_key) = self.roster[idx]
+            .store
+            .as_ref()
+            .and_then(|p| p.wallet_key.clone())
+        else {
+            return json!({"ok": false, "sent": false, "via": "chain", "identity": exchange::NO_IDENTITY,
+                "error": format!("cxg.chain.send: identity '{}' holds no wallet key (bravos-cxg auth add --wallet-key), so cxg has nothing to sign with", self.roster[idx].name)});
+        };
+        let identity = self.credited(idx, true);
+        let unsigned = exchange::NO_IDENTITY.to_string();
+        let from = wallet_key.address.clone();
+        let mut out = json!({"ok": false, "sent": false, "mined": false, "reverted": false,
+            "blocked": false, "timed_out": false, "hash": null, "status": null, "block": null,
+            "gas_used": null, "contract_address": null, "logs": [], "error": null,
+            "from": from, "to": null, "identity": identity, "via": "chain"});
+        let finish = |mut out: Value, started: Instant| {
+            out["duration_ms"] = json!(started.elapsed().as_millis() as u64);
+            out
+        };
+        let url = match self.chain_url(args) {
+            Ok(u) => u,
+            Err(e) => {
+                out["error"] = json!(format!("cxg.chain.send: {e}"));
+                return finish(out, started);
+            }
+        };
+        let spec = match chain::spec(&args["tx"]) {
+            Ok(s) => s,
+            Err(e) => {
+                out["error"] = json!(format!("cxg.chain.send: {e}"));
+                return finish(out, started);
+            }
+        };
+        out["to"] = json!(spec.to.map(|a| format!("0x{}", hex::encode(a))));
+        let failed = |mut out: Value, e: Value, started: Instant| {
+            out["error"] = e["error"].clone();
+            out["blocked"] = json!(e["blocked"].as_bool().unwrap_or(false));
+            if out["blocked"] == json!(true) {
+                out["blocked_reason"] = e["blocked_reason"].clone();
+            }
+            out["duration_ms"] = json!(started.elapsed().as_millis() as u64);
+            out
+        };
+        let call_obj = json!({"from": from, "to": out["to"], "data": format!("0x{}", hex::encode(&spec.data)),
+            "value": chain::quantity_hex(&spec.value)});
+        let chain_id = match self
+            .chain_rpc_call(template, idx, &url, "eth_chainId", json!([]), &unsigned)
+            .await
+        {
+            Ok(v) => match chain::rpc_u64(&v) {
+                Some(id) => id,
+                None => {
+                    return failed(
+                        out,
+                        json!({"error": "eth_chainId: not a quantity"}),
+                        started,
+                    )
+                }
+            },
+            Err(e) => return failed(out, e, started),
+        };
+        let nonce = match self
+            .chain_rpc_call(
+                template,
+                idx,
+                &url,
+                "eth_getTransactionCount",
+                json!([from, "pending"]),
+                &unsigned,
+            )
+            .await
+            .and_then(|v| {
+                chain::rpc_quantity(&v)
+                    .ok_or_else(|| json!({"error": "eth_getTransactionCount: not a quantity"}))
+            }) {
+            Ok(n) => n,
+            Err(e) => return failed(out, e, started),
+        };
+        let gas_price = match self
+            .chain_rpc_call(template, idx, &url, "eth_gasPrice", json!([]), &unsigned)
+            .await
+            .and_then(|v| {
+                chain::rpc_quantity(&v)
+                    .ok_or_else(|| json!({"error": "eth_gasPrice: not a quantity"}))
+            }) {
+            Ok(p) => p,
+            Err(e) => return failed(out, e, started),
+        };
+        let gas = match spec.gas.clone() {
+            Some(g) => g,
+            None => match self
+                .chain_rpc_call(
+                    template,
+                    idx,
+                    &url,
+                    "eth_estimateGas",
+                    json!([call_obj]),
+                    &unsigned,
+                )
+                .await
+            {
+                Ok(v) => match chain::rpc_quantity(&v) {
+                    Some(g) => g,
+                    None => {
+                        return failed(
+                            out,
+                            json!({"error": "eth_estimateGas: not a quantity"}),
+                            started,
+                        )
+                    }
+                },
+                Err(e) if e.get("rpc_error").is_some() => {
+                    // The node ran the call and it reverted: the target said no, as this
+                    // identity, before anything was sent. Nothing was signed or sent.
+                    out["reverted"] = json!(true);
+                    return failed(out, e, started);
+                }
+                Err(e) => return failed(out, e, started),
+            },
+        };
+        let tx = chain::Transaction {
+            nonce,
+            gas_price,
+            gas,
+            to: spec.to,
+            value: spec.value.clone(),
+            data: spec.data.clone(),
+        };
+        let raw = match wallet_key.wallet().sign(&tx, chain_id) {
+            Ok(r) => r,
+            Err(e) => return failed(out, json!({"error": e}), started),
+        };
+        let hash = format!("0x{}", hex::encode(chain::keccak(&raw)));
+        out["hash"] = json!(hash);
+        if let Err(e) = self
+            .chain_rpc_call(
+                template,
+                idx,
+                &url,
+                "eth_sendRawTransaction",
+                json!([format!("0x{}", hex::encode(&raw))]),
+                &unsigned,
+            )
+            .await
+        {
+            return failed(out, e, started);
+        }
+        out["sent"] = json!(true);
+        let budget = Duration::from_millis(
+            args["timeoutMs"]
+                .as_f64()
+                .filter(|t| *t > 0.0)
+                .map(|t| t as u64)
+                .unwrap_or(chain::DEFAULT_RECEIPT_TIMEOUT_MS),
+        );
+        let deadline = Instant::now() + budget;
+        let receipt = loop {
+            match self
+                .chain_rpc_call(
+                    template,
+                    idx,
+                    &url,
+                    "eth_getTransactionReceipt",
+                    json!([hash]),
+                    &unsigned,
+                )
+                .await
+            {
+                Ok(Value::Null) => {}
+                Ok(r) => break Some(r),
+                Err(e) => return failed(out, e, started),
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let Some(receipt) = receipt else {
+            out["timed_out"] = json!(true);
+            out["error"] = json!(format!(
+                "no receipt for {hash} within {} ms",
+                budget.as_millis()
+            ));
+            return finish(out, started);
+        };
+        let succeeded = chain::rpc_u64(&receipt["status"]) == Some(1);
+        out["mined"] = json!(true);
+        out["ok"] = json!(succeeded);
+        out["reverted"] = json!(!succeeded);
+        out["status"] = json!(chain::rpc_u64(&receipt["status"]));
+        out["block"] = json!(chain::rpc_u64(&receipt["blockNumber"]));
+        out["gas_used"] = json!(chain::rpc_u64(&receipt["gasUsed"]));
+        out["contract_address"] = receipt["contractAddress"].clone();
+        out["logs"] = receipt["logs"].clone();
+        // The receipt is the answer to a transaction only this identity's key could sign.
+        self.actors.push(identity.clone());
+        let text = receipt.to_string();
+        let sha = hex::encode(Sha256::digest(text.as_bytes()));
+        self.received.push(exchange::Received {
+            identity: identity.clone(),
+            channel: exchange::CHAIN,
+            text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+            sha256: Some(sha),
+        });
+        finish(out, started)
+    }
+
     /// `cxg.file.read`: read a file back from the program's home.
     fn file_read(
         &mut self,
@@ -4076,16 +4464,56 @@ impl Engine<'_> {
                     _ => json!({}),
                 };
                 let action = spec("action");
-                let concrete = self.sqli_concrete(&action, &[]);
-                proof_request = self.sqli_request(&action, &concrete.0, &concrete.1);
-                let record = match self.oracle_issue(template, idx, concrete, -1).await {
+                let readback = spec("readback");
+                // A chain action is a transaction cxg signs as this identity; a chain readback
+                // is a JSON-RPC read cxg makes itself. Either way the engine performs both.
+                let acted: std::result::Result<(), String> = if action.get("chain").is_some() {
+                    proof_request = json!({"method": "CHAIN", "url": self.chain_url(&action["chain"]).unwrap_or_default(),
+                        "tx": action["chain"]["tx"], "to": action["chain"]["tx"]["to"]});
+                    let mut call = action["chain"].clone();
+                    call["action"] = json!("send");
+                    let sent = self.chain(template, idx, &call).await;
+                    for k in ["from", "identity", "hash", "status", "reverted"] {
+                        proof_request[k] = sent[k].clone();
+                    }
+                    // A transaction the chain refused (reverted) is an action that ran: the
+                    // readback says whether state moved. Only one that never reached the
+                    // chain is a failed action.
+                    if sent["sent"] == json!(true) || sent["reverted"] == json!(true) {
+                        Ok(())
+                    } else {
+                        Err(sent["error"].as_str().unwrap_or("not sent").to_string())
+                    }
+                } else {
+                    let concrete = self.sqli_concrete(&action, &[]);
+                    proof_request = self.sqli_request(&action, &concrete.0, &concrete.1);
+                    self.oracle_issue(template, idx, concrete, -1)
+                        .await
+                        .map(|_| ())
+                };
+                let record = match acted {
                     Err(why) => co::evaluate_business_logic(
                         Err(&format!("the action request failed: {why}")),
                         &field,
                         &invariant,
                     )?,
-                    Ok(_) => {
-                        let concrete = self.sqli_concrete(&spec("readback"), &[]);
+                    Ok(()) if readback.get("chain").is_some() => {
+                        let mut call = readback["chain"].clone();
+                        call["action"] = json!("rpc");
+                        let read = self.chain(template, idx, &call).await;
+                        if read["ok"] == json!(true) {
+                            let value = class_oracle::extract_field(
+                                &json!({"result": read["result"]}),
+                                &field,
+                            );
+                            co::evaluate_business_logic(Ok(&value), &field, &invariant)?
+                        } else {
+                            let why = read["error"].as_str().unwrap_or("no result").to_string();
+                            co::evaluate_business_logic(Err(&why), &field, &invariant)?
+                        }
+                    }
+                    Ok(()) => {
+                        let concrete = self.sqli_concrete(&readback, &[]);
                         match self.oracle_issue(template, idx, concrete, -1).await {
                             Err(why) => co::evaluate_business_logic(Err(&why), &field, &invariant)?,
                             Ok(rr) => {
@@ -4639,6 +5067,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         program_home: None,
         apps: HashMap::new(),
         ssh_work: None,
+        chain_rpc_id: 0,
         process_observations: Vec::new(),
         file_observations: Vec::new(),
         minted_secrets: Vec::new(),
@@ -5672,6 +6101,7 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
     let http_op = [
         "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse", "dns", "ssh",
+        "chain",
     ]
     .iter()
     .any(|op| msg["op"] == *op);
@@ -5727,6 +6157,23 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
             }
             Some(idx) => {
                 let result = engine.ssh_exec(id, idx, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "chain" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.chain: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let result = engine.chain(id, idx, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
         }
@@ -5815,6 +6262,7 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
                         headers,
                         max_redirects: msg["max_redirects"].as_i64().unwrap_or(-1),
                         multipart: msg["multipart"].clone(),
+                        operation: None,
                     })
                     .await;
                 json!({"rpc": rpc, "result": result})

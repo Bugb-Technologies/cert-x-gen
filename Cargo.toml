@@ -115,6 +115,11 @@ percent-encoding = "2"
 # Hex encoding/decoding
 hex = "0.4"
 
+# secp256k1 signing and Keccak-256 for cxg.chain: a wallet identity signs its own
+# transactions inside cxg, so a kit never holds the key. Pure Rust, no new TLS or C code.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha3 = "0.10"
+
 # Serialization formats
 csv = "1.3"
 

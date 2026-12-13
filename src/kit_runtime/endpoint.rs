@@ -43,6 +43,7 @@ pub const FORWARDED_OPS: &[&str] = &[
     "dns",
     "app",
     "ssh",
+    "chain",
     "oracle",
     "race",
     "sqli",

@@ -104,6 +104,7 @@ static NAMESPACES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (namespace(&["dns"]), DNS_CAPABILITY),
         (namespace(&["app"]), APP_CAPABILITY),
         (namespace(&["ssh"]), SSH_CAPABILITY),
+        (namespace(&["chain"]), CHAIN_CAPABILITY),
     ]
 });
 
@@ -143,6 +144,7 @@ pub const BRIDGE_NAMESPACES: &[&str] = &[
     "dns",
     "app",
     "ssh",
+    "chain",
 ];
 
 /// `cxg.cli`: run the program target.
@@ -169,6 +171,10 @@ pub const APP_CAPABILITY: &str = "app";
 /// `cxg.ssh`: a command run on an SSH server, as the identity whose key logs in.
 pub const SSH_CAPABILITY: &str = "ssh";
 
+/// `cxg.chain`: an EVM chain over JSON-RPC, with transactions cxg signs as the identity whose
+/// wallet key it holds.
+pub const CHAIN_CAPABILITY: &str = "chain";
+
 /// The capabilities the native runtime offers today.
 pub const NATIVE_CAPABILITIES: &[&str] = &[
     "http",
@@ -184,13 +190,14 @@ pub const NATIVE_CAPABILITIES: &[&str] = &[
     "dns",
     "app",
     "ssh",
+    "chain",
 ];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
 pub const NATIVE_NAMESPACES: &[&str] = &[
     "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file", "sealed", "marker",
-    "socket", "grpc", "sse", "dns", "app", "ssh",
+    "socket", "grpc", "sse", "dns", "app", "ssh", "chain",
 ];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.

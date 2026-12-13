@@ -390,6 +390,18 @@ impl ScopeGuard {
     /// `check_request`: budgets, method, destructive paths, then the URL lists. An
     /// allowed request is counted.
     pub fn check_request(&self, method: &str, path: &str) -> Result<(), String> {
+        self.check_request_at(method, path, None)
+    }
+
+    /// `check_request`, with the operation a request names inside its body counted as part of
+    /// its endpoint: a JSON-RPC node answers every method at one URL, and `eth_call` and
+    /// `eth_sendRawTransaction` are different endpoints for the per-endpoint budget.
+    pub fn check_request_at(
+        &self,
+        method: &str,
+        path: &str,
+        operation: Option<&str>,
+    ) -> Result<(), String> {
         let method = method.to_uppercase();
         let norm = budget_path(path);
         let policy_path = policy_path(path);
@@ -401,7 +413,10 @@ impl ScopeGuard {
                 pynum(self.cfg.max_requests_total)
             ));
         }
-        let key = format!("{method} {norm}");
+        let key = match operation {
+            Some(op) => format!("{method} {norm} {op}"),
+            None => format!("{method} {norm}"),
+        };
         let current = st.per_endpoint.get(&key).copied().unwrap_or(0);
         if current as f64 >= self.cfg.max_requests_per_endpoint {
             return Err(format!(
@@ -454,6 +469,17 @@ impl ScopeGuard {
 
     /// `check_url`: the host is one this run is authorised against, then `check_request`.
     pub fn check_url(&self, method: &str, url: &str) -> Result<(), String> {
+        self.check_url_at(method, url, None)
+    }
+
+    /// `check_url`, with the operation the request names counted as part of its endpoint
+    /// (see [`Self::check_request_at`]).
+    pub fn check_url_at(
+        &self,
+        method: &str,
+        url: &str,
+        operation: Option<&str>,
+    ) -> Result<(), String> {
         let trimmed = url.trim();
         if let Some((scheme, rest)) = trimmed.split_once(':').filter(|(s, _)| valid_scheme(s)) {
             let lower = scheme.to_lowercase();
@@ -497,7 +523,7 @@ impl ScopeGuard {
                 ));
             }
         }
-        self.check_request(method, url)
+        self.check_request_at(method, url, operation)
     }
 
     /// `check_socket`: an in-scope host and the connection budget.
