@@ -140,7 +140,7 @@ fn loopback_host(host: &str) -> bool {
     }
 }
 
-/// The canary a run starts on its own (Shahid, 2026-12-13: on whenever a test needs it).
+/// The canary a run starts on its own, whenever a test needs one.
 ///
 /// A run that named no canary and holds a kit planting one (`cxg.oast`) gets cxg's own
 /// listener when the target is on this machine, bound to `127.0.0.1`, where that target can

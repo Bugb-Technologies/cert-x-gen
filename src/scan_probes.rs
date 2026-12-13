@@ -136,7 +136,7 @@ pub async fn execute(
                 }
             };
             // A template that plants a canary gets one, whether or not the run named one
-            // (Shahid, 2026-12-13). The operator's own canary always wins.
+            // with no flag. The operator's own canary always wins.
             let operator_canary = args.probe_run.as_ref().and_then(|r| {
                 kit_runtime::oast::OastConfig::from_flags(
                     r.oast.as_deref(),
