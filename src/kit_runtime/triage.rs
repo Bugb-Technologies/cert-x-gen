@@ -706,9 +706,9 @@ fn sqli_boolean_observed(obs: &Value) -> bool {
         && samples >= 2
 }
 
-/// `_oast_callback_observed`. The native runtime runs no OAST oracle, and the engine discards
-/// a kit's copy of the stamp, so this is false for every native finding; it is ported so the
-/// predicate reads exactly as `mutator.py` does.
+/// `_oast_callback_observed`. The stamp is cxg's own: the engine discards a kit's copy of
+/// `evidence.oast` and writes the polls its canary answered (`oast::attach_evidence`, source
+/// `cxg-oast-poll`), so this is true only for a callback cxg's canary received and read back.
 fn oast_callback_observed(ev: &Map<String, Value>) -> bool {
     let Some(oast) = ev.get("oast").and_then(Value::as_object) else {
         return false;

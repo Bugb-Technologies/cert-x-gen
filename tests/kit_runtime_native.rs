@@ -1159,6 +1159,85 @@ async function cxgProbe(cxg) {{
     );
 }
 
+/// The run names no canary; the kit plants one anyway. cxg starts its own listener because
+/// the target is on this machine, and the callback still proves the claim.
+#[test]
+fn a_canary_starts_on_its_own_when_a_template_plants_one() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve_ssrf();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        kits.join("leak.js"),
+        r#"// @id: ssrf-auto
+// @vuln_class: ssrf
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {
+  if (!cxg.oast.available || !cxg.oast.pollable) throw new Error('no canary');
+  const planted = cxg.oast.url('ssrf-auto');
+  await cxg.fetch('/fetch?u=' + encodeURIComponent(planted));
+  const hits = await cxg.oast.poll('ssrf-auto', {timeoutMs: 3000});
+  return [{id: 'ssrf-auto', vuln_class: 'ssrf', confirmed: hits.length > 0, endpoint: 'GET /fetch',
+    description: 'blind ssrf', payload: planted, evidence: {outcome: 'confirmed', seen: hits.length}}];
+}
+"#,
+    )
+    .unwrap();
+    stamp(&kits);
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["oast_canary"]["origin"], "automatic", "{report:#}");
+    let leak = report["confirmed_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "ssrf-auto")
+        .cloned()
+        .unwrap_or_else(|| panic!("not confirmed: {report:#} {output:?}"));
+    assert_eq!(leak["proof_status"], "proven", "{leak:#}");
+    assert_eq!(leak["evidence"]["oast"]["interaction_count"], 1, "{leak:#}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("cxg started its own listener on 127.0.0.1"),
+        "{output:?}"
+    );
+}
+
 /// Each finding id with the ledger it landed in, its proof status and class; each template
 /// with its execution status; the templates that did not run. What a verdict is, and
 /// nothing about how it was reached.

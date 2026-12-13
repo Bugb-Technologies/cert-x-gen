@@ -102,6 +102,86 @@ impl OastConfig {
     }
 }
 
+/// What a run gets for a canary when the operator named none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Automatic {
+    /// No kit in the run plants a canary, so none is started.
+    NotNeeded,
+    /// A kit plants one and the target is on this machine: cxg's own listener on loopback.
+    Listener {
+        /// The listener cxg starts
+        config: OastConfig,
+        /// What the operator is told
+        reason: String,
+    },
+    /// A kit plants one and cxg cannot tell which address the target could call back on.
+    Unreachable {
+        /// What the operator is told, with the two ways to name a canary
+        reason: String,
+    },
+}
+
+/// Whether `host` (as a URL writes it) names this machine's loopback: `localhost`,
+/// `127.0.0.0/8` or `::1`. Any other name is not resolved here: a name that resolves to
+/// loopback today is the operator's to state with `--oast-listener`, not cxg's to guess.
+fn loopback_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_lowercase();
+    if h == "localhost" {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+/// The canary a run starts on its own (Shahid, 2026-12-13: on whenever a test needs it).
+///
+/// A run that named no canary and holds a kit planting one (`cxg.oast`) gets cxg's own
+/// listener when the target is on this machine, bound to `127.0.0.1`, where that target can
+/// call it. For a target elsewhere cxg does not guess an address: the run says so and names
+/// the two choices, and the kit sees a canary that is not available. Nothing here narrows
+/// where a person may test (D7); it only decides whether a listener is started for them.
+// @comment -- "An automatic listener binds 127.0.0.1 only: it is started without the operator naming an address, so it opens nothing on other interfaces. A target in a container or on another host needs an address the operator names with --oast-listener; a public canary service (--oast-interactsh) sends callbacks through a third party and is never chosen for them."
+pub fn automatic(target: &str, kit_plants_canary: bool) -> Automatic {
+    if !kit_plants_canary {
+        return Automatic::NotNeeded;
+    }
+    let host = url::Url::parse(target)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    if loopback_host(&host) {
+        return Automatic::Listener {
+            config: OastConfig::Listener {
+                spec: "127.0.0.1".into(),
+                dns: false,
+                redirect_location: None,
+                redirect_status: None,
+                dns_rebind_ip: None,
+            },
+            reason: "a template plants a canary and the run named none, so cxg started its own listener on 127.0.0.1, which a target on this machine can call".into(),
+        };
+    }
+    let shown = if host.is_empty() {
+        target.to_string()
+    } else {
+        host
+    };
+    Automatic::Unreachable {
+        reason: format!(
+            "a template plants a canary, the run named none, and the target {shown} is not on this machine, so cxg cannot tell which address it could call back on: \
+             name one the target reaches with --oast-listener <address>, or use a public canary service with --oast-interactsh (callbacks then pass through a third party). \
+             Until then a callback cannot be observed, and a claim that needs one is not proven"
+        ),
+    }
+}
+
 /// `normalize_label`: lowercase, `[a-z0-9-]` with runs collapsed, edges stripped, 40 chars,
 /// `probe` when nothing is left.
 pub fn normalize_label(label: &str) -> String {
@@ -1738,5 +1818,48 @@ mod tests {
         let id = rand_id(20);
         assert_eq!(id.len(), 20);
         assert!(id.bytes().all(|b| ID_ALPHABET.contains(&b)));
+    }
+
+    // @comment -- "Pins the automatic canary: a loopback listener for a target on this machine, none for any other target, and never a public service chosen for the operator."
+    #[test]
+    fn a_canary_starts_on_its_own_only_for_a_target_on_this_machine() {
+        assert_eq!(
+            automatic("http://127.0.0.1:8000/", false),
+            Automatic::NotNeeded
+        );
+        for local in [
+            "http://127.0.0.1:8000/",
+            "http://localhost:3000",
+            "https://[::1]:8443/x",
+            "http://127.4.5.6/",
+        ] {
+            match automatic(local, true) {
+                Automatic::Listener {
+                    config: OastConfig::Listener { spec, dns, .. },
+                    reason,
+                } => {
+                    assert_eq!(spec, "127.0.0.1", "{local}");
+                    assert!(!dns);
+                    assert!(reason.contains("127.0.0.1"), "{reason}");
+                }
+                other => panic!("{local}: {other:?}"),
+            }
+        }
+        for elsewhere in [
+            "https://uat.example.com/",
+            "http://10.0.0.5:8080/",
+            "http://localhost.example.com/",
+            "http://127.0.0.1.nip.io/",
+            "not a url",
+        ] {
+            match automatic(elsewhere, true) {
+                Automatic::Unreachable { reason } => {
+                    assert!(reason.contains("--oast-listener"), "{reason}");
+                    assert!(reason.contains("--oast-interactsh"), "{reason}");
+                    assert!(reason.contains("third party"), "{reason}");
+                }
+                other => panic!("{elsewhere}: {other:?}"),
+            }
+        }
     }
 }

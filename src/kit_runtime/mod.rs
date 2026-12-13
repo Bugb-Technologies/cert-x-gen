@@ -85,8 +85,13 @@ pub struct NativeRun {
     pub proxy: Option<String>,
     /// Per-kit ceiling.
     pub template_timeout: Duration,
-    /// The OAST canary the operator asked for (`--oast`, `--oast-listener`, ...).
+    /// The OAST canary the operator asked for (`--oast`, `--oast-listener`, ...), or the
+    /// listener cxg chose on its own (`oast::automatic`).
     pub oast: Option<oast::OastConfig>,
+    /// Where the run's canary came from, for the report's `oast_canary`: `{origin, detail}`,
+    /// with origin `operator`, `automatic` or `none`; `None` when no kit planted one and the
+    /// operator named none.
+    pub oast_canary: Option<Value>,
     /// `--destructive-ok`: a kit naming a destructive route is not refused for it.
     pub destructive_ok: bool,
     /// `--scope-file`: the operator's bounds; `None` runs on the documented defaults.
@@ -2937,6 +2942,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         "hard_killed": engine.hard_kill.is_some(),
         "hard_kill_reason": engine.hard_kill.clone().unwrap_or_default(),
         "scope_stats": engine.scope.stats(),
+        "oast_canary": run.oast_canary,
         "session_dir": run.session,
         "audit_log": run.session.join("audit.jsonl"),
         "duration_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
