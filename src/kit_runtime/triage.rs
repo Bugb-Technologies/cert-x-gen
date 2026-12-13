@@ -1957,6 +1957,22 @@ fn finish(
             "environment",
         );
     }
+    // A program-target class is never refuted by its kit: not seeing a crash, a hang, a TLS
+    // callback or a readable secret in one run says only that this run did not see it.
+    let class = finding
+        .get("vuln_class")
+        .and_then(Value::as_str)
+        .map(canonical)
+        .unwrap_or_default();
+    if verdict.kind == "refuted" && PROGRAM_CLASSES.contains(&class.as_str()) {
+        return Verdict::new(
+            "inconclusive_refusal",
+            format!(
+                "cxg does not refute {class} from a program run: the kit reported no finding, and what cxg observed shows only that this run did not trigger it"
+            ),
+            "unknown",
+        );
+    }
     if verdict.kind == "refuted" && !missing_authn && !filtered {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
@@ -2119,6 +2135,21 @@ mod tests {
         assert_eq!(
             proof("improper_certificate_validation", json!({})),
             ProofStatus::Unsupported
+        );
+
+        // A kit that saw nothing does not refute the class, even with an entitled control.
+        let quiet = obj(json!({"vuln_class": "tls_skip_verify", "confirmed": false,
+            "evidence": {"outcome": "refuted"}}));
+        let ctx = Context {
+            refusal_control: Some(json!({"control": "a", "attacker": "b"})),
+            ..Default::default()
+        };
+        let v = classify(&quiet, &ctx);
+        assert_eq!(v.kind, "inconclusive_refusal", "{}", v.reason);
+        assert!(
+            v.reason.contains("improper_certificate_validation"),
+            "{}",
+            v.reason
         );
     }
 
