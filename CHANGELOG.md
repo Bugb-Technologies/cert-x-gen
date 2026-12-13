@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- DNS on the native runtime. `cxg.dns` (capability `dns`; `query`, `queryAs`, `axfr`,
+  `axfrAs`) asks a DNS server itself over UDP or TCP, keeps an answer only when its id and
+  question match, retries a truncated answer over TCP and bounds a zone transfer, which is
+  `complete` only when its closing SOA arrived. Every record is recorded as received. A
+  profile may now hold a DNS transaction key (`auth add --dns-key NAME
+  --dns-key-secret-env VAR`, TSIG with HMAC-SHA256/384/512); questions asked as that
+  identity are signed with it, so a server that hands one key another's zone is proven a
+  cross-identity leak the same way as an HTTP body.
+- An exchange that carried none of its identity's credentials now belongs to no identity:
+  a DNS question asked without a key, and a `cxg.socket` exchange the kit wrote no
+  `__CXG_TOKEN__` into. Before this, two keyless or tokenless reads of the same public bytes
+  counted as two identities and could prove a cross-identity claim.
+
 - Server-Sent Events on the native runtime. `cxg.sse` (capability `sse`; `stream`,
   `streamAs`) now runs natively with the Python bridge's API: cxg makes the GET with the
   identity's headers and parses the stream itself, so every event is kept unless the kit

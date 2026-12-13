@@ -328,6 +328,7 @@ pub enum AuthAction {
     ///
     ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:3000 --bearer-env ALICE_TOKEN
     ///     bravos-cxg auth add --profile svc --target https://uat.example.com --header 'X-Api-Key: ...'
+    ///     bravos-cxg auth add --profile alice --target dns://ns1.example.com --dns-key alice-key --dns-key-secret-env ALICE_TSIG
     Add {
         /// Profile name (letters, digits, '.', '_', '-')
         #[arg(long)]
@@ -347,6 +348,15 @@ pub enum AuthAction {
         /// Read the bearer token from this environment variable
         #[arg(long, value_name = "VAR")]
         bearer_env: Option<String>,
+        /// Name of the identity's DNS transaction key (TSIG), as the server knows it
+        #[arg(long, value_name = "NAME", requires = "dns_key_secret_env")]
+        dns_key: Option<String>,
+        /// Read the DNS key's base64 secret from this environment variable
+        #[arg(long, value_name = "VAR", requires = "dns_key")]
+        dns_key_secret_env: Option<String>,
+        /// The DNS key's algorithm
+        #[arg(long, value_name = "ALG", default_value = "hmac-sha256")]
+        dns_key_algorithm: String,
     },
     /// Import a browser session exported as a Playwright storage_state.
     ///

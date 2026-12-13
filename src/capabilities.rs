@@ -303,6 +303,7 @@ mod tests {
             "raw_socket",
             "grpc",
             "sse",
+            "dns",
         ] {
             assert!(
                 kits["capabilities"]

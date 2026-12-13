@@ -11,6 +11,7 @@
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
 pub mod class_oracle;
+pub mod dns;
 pub mod endpoint;
 pub mod exchange;
 pub mod excluded_records;
@@ -1178,7 +1179,11 @@ impl Engine<'_> {
             None
         };
         self.scope.wait_for_request().await;
-        self.actors.push(profile.clone());
+        // The token is the only credential a socket carries, and only where the kit wrote it.
+        let credited = self.credited(idx, wants_token);
+        if credited != exchange::NO_IDENTITY {
+            self.actors.push(credited.clone());
+        }
         let channel = if spec.udp {
             exchange::DATAGRAM
         } else {
@@ -1226,7 +1231,7 @@ impl Engine<'_> {
                 continue;
             }
             self.received.push(exchange::Received {
-                identity: profile.clone(),
+                identity: credited.clone(),
                 channel,
                 text: String::from_utf8_lossy(read)
                     .chars()
@@ -1236,6 +1241,133 @@ impl Engine<'_> {
             });
         }
         outcome.to_value(&spec, &host, port)
+    }
+
+    /// `cxg.dns`: a question (or a zone transfer) cxg asks a DNS server itself, as `idx`.
+    /// Every record that came back is recorded as something received: by the identity when its
+    /// own DNS key signed the question, by nobody when no key went out.
+    // @comment -- "The identity's TSIG key signs every message on the wire and reaches no record, audit row or reply: the kit sees the key's name only through dns.signed_with."
+    async fn dns(&mut self, template: &str, idx: usize, op: &str, args: &Value) -> Value {
+        let member = &self.roster[idx];
+        let key = member.store.as_ref().and_then(|p| p.dns_key.clone());
+        let profile = self.credited(idx, key.is_some());
+        let spec = match dns::spec(op, args) {
+            Ok(spec) => spec,
+            Err(reason) => return dns::not_asked(&reason),
+        };
+        let target = url::Url::parse(&self.run.target).ok();
+        let host = spec
+            .host
+            .clone()
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+            })
+            .unwrap_or_default();
+        let port = spec
+            .port
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .filter(|u| u.scheme() == "dns")
+                    .and_then(url::Url::port)
+            })
+            .unwrap_or(53);
+        let method = if spec.is_transfer() { "AXFR" } else { "DNS" };
+        let shown = format!("dns://{host}:{port}/{}?type={}", spec.name, spec.rtype);
+        let check = match &self.hard_kill {
+            Some(reason) => Err(format!("the run was halted: {reason}")),
+            None => self.scope.check_socket(&host, port),
+        };
+        if let Err(reason) = check {
+            self.audit.request(
+                &profile, template, method, &shown, 0, 0.0, &reason, "", "template", "probe",
+            );
+            let mut out = dns::not_asked("");
+            out["error"] = Value::Null;
+            out["blocked"] = json!(true);
+            out["blocked_reason"] = json!(reason);
+            return out;
+        }
+        let addr = if spec.tcp {
+            None
+        } else {
+            if !self.udp_pins.contains_key(&host) {
+                let resolved: Vec<std::net::SocketAddr> =
+                    match tokio::net::lookup_host((host.as_str(), 0)).await {
+                        Ok(it) => it.collect(),
+                        Err(_) => Vec::new(),
+                    };
+                self.udp_pins.insert(host.clone(), resolved);
+            }
+            self.udp_pins[&host].first().map(|a| {
+                let mut a = *a;
+                a.set_port(port);
+                a
+            })
+        };
+        self.scope.wait_for_request().await;
+        if profile != exchange::NO_IDENTITY {
+            self.actors.push(profile.clone());
+        }
+        *self.exchanges.entry(exchange::DNS).or_default() += 1;
+        self.total_requests += 1;
+        let started = Instant::now();
+        let outcome = dns::run(
+            &host,
+            port,
+            &spec,
+            key.as_ref(),
+            self.run.proxy.as_deref(),
+            addr,
+        )
+        .await;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let answered = !outcome.messages.is_empty();
+        self.audit.request(
+            &profile,
+            template,
+            method,
+            &shown,
+            if answered { 200 } else { 0 },
+            ms,
+            "",
+            &outcome
+                .error
+                .as_ref()
+                .map(|e| format!("dns failure: {e}"))
+                .unwrap_or_default(),
+            "template",
+            "probe",
+        );
+        for record in outcome.records() {
+            self.received.push(exchange::Received {
+                identity: profile.clone(),
+                channel: exchange::DNS,
+                text: dns::record_text(&record)
+                    .chars()
+                    .take(BODY_OBS_MAX_CHARS)
+                    .collect(),
+                sha256: None,
+            });
+        }
+        let mut out = outcome.to_value(&spec, &host, port);
+        out["signed_with"] = json!(key.as_ref().map(|k| k.name.clone()));
+        out["identity"] = json!(profile);
+        out
+    }
+
+    /// Who an exchange as `idx` counts for: the identity, when its credential went out or it is
+    /// the run's anonymous identity; else [`exchange::NO_IDENTITY`].
+    fn credited(&self, idx: usize, carried: bool) -> String {
+        let member = &self.roster[idx];
+        if carried || member.anonymous {
+            member.name.clone()
+        } else {
+            exchange::NO_IDENTITY.to_string()
+        }
     }
 
     /// `cxg.grpc`: one unary call (or `services`) as the identity at `idx`. Every status is
@@ -5199,7 +5331,7 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
 async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
     let http_op = [
-        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse",
+        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse", "dns",
     ]
     .iter()
     .any(|op| msg["op"] == *op);
@@ -5317,6 +5449,24 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
             Some(idx) => {
                 let op = msg["socket_op"].as_str().unwrap_or_default().to_string();
                 let result = engine.socket(id, idx, &op, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "dns" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.dns: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let op = msg["dns_op"].as_str().unwrap_or("query").to_string();
+                let result = engine.dns(id, idx, &op, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
         }

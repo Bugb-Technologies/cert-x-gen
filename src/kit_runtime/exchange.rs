@@ -20,10 +20,20 @@ pub const DATAGRAM: &str = "udp";
 pub const GRPC: &str = "grpc";
 /// Events read off a Server-Sent Events stream.
 pub const SSE: &str = "sse";
+/// Records a DNS server answered with.
+pub const DNS: &str = "dns";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).
 pub const FILE: &str = "file";
+
+/// Who received a part that no credential was sent for. An exchange that carried none of its
+/// identity's credentials (a socket the kit wrote no `__CXG_TOKEN__` into, a DNS question with
+/// no transaction key) is not that identity's: the server could not tell who asked. The name
+/// is no roster name and never one cxg routed as, so the cross-identity rule can never count
+/// it as a side, while the rules that need no identity (a marker coming back) still read it.
+// @comment -- "The credential-carried rule: a part counts for an identity only when that identity's credential went out on the exchange (or it is the run's anonymous identity, whose lack of one is the point). Without it a kit could ask the same public question as two profiles and offer the identical answer as a cross-identity leak."
+pub const NO_IDENTITY: &str = "(no credential)";
 
 /// One part of what one identity received.
 #[derive(Debug, Clone, PartialEq, Eq)]
