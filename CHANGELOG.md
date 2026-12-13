@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.ws.exchange` and `cxg.ws.exchangeAs` run in the native kit runtime, so a WebSocket kit
+  no longer needs the Python engine or a browser. cxg opens the socket itself as the identity
+  (its headers and cookies on the handshake, the target's `Origin`), held to the same scope and
+  origin checks as every request and opened through the scope route when one runs. The options
+  and the result are the Python bridge's (`messages`, `protocols`, `script` with `send` and
+  `expect`, `timeoutMs`), plus `handshake_status` when the server refuses the handshake.
+  `__CXG_TOKEN__` in the URL or a sent message stands for the identity's bearer token: cxg puts
+  it in on the wire only, so a kit names a role and the token reaches no audit row or report.
+  `cxg.attacker.ws` still needs the Python engine.
+- What an identity receives is one record whatever the channel (`src/kit_runtime/exchange.rs`),
+  and the cross-identity overlap proof reads those records. A WebSocket frame now proves a
+  cross-identity leak the way a response body does; `_cxg_overlap_observed.via` names the
+  channel each identity received the identifiers on. The report counts exchanges per channel in
+  `exchanges`.
 - A template that plants a canary (`cxg.oast`) gets one without a flag. When the run names no
   canary and the target is on this machine (`localhost`, `127.0.0.0/8`, `::1`), `bravos-cxg`
   starts its own listener on `127.0.0.1` and says so; the callback is read back and proves the
@@ -33,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The binary is `bravos-cxg` (D17), so the Bravos edition never shadows a `cxg` from the upstream release. `--version` reads `bravos-cxg <version> (Bravos edition)`, `--help` and every command example name `bravos-cxg`, and `capabilities --json` adds `binary` and `edition` (the `engine` stays `cxg`). The crate is still `cert-x-gen`, so `cargo install --git … cert-x-gen` installs `bravos-cxg`. Messages the Python engine also prints, such as the scope-file refusal, still say `cxg` so the two engines match word for word.
 - The native kit runtime is now the default engine for JS kits (D16). A run it cannot do the
   way the Python engine does goes to the Python engine, and cxg prints why: a kit that calls
-  a namespace native has not ported (the browser ones, `cxg.ws`, `cxg.sse`, `cxg.socket`,
+  a namespace native has not ported (the browser ones, `cxg.sse`, `cxg.socket`,
   `cxg.grpc`, `cxg.mail`, `cxg.totp`, `cxg.ask`, `cxg.ipc`) or declares a capability it lacks,
   a destructive class (the sandbox gate is not ported yet), `--auth-inputs`, an engine option
   native does not read (`--enable-chaining`, `--allow-grpc`, `--target-type`, `--me-path` and

@@ -80,11 +80,11 @@ pub const BRIDGE_NAMESPACES: &[&str] = &[
 ];
 
 /// The capabilities the native runtime offers today.
-pub const NATIVE_CAPABILITIES: &[&str] = &["http", "http_raw"];
+pub const NATIVE_CAPABILITIES: &[&str] = &["http", "http_raw", "websocket"];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
-pub const NATIVE_NAMESPACES: &[&str] = &["raw", "rawAs", "sqli", "oracle", "race", "oast"];
+pub const NATIVE_NAMESPACES: &[&str] = &["raw", "rawAs", "sqli", "oracle", "race", "oast", "ws"];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.
 static BRIDGE_USES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
