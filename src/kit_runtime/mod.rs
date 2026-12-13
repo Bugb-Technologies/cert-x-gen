@@ -3306,7 +3306,7 @@ impl Engine<'_> {
                 Ok(instance) => {
                     self.audit.write(json!({"_event": "app_launch", "ts": now(),
                         "template_id": template, "identity": identity, "program": prog.path,
-                        "seeded": carried}));
+                        "seeded": carried, "via": instance.via()}));
                     self.apps.insert(idx, instance);
                 }
                 Err(e) => {
@@ -3318,6 +3318,7 @@ impl Engine<'_> {
             }
         }
         *self.exchanges.entry(exchange::APP).or_default() += 1;
+        let via = self.apps[&idx].via();
         let evaluated = self.apps[&idx].evaluate(expression, timeout).await;
         let ms = started.elapsed().as_millis() as u64;
         let mut row = json!({"_event": "app_evaluate", "ts": now(), "template_id": template,
@@ -3329,8 +3330,12 @@ impl Engine<'_> {
             }
             Ok(app::Evaluated::Threw(error)) => {
                 row["threw"] = json!(error);
+                // @comment -- "an app that throws for an identity answered as that identity, the way a 403 is an answer: the identity took part, and what it threw is never counted as data it received"
+                if identity != exchange::NO_IDENTITY {
+                    self.actors.push(identity.clone());
+                }
                 json!({"ok": false, "reached": true, "error": self.mask_minted(&error),
-                    "identity": identity, "via": "cdp"})
+                    "identity": identity, "via": via})
             }
             Ok(app::Evaluated::Value(value)) => {
                 let text = app::value_text(&value);
@@ -3353,7 +3358,7 @@ impl Engine<'_> {
                     serde_json::from_str(&self.mask_minted(&value.to_string())).unwrap_or(value)
                 };
                 json!({"ok": true, "reached": true, "value": shown, "identity": identity,
-                    "via": "cdp"})
+                    "via": via})
             }
         };
         self.audit.write(row);

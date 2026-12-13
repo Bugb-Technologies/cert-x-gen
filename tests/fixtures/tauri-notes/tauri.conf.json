@@ -1,0 +1,12 @@
+{
+  "productName": "notes-tauri",
+  "version": "0.1.0",
+  "identifier": "io.bugb.notestauri",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Notes", "width": 400, "height": 300 }],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": false }
+}

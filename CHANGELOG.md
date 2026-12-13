@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.app` drives a Tauri app on Linux. A binary that links WebKitGTK is started with
+  WebKit's remote inspector on a loopback port, with `HOME` and the XDG base directories on
+  the identity's copy of its data, and the kit's expression is evaluated in its window over
+  the inspector's protocol (a promise is awaited, an object read back by value). The answer
+  carries `via: "webkit"`, and so does the audit log's `app_launch` row. The engine is read
+  from the binary's linked libraries, never from a name in its bytes. Tauri on macOS
+  (WKWebView) is still not testable, and says so.
+
 - A streamed answer counts as the text it spells out. After each kit operation, the JSON
   events one identity received on one channel (server-sent `data:` lines, newline-delimited
   JSON, WebSocket frames) are joined field by field, for each field that changes across two
@@ -284,6 +292,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused is `errored`, never `refuted`.
 
 ### Changed (bravos-scan branch)
+
+- An app that throws or rejects for an identity in `cxg.app` now counts that identity as
+  having taken part, as a 403 does for a request. A control that refused the attacker used
+  to read as "only one identity took part" (unsupported) instead of "not proven".
 
 - An identifier in the cross-identity overlap may end a sentence. A `.` or `-` right after
   it continues the identifier only when a letter, digit or `_` follows, so `alice-ledger-4471.`
