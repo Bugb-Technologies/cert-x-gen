@@ -48,11 +48,12 @@ pub fn python_needed(
     kits: &[PathBuf],
 ) -> Option<String> {
     let node = std::env::var("CXG_NODE").unwrap_or_else(|_| "node".into());
-    if std::process::Command::new(&node)
-        .arg("--version")
-        .output()
-        .map(|o| !o.status.success())
-        .unwrap_or(true)
+    if kits.iter().any(|path| super::kit::is_js_path(path))
+        && std::process::Command::new(&node)
+            .arg("--version")
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true)
     {
         return Some(format!("{node} is not installed"));
     }

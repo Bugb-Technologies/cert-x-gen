@@ -11,6 +11,7 @@
 //! @comment -- "Every request a kit makes through cxg is an RPC to this process, sent through the scope route when one is running and held to the target origin when none is. The kit runs in a node:vm context with no require, import, process, fetch or XMLHttpRequest, which catches a kit that reaches for the network by mistake. It is not a boundary against a hostile kit, so kits are reviewed before they run, as every template is."
 
 pub mod class_oracle;
+pub mod endpoint;
 pub mod exchange;
 pub mod excluded_records;
 pub mod identity;
@@ -3321,6 +3322,10 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let (template, reason) = match std::fs::read_to_string(path) {
+            Ok(source) if !kit::is_js_path(path) => (
+                preflight::template_id(&source, path),
+                preflight::endpoint_refusal(&source, run.destructive_ok, run.auth.len()),
+            ),
             Ok(source) => (
                 preflight::template_id(&source, path),
                 preflight::refusal(&source, run.destructive_ok, run.auth.len()),
@@ -4029,11 +4034,16 @@ async fn dispatch(
         "engine",
         "template_start",
     );
-    let outcome = match std::fs::write(&init_path, init.to_string()) {
-        Ok(()) => execute(engine, &id, runner, runner_path, &init_path).await,
-        Err(e) => Err(e.to_string()),
+    let outcome = if kit.endpoint {
+        Box::pin(endpoint::execute(engine, kit, &id, runner, &init)).await
+    } else {
+        let outcome = match std::fs::write(&init_path, init.to_string()) {
+            Ok(()) => execute(engine, &id, runner, runner_path, &init_path).await,
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = std::fs::remove_file(&init_path);
+        outcome
     };
-    let _ = std::fs::remove_file(&init_path);
     // The guard halted the run inside this kit. As in the Python engine, the kit is
     // recorded as errored but neither counted as executed nor as a template error: its
     // findings are never read, and the run stops after it.
@@ -4423,6 +4433,179 @@ fn rank(identities: &[&Value]) -> (Value, Value) {
     (pick(lo), pick(hi))
 }
 
+/// The answer to one request from a kit, whichever transport carried it: `{rpc, result}`,
+/// or `{rpc, error, name}`.
+async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
+    let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
+    let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli"]
+        .iter()
+        .any(|op| msg["op"] == *op);
+    if http_op && engine.run.program.is_some() {
+        json!({"rpc": rpc, "name": "CxgUnsupported", "error": format!(
+            "cxg.{} talks HTTP, and this run's target is the program {}; drive it with cxg.cli.run",
+            py_str(&msg["op"]), engine.run.target)})
+    } else if msg["op"] == "cli_run" {
+        match engine.cli_run(id, runner, &msg["args"]).await {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "file_read" {
+        match engine.file_read(id, runner, &msg["path"]) {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "sealed_claim" {
+        match engine.sealed_claim(id, &msg["label"], &msg["value"]) {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "oast_reply" {
+        match engine.oast_reply(id, runner, &msg["label"], &msg["spec"]) {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "fetch" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.fetchAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let transport = if msg["idx"].is_null() {
+                    "page_fetch"
+                } else {
+                    "fetch"
+                };
+                let headers = msg["headers"].as_object().cloned().unwrap_or_default();
+                let seal: Vec<String> = msg["seal"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| k.as_str().map(str::to_string))
+                    .collect();
+                let received_before = engine.received.len();
+                let mut result = engine
+                    .fetch(
+                        id,
+                        idx,
+                        transport,
+                        msg["method"].as_str().unwrap_or("GET"),
+                        msg["path"].as_str().unwrap_or_default(),
+                        msg["body"].clone(),
+                        headers,
+                    )
+                    .await;
+                engine.seal(id, &mut result, &seal, received_before);
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "raw" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.rawAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let headers = msg["headers"].as_object().cloned().unwrap_or_default();
+                let result = engine
+                    .raw(RawRequest {
+                        template: id,
+                        idx,
+                        method: msg["method"].as_str().unwrap_or("GET"),
+                        path: msg["path"].as_str().unwrap_or_default(),
+                        body: msg["body"].clone(),
+                        headers,
+                        max_redirects: msg["max_redirects"].as_i64().unwrap_or(-1),
+                        multipart: msg["multipart"].clone(),
+                    })
+                    .await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "ws" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.ws.exchangeAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let result = engine.ws(id, idx, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "oracle" {
+        match engine
+            .oracle(
+                id,
+                runner,
+                msg["oracle_op"].as_str().unwrap_or_default(),
+                &msg["args"],
+            )
+            .await
+        {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "oast_poll" {
+        let result = engine
+            .oast_poll(id, runner, &msg["label"], &msg["timeout_ms"])
+            .await;
+        json!({"rpc": rpc, "result": result})
+    } else if msg["op"] == "oast_redirect" {
+        match engine.oast_redirect(id, runner, &msg["label"], &msg["location"], &msg["status"]) {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "race" {
+        let caller = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match caller {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.raceAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(caller) => {
+                let result = engine.race(id, caller, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
+        }
+    } else if msg["op"] == "sqli" {
+        let result = engine
+            .sqli(
+                id,
+                runner,
+                msg["sqli_op"].as_str().unwrap_or_default(),
+                &msg["args"],
+            )
+            .await;
+        json!({"rpc": rpc, "result": result})
+    } else {
+        json!({"rpc": rpc, "error": format!("unknown operation {}", msg["op"])})
+    }
+}
+
 /// Run one kit in Node and answer its requests. Returns its findings, or why it failed.
 async fn execute(
     engine: &mut Engine<'_>,
@@ -4476,177 +4659,10 @@ async fn execute(
             }
             break Ok(msg["findings"].as_array().cloned().unwrap_or_default());
         }
-        let Some(rpc) = msg.get("rpc").cloned() else {
+        if msg.get("rpc").is_none() {
             continue;
-        };
-        let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli"]
-            .iter()
-            .any(|op| msg["op"] == *op);
-        let reply = if http_op && engine.run.program.is_some() {
-            json!({"rpc": rpc, "name": "CxgUnsupported", "error": format!(
-                "cxg.{} talks HTTP, and this run's target is the program {}; drive it with cxg.cli.run",
-                py_str(&msg["op"]), engine.run.target)})
-        } else if msg["op"] == "cli_run" {
-            match engine.cli_run(id, runner, &msg["args"]).await {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "file_read" {
-            match engine.file_read(id, runner, &msg["path"]) {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "sealed_claim" {
-            match engine.sealed_claim(id, &msg["label"], &msg["value"]) {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "oast_reply" {
-            match engine.oast_reply(id, runner, &msg["label"], &msg["spec"]) {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "fetch" {
-            let idx = match &msg["idx"] {
-                Value::Null => Some(runner),
-                v => v
-                    .as_u64()
-                    .map(|i| i as usize)
-                    .filter(|&i| i < engine.roster.len()),
-            };
-            match idx {
-                None => {
-                    json!({"rpc": rpc, "error": format!("cxg.fetchAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
-                }
-                Some(idx) => {
-                    let transport = if msg["idx"].is_null() {
-                        "page_fetch"
-                    } else {
-                        "fetch"
-                    };
-                    let headers = msg["headers"].as_object().cloned().unwrap_or_default();
-                    let seal: Vec<String> = msg["seal"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|k| k.as_str().map(str::to_string))
-                        .collect();
-                    let received_before = engine.received.len();
-                    let mut result = engine
-                        .fetch(
-                            id,
-                            idx,
-                            transport,
-                            msg["method"].as_str().unwrap_or("GET"),
-                            msg["path"].as_str().unwrap_or_default(),
-                            msg["body"].clone(),
-                            headers,
-                        )
-                        .await;
-                    engine.seal(id, &mut result, &seal, received_before);
-                    json!({"rpc": rpc, "result": result})
-                }
-            }
-        } else if msg["op"] == "raw" {
-            let idx = match &msg["idx"] {
-                Value::Null => Some(runner),
-                v => v
-                    .as_u64()
-                    .map(|i| i as usize)
-                    .filter(|&i| i < engine.roster.len()),
-            };
-            match idx {
-                None => {
-                    json!({"rpc": rpc, "error": format!("cxg.rawAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
-                }
-                Some(idx) => {
-                    let headers = msg["headers"].as_object().cloned().unwrap_or_default();
-                    let result = engine
-                        .raw(RawRequest {
-                            template: id,
-                            idx,
-                            method: msg["method"].as_str().unwrap_or("GET"),
-                            path: msg["path"].as_str().unwrap_or_default(),
-                            body: msg["body"].clone(),
-                            headers,
-                            max_redirects: msg["max_redirects"].as_i64().unwrap_or(-1),
-                            multipart: msg["multipart"].clone(),
-                        })
-                        .await;
-                    json!({"rpc": rpc, "result": result})
-                }
-            }
-        } else if msg["op"] == "ws" {
-            let idx = match &msg["idx"] {
-                Value::Null => Some(runner),
-                v => v
-                    .as_u64()
-                    .map(|i| i as usize)
-                    .filter(|&i| i < engine.roster.len()),
-            };
-            match idx {
-                None => {
-                    json!({"rpc": rpc, "error": format!("cxg.ws.exchangeAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
-                }
-                Some(idx) => {
-                    let result = engine.ws(id, idx, &msg["args"]).await;
-                    json!({"rpc": rpc, "result": result})
-                }
-            }
-        } else if msg["op"] == "oracle" {
-            match engine
-                .oracle(
-                    id,
-                    runner,
-                    msg["oracle_op"].as_str().unwrap_or_default(),
-                    &msg["args"],
-                )
-                .await
-            {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "oast_poll" {
-            let result = engine
-                .oast_poll(id, runner, &msg["label"], &msg["timeout_ms"])
-                .await;
-            json!({"rpc": rpc, "result": result})
-        } else if msg["op"] == "oast_redirect" {
-            match engine.oast_redirect(id, runner, &msg["label"], &msg["location"], &msg["status"])
-            {
-                Ok(result) => json!({"rpc": rpc, "result": result}),
-                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
-            }
-        } else if msg["op"] == "race" {
-            let caller = match &msg["idx"] {
-                Value::Null => Some(runner),
-                v => v
-                    .as_u64()
-                    .map(|i| i as usize)
-                    .filter(|&i| i < engine.roster.len()),
-            };
-            match caller {
-                None => {
-                    json!({"rpc": rpc, "error": format!("cxg.raceAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
-                }
-                Some(caller) => {
-                    let result = engine.race(id, caller, &msg["args"]).await;
-                    json!({"rpc": rpc, "result": result})
-                }
-            }
-        } else if msg["op"] == "sqli" {
-            let result = engine
-                .sqli(
-                    id,
-                    runner,
-                    msg["sqli_op"].as_str().unwrap_or_default(),
-                    &msg["args"],
-                )
-                .await;
-            json!({"rpc": rpc, "result": result})
-        } else {
-            json!({"rpc": rpc, "error": format!("unknown operation {}", msg["op"])})
-        };
+        }
+        let reply = Box::pin(answer(engine, id, runner, &msg)).await;
         // The guard halted the run: the kit is stopped where it stands.
         if let Some(reason) = &engine.hard_kill {
             break Err(format!("scan hard-killed: {reason}"));

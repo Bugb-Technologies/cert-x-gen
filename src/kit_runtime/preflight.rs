@@ -611,9 +611,60 @@ pub fn refusal(source: &str, destructive_ok: bool, usable: usize) -> Option<Stri
     None
 }
 
+// @comment -- "A kit in another language is held to the header contract a JS kit is (required headers, the review stamp, the identities it names, no destructive literal without --destructive-ok) but not to the JS-only rules: it reaches the target only through the kit endpoint, and what it does there is what cxg judges."
+/// Why a supplied kit in a language other than JavaScript may not run, or `None` when it may.
+/// Its headers may be written in `#` comments; the rules that read JavaScript (the
+/// `cxgProbe` entry, the banned browser primitives) do not apply to it.
+pub fn endpoint_refusal(source: &str, destructive_ok: bool, usable: usize) -> Option<String> {
+    let headers = super::kit::header_view(source);
+    let meta = parse_meta(&headers);
+    let mut errors = Vec::new();
+    for key in REQUIRED_META {
+        if get(&meta, key).is_none() {
+            errors.push(format!("missing required metadata: @{key}"));
+        }
+    }
+    if !destructive_ok {
+        for pattern in DESTRUCTIVE.iter() {
+            if let Some(m) = pattern.find(source) {
+                errors.push(format!(
+                    "template contains destructive endpoint literal: {} — pass --destructive-ok to allow",
+                    chars_prefix(m.as_str(), 80)
+                ));
+            }
+        }
+    }
+    if let Err(e) = identity_requirements(&meta) {
+        errors.push(e);
+    }
+    if let Some(raw) = get(&meta, "requires_auth_count") {
+        match py_int(raw) {
+            Some(n) if n < 0 => errors.push(format!("requires_auth_count must be >= 0, got: {n}")),
+            Some(_) => {}
+            None => errors.push(format!("requires_auth_count must be an int, got: {raw}")),
+        }
+    }
+    if !errors.is_empty() {
+        return Some(errors.join("; "));
+    }
+    if !carries_current_stamp(&headers) {
+        return Some(
+            "missing current @attach_scheme: path header; review and stamp this supplied kit before replay"
+                .into(),
+        );
+    }
+    let need = required_auth_count(&meta);
+    if need > usable as i64 {
+        return Some(format!(
+            "requires {need} captured authenticated identities; {usable} usable identities were supplied with --auth"
+        ));
+    }
+    None
+}
+
 /// The template id a refusal row names: `@id`, else the file stem.
 pub fn template_id(source: &str, path: &Path) -> String {
-    get(&parse_meta(source), "id")
+    get(&parse_meta(&super::kit::header_view(source)), "id")
         .map(str::to_string)
         .unwrap_or_else(|| {
             path.file_stem()
@@ -627,6 +678,29 @@ mod tests {
     use super::*;
 
     const OK: &str = "// @id: a\n// @vuln_class: idor\n// @attach_scheme: path\nasync function cxgProbe(cxg) { return []; }\n";
+
+    #[test]
+    fn a_kit_in_another_language_is_held_to_the_header_contract_only() {
+        let py = "# @id: a\n# @vuln_class: idor\n# @attach_scheme: path\nimport os\nos.environ['CERT_X_GEN_KIT_ENDPOINT']\n";
+        assert_eq!(endpoint_refusal(py, false, 1), None);
+        assert_eq!(template_id(py, Path::new("x.py")), "a");
+        assert!(
+            endpoint_refusal(&py.replace("# @attach_scheme: path\n", ""), false, 1)
+                .unwrap()
+                .contains("@attach_scheme")
+        );
+        assert!(endpoint_refusal(&py.replace("# @id: a\n", ""), false, 1)
+            .unwrap()
+            .contains("@id"));
+        let wipe = format!("{py}requests.post('/api/wipe')\n");
+        assert!(endpoint_refusal(&wipe, false, 1)
+            .unwrap()
+            .contains("destructive"));
+        assert_eq!(endpoint_refusal(&wipe, true, 1), None);
+        assert!(endpoint_refusal(py, false, 0)
+            .unwrap()
+            .starts_with("requires 1 captured"));
+    }
 
     #[test]
     fn a_reviewed_kit_passes_and_an_unstamped_one_is_refused() {

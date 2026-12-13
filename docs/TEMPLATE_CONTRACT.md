@@ -200,6 +200,13 @@ target kinds a kit may run against, the classes proven from a program target, an
 placeholder a kit sees in place of a value it asked cxg to seal (`sealed_placeholder`,
 proving the `sealed_classes`; `pentest/docs/TEMPLATES.md` § `cxg.sealed`).
 
+A kit can be written in any language bravos-cxg runs except YAML: a template whose
+source names `CERT_X_GEN_KIT_ENDPOINT` is a kit, and asks cxg for each request over a
+loopback endpoint cxg runs for that one template (`kit_runtime.endpoint` in
+`capabilities --json`; `pentest/docs/TEMPLATES.md` § Kits in other languages). It is
+judged by the same rules as a JS kit. Run on its own it has no endpoint, and what it
+prints is its own word, never proof.
+
 The program runs with a clean environment in a home cxg made for the kit. It is not
 given the scope route: a program that opens its own connections is not held to the
 declared hosts, so run program targets only on a machine you control.

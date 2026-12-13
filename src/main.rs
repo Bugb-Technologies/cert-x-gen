@@ -1210,7 +1210,12 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
 
     let (probe_templates, scanner_templates): (Vec<_>, Vec<_>) = std::mem::take(&mut job.templates)
         .into_iter()
-        .partition(|template| template.is_js_probe());
+        .partition(|template| {
+            // A JS kit, or a template in another language that calls the kit endpoint:
+            // both run on the kit runtime and are judged by what cxg did for them.
+            template.is_js_probe()
+                || cert_x_gen::kit_runtime::kit::is_endpoint_kit(&template.metadata().file_path)
+        });
     job.templates = scanner_templates;
     let has_probes = !probe_templates.is_empty();
     if !has_probes

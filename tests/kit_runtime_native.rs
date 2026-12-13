@@ -2542,3 +2542,223 @@ async function cxgProbe(cxg) {
         assert!(!raw_report.contains(key.as_str()), "{key} in the report");
     }
 }
+
+/// The client a Python kit carries: one function that POSTs an operation to the endpoint cxg
+/// named in its environment.
+const PY_CLIENT: &str = r#"import json, os, sys, urllib.request, urllib.error
+URL = os.environ["CERT_X_GEN_KIT_ENDPOINT"]
+TOKEN = os.environ["CERT_X_GEN_KIT_TOKEN"]
+def cxg(op, token=TOKEN, **args):
+    req = urllib.request.Request(URL, data=json.dumps(dict(op=op, **args)).encode(),
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        reply = json.load(r)
+    if "error" in reply:
+        raise RuntimeError(reply["error"])
+    return reply["result"]
+"#;
+
+fn py_kit(id: &str, class: &str, identities: &str, body: &str) -> String {
+    format!(
+        "#!/usr/bin/env python3\n# @attach_scheme: path\n# @id: {id}\n# @name: {id}\n# @severity: high\n# @vuln_class: {class}\n# @requires_identities: {identities}\n{PY_CLIENT}{body}"
+    )
+}
+
+/// A template in another language reaches cxg through the kit endpoint and is judged by the
+/// same rules as a JS kit: an overlap is proven only from responses cxg itself received. The
+/// same claim made from requests the template sent on its own stays unproven, a request
+/// without the template's token is refused, a template that never reports is an error, and a
+/// shell template proves missing authentication the same way.
+#[test]
+fn a_template_in_another_language_is_judged_by_what_cxg_did_for_it() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    let pair = r#"{"owner": "alice", "attacker": "bob"}"#;
+    fs::write(
+        kits.join("order_idor.py"),
+        py_kit(
+            "py-order-idor",
+            "idor",
+            pair,
+            r#"cxg("fetch", role="owner", path="/api/order/7781")
+r = cxg("fetch", role="attacker", path="/api/order/7781")
+info = cxg("init")
+refused = None
+try:
+    cxg("init", token="not-the-token")
+except urllib.error.HTTPError as e:
+    refused = e.code
+cxg("report", findings=[{"id": "py-order-idor", "confirmed": True,
+    "endpoint": "GET /api/order/7781", "description": "bob reads alice order",
+    "evidence": {"outcome": "confirmed", "status": r["status"],
+        "cross_identity_overlap": ["order-7781"], "refused": refused,
+        "attacker": info["identities"]["attacker"]["name"]}}])
+"#,
+        ),
+    )
+    .unwrap();
+    // The same claim, from requests the template made itself: cxg saw none of them.
+    fs::write(
+        kits.join("order_self.py"),
+        py_kit(
+            "py-order-self",
+            "idor",
+            pair,
+            &format!(
+                r#"opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+for who in ("alice", "bob"):
+    opener.open(urllib.request.Request("{target}/api/order/7781",
+        headers={{"Authorization": "Bearer " + who}})).read()
+cxg("report", findings=[{{"id": "py-order-self", "confirmed": True,
+    "endpoint": "GET /api/order/7781", "description": "bob reads alice order",
+    "evidence": {{"outcome": "confirmed", "cross_identity_overlap": ["order-7781"]}}}}])
+"#
+            ),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("silent.py"),
+        py_kit(
+            "py-silent",
+            "idor",
+            pair,
+            "cxg(\"fetch\", role=\"owner\", path=\"/api/order/7781\")\nprint('[]')\n",
+        ),
+    )
+    .unwrap();
+    let curl = Command::new("curl").arg("--version").output().is_ok();
+    if curl {
+        fs::write(
+            kits.join("stats_open.sh"),
+            r#"#!/bin/sh
+# @attach_scheme: path
+# @id: sh-stats-open
+# @name: sh-stats-open
+# @severity: medium
+# @vuln_class: missing_authentication
+# @protected_endpoint: GET /api/stats
+# @requires_identities: {"guest": "anonymous", "entitled": "alice"}
+call() {
+  curl -s -X POST -H "Authorization: Bearer $CERT_X_GEN_KIT_TOKEN" \
+    -H 'Content-Type: application/json' -d "$1" "$CERT_X_GEN_KIT_ENDPOINT"
+}
+status=$(call '{"op": "fetch", "role": "guest", "path": "/api/stats"}' | sed -n 's/.*"status":\([0-9]*\).*/\1/p')
+call "{\"op\": \"report\", \"findings\": [{\"id\": \"sh-stats-open\", \"confirmed\": true, \"endpoint\": \"GET /api/stats\", \"description\": \"read without logging in\", \"evidence\": {\"outcome\": \"confirmed\", \"status\": $status}}]}" >/dev/null
+"#,
+        )
+        .unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env_remove("CXG_KIT_RUNTIME")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            &target,
+            "--template-dir",
+        ])
+        .arg(&kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .arg("--output")
+        .arg(home.path().join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .map(|e| e.path())
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    // Kits in other languages run on the native runtime without being asked for it.
+    assert_eq!(report["runtime"], "native", "{report:#}");
+    let status = |id: &str| {
+        report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .unwrap_or_else(|| panic!("{id} not run: {report:#} {output:?}"))
+            .clone()
+    };
+    let find = |id: &str| {
+        ["confirmed_findings", "ambiguous"]
+            .iter()
+            .flat_map(|l| report[*l].as_array().cloned().unwrap_or_default())
+            .find(|f| f["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing: {report:#} {output:?}"))
+    };
+    let proven = find("py-order-idor");
+    assert_eq!(proven["proof_status"], "proven", "{proven:#}");
+    assert_eq!(
+        proven["evidence"]["_cxg_overlap_observed"]["by_identity"]["bob"][0],
+        "order-7781"
+    );
+    assert_eq!(proven["evidence"]["refused"], 401, "{proven:#}");
+    assert_eq!(proven["evidence"]["attacker"], "bob", "{proven:#}");
+    assert_eq!(status("py-order-idor")["status"], "confirmed");
+    let own_word = find("py-order-self");
+    assert_ne!(own_word["proof_status"], "proven", "{own_word:#}");
+    assert!(
+        own_word["triage_reason"]
+            .as_str()
+            .unwrap()
+            .contains("a cross-identity claim needs two"),
+        "{own_word:#}"
+    );
+    assert!(own_word["evidence"].get("_cxg_overlap_observed").is_none());
+    let silent = status("py-silent");
+    assert_eq!(silent["status"], "errored", "{silent:#}");
+    assert!(
+        silent["reason"]
+            .as_str()
+            .unwrap()
+            .contains("without reporting"),
+        "{silent:#}"
+    );
+    if curl {
+        let open = find("sh-stats-open");
+        assert_eq!(open["proof_status"], "proven", "{open:#}");
+        assert_eq!(status("sh-stats-open")["status"], "confirmed");
+    }
+    // Every request cxg made for the templates is in its audit log, under each template.
+    let audit = audit_rows(&session);
+    for who in ["alice", "bob"] {
+        assert!(
+            audit.iter().any(|r| r["template_id"] == "py-order-idor"
+                && r["_event"] == "request"
+                && r["identity"] == who
+                && r["url"].as_str().unwrap().ends_with("/api/order/7781")),
+            "{who}: {audit:#?}"
+        );
+    }
+    // The template's own requests never passed through cxg.
+    assert!(!audit.iter().any(|r| r["template_id"] == "py-order-self"
+        && r["url"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("/api/order/7781")));
+}

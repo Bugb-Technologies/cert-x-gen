@@ -149,8 +149,22 @@ pub async fn execute(
                 .iter()
                 .filter_map(|m| m["staged"].as_str().map(std::path::PathBuf::from))
                 .collect();
+            // Kits in other languages reach cxg through the endpoint, which only the native
+            // runtime serves.
+            let endpoint_kits: Vec<&std::path::PathBuf> = staged
+                .iter()
+                .filter(|path| kit_runtime::kit::is_endpoint_kit(path))
+                .collect();
             let native = match requested {
                 kit_runtime::select::Requested::Native => true,
+                kit_runtime::select::Requested::Python if !endpoint_kits.is_empty() => {
+                    for (id, path) in &sources {
+                        refused.push(json!({"template": id, "path": path, "target": target,
+                            "reason": "the Python probe engine does not serve the kit endpoint that templates in other languages call; run them on the native kit runtime"}));
+                    }
+                    exit = 4;
+                    continue;
+                }
                 // Only the native runtime drives a program target.
                 kit_runtime::select::Requested::Python if program.is_some() => {
                     for (id, path) in &sources {
@@ -162,6 +176,27 @@ pub async fn execute(
                 }
                 kit_runtime::select::Requested::Python => false,
                 kit_runtime::select::Requested::Auto if program.is_some() => true,
+                kit_runtime::select::Requested::Auto if !endpoint_kits.is_empty() => {
+                    let js: Vec<std::path::PathBuf> = staged
+                        .iter()
+                        .filter(|path| !endpoint_kits.contains(path))
+                        .cloned()
+                        .collect();
+                    let unread = match &args.probe_run {
+                        Some(run) => unread_option(run, &default_run()?),
+                        None => None,
+                    };
+                    if let Some(reason) = kit_runtime::select::python_needed(
+                        unread,
+                        args.probe_inputs.auth_inputs.is_some(),
+                        &js,
+                    ) {
+                        eprintln!(
+                            "  · kit runtime: native runs this scan because it has kits in other languages, though its JS kits would otherwise go to the Python engine ({reason})"
+                        );
+                    }
+                    true
+                }
                 kit_runtime::select::Requested::Auto => {
                     let unread = match &args.probe_run {
                         Some(run) => unread_option(run, &default_run()?),
@@ -196,7 +231,7 @@ pub async fn execute(
                 )
             });
             let plants_canary = staged.iter().any(|path| {
-                kit_runtime::kit::Kit::parse(path).is_ok_and(|kit| kit.uses_namespace("oast"))
+                kit_runtime::kit::Kit::parse(path).is_ok_and(|kit| kit.plants_canary())
             });
             let automatic = if operator_canary.is_some() {
                 kit_runtime::oast::Automatic::NotNeeded

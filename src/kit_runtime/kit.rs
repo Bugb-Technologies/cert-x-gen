@@ -17,6 +17,57 @@ use std::sync::LazyLock;
 /// The reserved role value that binds the clean guest.
 pub const ANONYMOUS_IDENTITY: &str = "anonymous";
 
+/// Where a template in any language other than JavaScript reaches cxg's primitives: the
+/// address of the kit endpoint cxg runs for it (`kit_runtime::endpoint`).
+pub const ENDPOINT_ENV: &str = "CERT_X_GEN_KIT_ENDPOINT";
+/// The bearer token every request to the kit endpoint carries.
+pub const ENDPOINT_TOKEN_ENV: &str = "CERT_X_GEN_KIT_TOKEN";
+
+/// Whether `path` is a JavaScript kit, run in Node by the kit runner.
+pub fn is_js_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e, "js" | "mjs" | "cjs"))
+}
+
+/// Whether a template in another language is a kit: it names the kit endpoint, so what it
+/// proves is what cxg did for it there. A template that does not is an ordinary scanner
+/// template and reports for itself.
+pub fn uses_endpoint(path: &Path, source: &str) -> bool {
+    !is_js_path(path) && !is_yaml_path(path) && source.contains(ENDPOINT_ENV)
+}
+
+/// Whether the file at `path` is a kit in another language (see [`uses_endpoint`]). A file
+/// that cannot be read is not one; the loader reports it as it does today.
+pub fn is_endpoint_kit(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|source| uses_endpoint(path, &source))
+}
+
+/// A YAML template is data, not a program: it has nothing that could call the endpoint.
+fn is_yaml_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e, "yaml" | "yml"))
+}
+
+/// `source` with every `# @key: value` header line written `// @key: value`, so a kit in a
+/// language whose comments start with `#` declares its headers the way a JS kit does.
+pub fn header_view(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        match trimmed.strip_prefix('#') {
+            Some(rest) if rest.trim_start().starts_with('@') => {
+                out.push_str("// ");
+                out.push_str(rest.trim_start());
+            }
+            _ => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
 static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^//\s*@(\w+):\s*(.*)").unwrap());
 static ROLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_]*$").unwrap());
 
@@ -129,6 +180,9 @@ pub struct Kit {
     pub source: String,
     /// Its headers.
     pub meta: HashMap<String, String>,
+    /// A kit in a language other than JavaScript, which reaches cxg through the kit endpoint
+    /// rather than the Node runner.
+    pub endpoint: bool,
 }
 
 /// `{role: profile}` in declaration order.
@@ -160,8 +214,14 @@ impl Kit {
     /// Read a kit's headers.
     pub fn parse(path: &Path) -> std::io::Result<Self> {
         let source = std::fs::read_to_string(path)?;
+        let endpoint = !is_js_path(path);
+        let headers = if endpoint {
+            header_view(&source)
+        } else {
+            source.clone()
+        };
         let mut meta = HashMap::new();
-        for line in source.lines() {
+        for line in headers.lines() {
             if let Some(m) = META.captures(line.trim()) {
                 meta.insert(m[1].to_lowercase(), m[2].trim().to_string());
             }
@@ -170,6 +230,7 @@ impl Kit {
             path: path.to_path_buf(),
             source,
             meta,
+            endpoint,
         })
     }
 
@@ -309,6 +370,17 @@ impl Kit {
             .collect()
     }
 
+    /// Whether this kit plants a canary: a JS kit that calls `cxg.oast`, or a kit in another
+    /// language that asks the endpoint for an `oast_url`. Either way the run starts a
+    /// listener for it.
+    pub fn plants_canary(&self) -> bool {
+        if self.endpoint {
+            self.source.contains("oast_url") || self.capabilities().contains("oast")
+        } else {
+            self.uses_namespace("oast")
+        }
+    }
+
     /// Whether this kit calls the bridge namespace `ns` (`cxg.<ns>`), by the same matcher the
     /// unported-namespace check uses.
     pub fn uses_namespace(&self, ns: &str) -> bool {
@@ -382,5 +454,27 @@ mod tests {
         assert!(anon.requires_anonymous());
         assert!(kit("").capabilities().is_empty());
         assert_eq!(kit("").requires_auth_count(), 1);
+    }
+
+    #[test]
+    fn a_kit_in_another_language_declares_its_headers_in_its_own_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.py");
+        std::fs::write(
+            &path,
+            "#!/usr/bin/env python3\n# @id: py-idor\n#  @vuln_class: idor\n# @requires_identities: {\"owner\": \"alice\"}\nimport os\nurl = os.environ[\"CERT_X_GEN_KIT_ENDPOINT\"]\n# a note, not a header\n",
+        )
+        .unwrap();
+        let k = Kit::parse(&path).unwrap();
+        assert!(k.endpoint);
+        assert_eq!(k.id(), "py-idor");
+        assert_eq!(k.vuln_class(), "idor");
+        assert_eq!(k.requires_auth_count(), 1);
+        assert!(uses_endpoint(&path, &k.source));
+        // The same name in a JS file does not make it an endpoint kit, and a file that never
+        // names the endpoint is an ordinary template.
+        assert!(!uses_endpoint(Path::new("k.js"), &k.source));
+        assert!(!uses_endpoint(&path, "# @id: x\nprint('hi')\n"));
+        assert!(!kit("// @id: a\n").endpoint);
     }
 }
