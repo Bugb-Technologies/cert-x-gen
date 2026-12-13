@@ -54,6 +54,8 @@ pub struct Profile {
     pub dns_key: Option<DnsKey>,
     /// A desktop identity's app data directory, where the app keeps its session
     pub user_data_dir: Option<PathBuf>,
+    /// The identity's SSH login: a user name and its private key
+    pub ssh_login: Option<SshLogin>,
 }
 
 fn kind_is_desktop(meta: &Value) -> bool {
@@ -126,6 +128,67 @@ impl DnsKey {
     }
 }
 
+/// An SSH login: the user name and the private key the server knows that user by.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SshLogin {
+    /// The login name
+    pub user: String,
+    /// The private key, as OpenSSH writes it (unencrypted)
+    pub key: String,
+}
+
+impl std::fmt::Debug for SshLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshLogin")
+            .field("user", &self.user)
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SshLogin {
+    /// Check and build a login. The key must be a private key in PEM or OpenSSH form; a
+    /// passphrase-protected one cannot be used without a prompt, and is refused here.
+    pub fn new(user: &str, key: &str) -> Result<Self> {
+        let user = user.trim();
+        let valid_user = !user.is_empty()
+            && user.len() <= 64
+            && !user.starts_with('-')
+            && user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !valid_user {
+            return Err(Error::config(format!(
+                "--ssh-user: '{user}' is not a login name"
+            )));
+        }
+        let key = key.trim();
+        if !(key.starts_with("-----BEGIN ") && key.contains("PRIVATE KEY-----")) {
+            return Err(Error::config(
+                "--ssh-key: the file is not a private key (expected -----BEGIN ... PRIVATE KEY-----)",
+            ));
+        }
+        if key.contains("ENCRYPTED") || key.contains("Proc-Type: 4,ENCRYPTED") {
+            return Err(Error::config(
+                "--ssh-key: the key is protected by a passphrase; save an unprotected copy for testing",
+            ));
+        }
+        Ok(Self {
+            user: user.to_string(),
+            key: format!("{key}\n"),
+        })
+    }
+
+    fn from_meta(v: &Value) -> Result<Self> {
+        let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+        Self::new(field("user"), field("key"))
+    }
+
+    fn to_meta(&self) -> Value {
+        json!({"user": self.user, "key": self.key})
+    }
+}
+
 impl AuthStore {
     /// The store at `dir`, or the default one.
     pub fn new(dir: Option<PathBuf>) -> Self {
@@ -190,6 +253,13 @@ impl AuthStore {
                     .map_err(|e| Error::config(format!("auth profile '{name}': dns_tsig: {e}")))?,
             ),
         };
+        let ssh_login = match meta.get("ssh_login") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                SshLogin::from_meta(v)
+                    .map_err(|e| Error::config(format!("auth profile '{name}': ssh_login: {e}")))?,
+            ),
+        };
         if !meta_path.exists() && state.is_none() {
             return Err(Error::config(format!(
                 "no auth profile named '{name}' in {}",
@@ -206,9 +276,14 @@ impl AuthStore {
                 "auth profile '{name}' is a desktop identity with no user_data_dir"
             )));
         }
-        if kind == "storage_state" && state.is_none() && headers.is_empty() && dns_key.is_none() {
+        if kind == "storage_state"
+            && state.is_none()
+            && headers.is_empty()
+            && dns_key.is_none()
+            && ssh_login.is_none()
+        {
             return Err(Error::config(format!(
-                "auth profile '{name}' has neither a saved session, headers nor a DNS key"
+                "auth profile '{name}' has neither a saved session, headers, a DNS key nor an SSH login"
             )));
         }
         let liveness = meta.get("liveness_check");
@@ -236,6 +311,7 @@ impl AuthStore {
                 }),
             dns_key,
             user_data_dir: user_data_dir.filter(|_| kind_is_desktop(&meta)),
+            ssh_login,
         })
     }
 
@@ -284,6 +360,31 @@ impl AuthStore {
         meta.entry("kind").or_insert_with(|| json!("storage_state"));
         meta.entry("extra_headers").or_insert_with(|| json!({}));
         meta.insert("dns_tsig".into(), key.to_meta());
+        for key in ["label", "tier", "persona", "cohort", "user_data_dir"] {
+            meta.entry(key).or_insert(Value::Null);
+        }
+        meta.entry("tags").or_insert_with(|| json!({}));
+        write_private(
+            &self.meta_path(name),
+            &serde_json::to_vec_pretty(&Value::Object(meta))?,
+        )
+    }
+
+    /// Give a profile an SSH login, creating the profile when it does not exist. Its other
+    /// credentials are kept.
+    // @comment -- "writes an SSH private key into the owner-only profile file, through the same write_private every credential goes through; the key reaches no record"
+    pub fn save_ssh_login(&self, name: &str, target: &str, login: &SshLogin) -> Result<()> {
+        validate_name(name)?;
+        std::fs::create_dir_all(&self.dir)?;
+        let mut meta = match read_json(&self.meta_path(name)) {
+            Ok(Value::Object(m)) => m,
+            _ => Map::new(),
+        };
+        meta.insert("name".into(), json!(name));
+        meta.insert("target".into(), json!(target));
+        meta.entry("kind").or_insert_with(|| json!("storage_state"));
+        meta.entry("extra_headers").or_insert_with(|| json!({}));
+        meta.insert("ssh_login".into(), login.to_meta());
         for key in ["label", "tier", "persona", "cohort", "user_data_dir"] {
             meta.entry(key).or_insert(Value::Null);
         }
@@ -389,6 +490,9 @@ impl Profile {
         .unwrap_or_default();
         if let Some(key) = &self.dns_key {
             canonical.extend(serde_json::to_vec(&key.to_meta()).unwrap_or_default());
+        }
+        if let Some(login) = &self.ssh_login {
+            canonical.extend(serde_json::to_vec(&login.to_meta()).unwrap_or_default());
         }
         if let Some(dir) = &self.user_data_dir {
             canonical.extend(format!("user_data_dir:{}", dir.display()).into_bytes());

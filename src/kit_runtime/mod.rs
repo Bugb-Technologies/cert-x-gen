@@ -33,6 +33,7 @@ pub mod select;
 pub mod socket;
 pub mod sqli_oracle;
 pub mod sse;
+pub mod ssh;
 pub mod triage;
 pub mod ws;
 
@@ -598,6 +599,8 @@ struct Engine<'a> {
     program_home: Option<PathBuf>,
     /// The desktop app instances the running kit has, one per identity it evaluated as.
     apps: HashMap<usize, app::Instance>,
+    /// Where `cxg.ssh` keeps the run's known_hosts and each call's key, owner-only.
+    ssh_work: Option<tempfile::TempDir>,
     /// Every `cxg.cli.run` cxg performed: what it ran and how the process ended.
     process_observations: Vec<Value>,
     /// Every `cxg.file.read`: the file's path, mode and digest as cxg read it.
@@ -3308,6 +3311,191 @@ impl Engine<'_> {
         Ok(out)
     }
 
+    /// `cxg.ssh`: run a command on an SSH server as `idx`. What the command printed is
+    /// recorded as received by the identity whose own key logged in; a call made without a
+    /// key belongs to no identity.
+    // @comment -- "the identity's private key is written owner-only into a run directory only cxg reads, removed when the call ends, and reaches no record, reply or audit row"
+    // @comment -- "the server's host key is pinned on the run's first connection to it, so every later identity is shown to be talking to the same server; a changed key is reported, not accepted"
+    async fn ssh_exec(&mut self, template: &str, idx: usize, args: &Value) -> Value {
+        let login = self.roster[idx]
+            .store
+            .as_ref()
+            .and_then(|p| p.ssh_login.clone());
+        let identity = self.credited(idx, login.is_some());
+        let with_identity = |mut v: Value| {
+            v["identity"] = json!(identity);
+            v
+        };
+        let spec = match ssh::spec(args) {
+            Ok(spec) => spec,
+            Err(reason) => return with_identity(ssh::not_run(&format!("cxg.ssh: {reason}"))),
+        };
+        let user = match (&login, &spec.user) {
+            (Some(l), Some(u)) if *u != l.user => {
+                return with_identity(ssh::not_run(&format!(
+                    "cxg.ssh: this identity logs in as '{}'; user names someone else",
+                    l.user
+                )))
+            }
+            (Some(l), _) => l.user.clone(),
+            (None, Some(u)) => u.clone(),
+            (None, None) => {
+                return with_identity(ssh::not_run(
+                    "cxg.ssh: this identity holds no SSH login (bravos-cxg auth add --ssh-user --ssh-key); name a user to try without one",
+                ))
+            }
+        };
+        let target = url::Url::parse(&self.run.target).ok();
+        let host = spec
+            .host
+            .clone()
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+            })
+            .unwrap_or_default();
+        let port = spec
+            .port
+            .or_else(|| {
+                target
+                    .as_ref()
+                    .filter(|u| u.scheme() == "ssh")
+                    .and_then(url::Url::port)
+            })
+            .unwrap_or(22);
+        let shown = format!("ssh://{user}@{host}:{port}");
+        let check = match &self.hard_kill {
+            Some(reason) => Err(format!("the run was halted: {reason}")),
+            None => self.scope.check_socket(&host, port),
+        };
+        if let Err(reason) = check {
+            self.audit.request(
+                &identity, template, "SSH", &shown, 0, 0.0, &reason, "", "template", "probe",
+            );
+            let mut out = ssh::not_run("");
+            out["dispatch_failed"] = json!(false);
+            out["error"] = Value::Null;
+            out["blocked"] = json!(true);
+            out["blocked_reason"] = json!(reason);
+            return with_identity(out);
+        }
+        let Some(client) = ssh::client() else {
+            return with_identity(ssh::not_run(
+                "no OpenSSH client (ssh) on this machine, so SSH could not be tested",
+            ));
+        };
+        if self.ssh_work.is_none() {
+            match tempfile::Builder::new().prefix("cxg-ssh-").tempdir() {
+                Ok(dir) => self.ssh_work = Some(dir),
+                Err(e) => {
+                    return with_identity(ssh::not_run(&format!(
+                        "could not make a directory for the SSH client: {e}"
+                    )))
+                }
+            }
+        }
+        let work = self
+            .ssh_work
+            .as_ref()
+            .map(|d| d.path().to_path_buf())
+            .unwrap_or_default();
+        let key_path = work.join(format!("key-{idx}"));
+        if let Some(l) = &login {
+            if let Err(e) = ssh::write_key(&key_path, l.key.as_bytes()) {
+                return with_identity(ssh::not_run(&format!(
+                    "could not hand the SSH client the identity's key: {e}"
+                )));
+            }
+        }
+        let timeout = spec
+            .timeout_ms
+            .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+            .unwrap_or(ssh::DEFAULT_TIMEOUT)
+            .min(self.run.template_timeout);
+        self.scope.wait_for_request().await;
+        *self.exchanges.entry(exchange::SSH).or_default() += 1;
+        self.total_requests += 1;
+        let started = Instant::now();
+        let upstream = race::open_tcp(&host, port, self.run.proxy.as_deref()).await;
+        let outcome = match upstream {
+            Ok(stream) => {
+                ssh::run(
+                    &client,
+                    &work,
+                    login.as_ref().map(|_| key_path.as_path()),
+                    &user,
+                    &host,
+                    stream,
+                    &spec,
+                    timeout,
+                )
+                .await
+            }
+            Err(e) => ssh::Outcome {
+                error: Some(format!("could not connect to {host}:{port}: {e}")),
+                ..ssh::Outcome::default()
+            },
+        };
+        let _ = std::fs::remove_file(&key_path);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let ran = outcome.error.is_none() && !outcome.client_failed;
+        let failure = outcome
+            .error
+            .clone()
+            .or_else(|| {
+                outcome
+                    .client_failed
+                    .then(|| format!("ssh failure: {}", outcome.stderr.trim()))
+            })
+            .unwrap_or_default();
+        self.audit.request(
+            &identity,
+            template,
+            "SSH",
+            &shown,
+            if ran { 200 } else { 0 },
+            ms,
+            "",
+            &self.mask_minted(&failure),
+            "template",
+            "probe",
+        );
+        if ran {
+            if identity != exchange::NO_IDENTITY {
+                self.actors.push(identity.clone());
+            }
+            for text in [&outcome.stdout, &outcome.stderr] {
+                if !text.is_empty() {
+                    self.received.push(exchange::Received {
+                        identity: identity.clone(),
+                        channel: exchange::SSH,
+                        text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                        sha256: Some(program::sha256_hex(text.as_bytes())),
+                    });
+                }
+            }
+        }
+        json!({
+            "ok": ran && outcome.exit_code == Some(0),
+            "reached": ran || outcome.denied || outcome.host_key_changed,
+            "exit_code": outcome.exit_code,
+            "denied": outcome.denied,
+            "host_key_changed": outcome.host_key_changed,
+            "timed_out": outcome.timed_out,
+            "stdout": self.mask_minted(&outcome.stdout),
+            "stderr": self.mask_minted(&outcome.stderr),
+            "error": if failure.is_empty() { Value::Null } else { json!(self.mask_minted(&failure)) },
+            "duration_ms": outcome.duration_ms,
+            "user": user,
+            "host": host,
+            "port": port,
+            "identity": identity,
+            "via": "ssh",
+        })
+    }
+
     /// `cxg.file.read`: read a file back from the program's home.
     fn file_read(
         &mut self,
@@ -4450,6 +4638,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         hard_kill: None,
         program_home: None,
         apps: HashMap::new(),
+        ssh_work: None,
         process_observations: Vec::new(),
         file_observations: Vec::new(),
         minted_secrets: Vec::new(),
@@ -5482,7 +5671,7 @@ async fn answer(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -
 async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value) -> Value {
     let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
     let http_op = [
-        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse", "dns",
+        "fetch", "raw", "ws", "oracle", "race", "sqli", "socket", "grpc", "sse", "dns", "ssh",
     ]
     .iter()
     .any(|op| msg["op"] == *op);
@@ -5523,6 +5712,23 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
                 Ok(result) => json!({"rpc": rpc, "result": result}),
                 Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
             },
+        }
+    } else if msg["op"] == "ssh" {
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.ssh.execAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => {
+                let result = engine.ssh_exec(id, idx, &msg["args"]).await;
+                json!({"rpc": rpc, "result": result})
+            }
         }
     } else if msg["op"] == "file_read" {
         match engine.file_read(id, runner, &msg["path"]) {

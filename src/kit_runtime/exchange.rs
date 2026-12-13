@@ -24,6 +24,8 @@ pub const SSE: &str = "sse";
 pub const DNS: &str = "dns";
 /// What a desktop app's own code returned in its window (`cxg.app`).
 pub const APP: &str = "app";
+/// `cxg.ssh`: what a command run over SSH printed.
+pub const SSH: &str = "ssh";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).
