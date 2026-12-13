@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- A JS kit can test a local program. Scan it as `cli:///path/to/binary` and the native kit
+  runtime offers `cxg.cli.run` (cxg runs the binary in a fresh home it made for the kit, with
+  a clean environment, kills the whole process group on timeout and records the exit code,
+  signal, memory fault, sanitizer report and duration of every run) and `cxg.file.read`
+  (reads back what the program left in that home, with its mode; nothing outside it). Four
+  classes are proven from what cxg watched: `memory_safety` (a SIGSEGV, SIGBUS or sanitizer
+  report beside a clean control run), `denial_of_service` (a timeout beside a control that
+  finished in time), `insecure_file_permissions` (a secret cxg minted reached a file other
+  users can read) and `improper_certificate_validation` (the program made a request to cxg's
+  TLS canary). The canary now also answers TLS behind a certificate made for the run
+  (`cxg.oast.url(label, 'https')`), and `cxg.oast.reply(label, {status, headers, body})`
+  stages its answer, with `__CXG_SECRET__` replaced by a secret only cxg holds. A program
+  target starts the canary on its own, as a local web target does. `bravos-cxg capabilities
+  --json` reports what the kit runtime offers under `kit_runtime`.
 - `cxg.ws.exchange` and `cxg.ws.exchangeAs` run in the native kit runtime, so a WebSocket kit
   no longer needs the Python engine or a browser. cxg opens the socket itself as the identity
   (its headers and cookies on the handshake, the target's `Origin`), held to the same scope and

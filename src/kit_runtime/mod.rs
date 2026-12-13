@@ -20,6 +20,7 @@ pub mod oast;
 pub mod oracle_bind;
 pub mod policy;
 pub mod preflight;
+pub mod program;
 pub mod pyfmt;
 pub mod race;
 pub mod scope_guard;
@@ -103,6 +104,9 @@ pub struct NativeRun {
     /// `--codebase`: where `whitebox/findings.sarif`, the threat model a kit's exposure
     /// identity is checked against, is read from.
     pub codebase: PathBuf,
+    /// The program a `cli://` run targets; `None` for an HTTP(S) target. With a program,
+    /// `target` is its `cli://` spelling and the HTTP primitives are refused.
+    pub program: Option<program::Program>,
 }
 
 struct Member {
@@ -503,6 +507,15 @@ struct Engine<'a> {
     scope: scope_guard::ScopeGuard,
     /// Set when the guard halts the run; every later request is refused.
     hard_kill: Option<String>,
+    /// The home cxg made for the kit now running against a program target.
+    program_home: Option<PathBuf>,
+    /// Every `cxg.cli.run` cxg performed: what it ran and how the process ended.
+    process_observations: Vec<Value>,
+    /// Every `cxg.file.read`: the file's path, mode and digest as cxg read it.
+    file_observations: Vec<Value>,
+    /// `(label, secret)` for each secret cxg minted into a staged canary reply. Never shown
+    /// to a kit, a report or the audit log.
+    minted_secrets: Vec<(String, String)>,
 }
 
 impl Engine<'_> {
@@ -1940,6 +1953,264 @@ impl Engine<'_> {
         Ok(json!(url))
     }
 
+    /// `cxg.oast.reply`: stage what the listener answers under a label.
+    fn oast_reply(
+        &mut self,
+        template: &str,
+        caller: usize,
+        label: &Value,
+        spec: &Value,
+    ) -> std::result::Result<Value, String> {
+        let Some(session) = self.oast.as_ref().filter(|s| s.redirect_available()) else {
+            return Ok(Value::Null);
+        };
+        let label = oast::bridge_label(label);
+        let (staged, secret) = session.reply(&label, spec)?;
+        if staged.is_empty() {
+            return Ok(Value::Null);
+        }
+        if let Some(secret) = secret {
+            self.minted_secrets.push((label.clone(), secret));
+        }
+        let identity = self.roster[caller].name.clone();
+        let mut record = staged.clone();
+        record.insert("kind".into(), json!("reply"));
+        record.insert("pollable".into(), json!(session.pollable));
+        record.insert("template_id".into(), json!(template));
+        record.insert("identity".into(), json!(identity));
+        record.insert("interactions".into(), json!([]));
+        self.oast_observations.push(Value::Object(record));
+        self.audit.write(json!({"_event": "oast_reply", "ts": now(), "template_id": template,
+            "label": label, "status": staged.get("status"), "secret_minted": staged.get("secret_minted")}));
+        Ok(Value::Object(staged))
+    }
+
+    /// `cxg.cli.run`: run the program target once and record how it ended.
+    async fn cli_run(
+        &mut self,
+        template: &str,
+        caller: usize,
+        args: &Value,
+    ) -> std::result::Result<Value, String> {
+        let (Some(prog), Some(home)) = (self.run.program.clone(), self.program_home.clone()) else {
+            return Err(format!(
+                "cxg.cli.run drives a program target (cli://<binary>); this run's target is {}",
+                self.run.target
+            ));
+        };
+        let strings = |v: &Value, what: &str| -> std::result::Result<Vec<String>, String> {
+            match v {
+                Value::Array(items) => items
+                    .iter()
+                    .map(|i| {
+                        i.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| format!("cxg.cli.run: {what} must be strings"))
+                    })
+                    .collect(),
+                _ => Err(format!("cxg.cli.run: {what} must be an array of strings")),
+            }
+        };
+        let argv = match &args["args"] {
+            Value::Null => prog.argv.clone(),
+            v => strings(v, "args")?,
+        };
+        let stdin: Vec<u8> = match (&args["stdin"], &args["stdinFile"]) {
+            (Value::String(text), _) => text.as_bytes().to_vec(),
+            (Value::Null, Value::Bool(true)) => match &prog.stdin_file {
+                Some(path) => {
+                    std::fs::read(path).map_err(|e| format!("cxg.cli.run: --stdin-file: {e}"))?
+                }
+                None => return Err(
+                    "cxg.cli.run: stdinFile asks for the run's --stdin-file, and none was given"
+                        .into(),
+                ),
+            },
+            (Value::Null, _) => Vec::new(),
+            _ => return Err("cxg.cli.run: stdin must be a string".into()),
+        };
+        let mut env = Vec::new();
+        match &args["env"] {
+            Value::Null => {}
+            Value::Object(map) => {
+                for (k, v) in map {
+                    let Some(v) = v.as_str() else {
+                        return Err("cxg.cli.run: env values must be strings".into());
+                    };
+                    if k.is_empty() || k.contains('=') || k.contains('\0') {
+                        return Err(format!(
+                            "cxg.cli.run: env name {k:?} is not a variable name"
+                        ));
+                    }
+                    env.push((k.clone(), v.to_string()));
+                }
+            }
+            _ => return Err("cxg.cli.run: env must be an object".into()),
+        }
+        let ceiling = self.run.template_timeout;
+        let timeout =
+            match pyfmt::float_of(&args["timeoutMs"]).filter(|t| t.is_finite() && *t > 0.0) {
+                Some(ms) => Duration::from_secs_f64(ms / 1000.0).min(ceiling),
+                None => program::DEFAULT_TIMEOUT.min(ceiling),
+            };
+        let identity = self.roster[caller].name.clone();
+        let call = self.process_observations.len() + 1;
+        let outcome = program::run(
+            &prog,
+            &home,
+            program::RunRequest {
+                argv: argv.clone(),
+                stdin: stdin.clone(),
+                env: env.clone(),
+                timeout,
+            },
+        )
+        .await;
+        *self.exchanges.entry(exchange::CLI).or_default() += 1;
+        if let Some(error) = &outcome.spawn_error {
+            self.audit.write(
+                json!({"_event": "cli_run", "ts": now(), "template_id": template,
+                "call": call, "program": prog.path, "error": error}),
+            );
+            return Err(error.clone());
+        }
+        let stdout = String::from_utf8_lossy(&outcome.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&outcome.stderr).into_owned();
+        let stdin_text = String::from_utf8_lossy(&stdin).into_owned();
+        let mut inputs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        inputs.push(&stdin_text);
+        inputs.extend(env.iter().map(|(_, v)| v.as_str()));
+        let sanitizer = program::sanitizer_report(&stderr, &inputs);
+        let signal_name = outcome.signal.and_then(program::signal_name);
+        let observation = json!({
+            "call": call,
+            "template_id": template,
+            "identity": identity,
+            "argv": argv,
+            "stdin_sha256": program::sha256_hex(&stdin),
+            "exit_code": outcome.exit_code,
+            "signal": outcome.signal,
+            "signal_name": signal_name,
+            "memory_fault": outcome.signal.is_some_and(program::is_memory_fault),
+            "sanitizer": sanitizer.as_ref().map(|(rt, line)| json!({"runtime": rt, "line": line})),
+            "timed_out": outcome.timed_out,
+            "timeout_ms": timeout.as_millis() as u64,
+            "duration_ms": outcome.duration_ms,
+            "stdout_bytes": outcome.stdout_total,
+            "stderr_bytes": outcome.stderr_total,
+            "stdout_sha256": program::sha256_hex(&outcome.stdout),
+            "stderr_sha256": program::sha256_hex(&outcome.stderr),
+        });
+        let mut audit = observation.clone();
+        audit["_event"] = json!("cli_run");
+        audit["ts"] = json!(now());
+        audit["program"] = json!(prog.path);
+        self.audit.write(audit);
+        self.process_observations.push(observation);
+        self.actors.push(identity.clone());
+        for (bytes, text) in [(&outcome.stdout, &stdout), (&outcome.stderr, &stderr)] {
+            if !bytes.is_empty() {
+                self.received.push(exchange::Received {
+                    identity: identity.clone(),
+                    channel: exchange::CLI,
+                    text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                    sha256: Some(program::sha256_hex(bytes)),
+                });
+            }
+        }
+        Ok(json!({
+            "call": call,
+            "exit_code": outcome.exit_code,
+            "signal": signal_name.map(Value::from).or(outcome.signal.map(Value::from)).unwrap_or(Value::Null),
+            "timed_out": outcome.timed_out,
+            "duration_ms": outcome.duration_ms,
+            "stdout": self.mask_minted(&stdout),
+            "stderr": self.mask_minted(&stderr),
+            "sanitizer": sanitizer.map(|(rt, _)| rt),
+        }))
+    }
+
+    /// `cxg.file.read`: read a file back from the program's home.
+    fn file_read(
+        &mut self,
+        template: &str,
+        caller: usize,
+        path: &Value,
+    ) -> std::result::Result<Value, String> {
+        let Some(home) = self.program_home.clone() else {
+            return Err(format!(
+                "cxg.file.read reads what a program target left in its home; this run's target is {}",
+                self.run.target
+            ));
+        };
+        let Some(wanted) = path.as_str() else {
+            return Err("cxg.file.read(path): path must be a string".into());
+        };
+        let read = program::read_back(&home, wanted);
+        *self.exchanges.entry(exchange::FILE).or_default() += 1;
+        let identity = self.roster[caller].name.clone();
+        let mut observation = read.clone();
+        if let Some(o) = observation.as_object_mut() {
+            o.remove("text");
+            o.insert("template_id".into(), json!(template));
+        }
+        let mut audit = observation.clone();
+        audit["_event"] = json!("file_read");
+        audit["ts"] = json!(now());
+        self.audit.write(audit);
+        if let (Some(text), Some(sha)) = (read["text"].as_str(), read["sha256"].as_str()) {
+            observation["_text"] = json!(text);
+            self.received.push(exchange::Received {
+                identity,
+                channel: exchange::FILE,
+                text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                sha256: Some(sha.to_string()),
+            });
+        }
+        self.file_observations.push(observation);
+        let mut answer = read;
+        if let Some(text) = answer["text"].as_str().map(|t| self.mask_minted(t)) {
+            answer["text"] = json!(text);
+        }
+        Ok(answer)
+    }
+
+    /// What a kit reads back from a program shows a minted secret as the placeholder it staged,
+    /// so the secret stays the engine's alone and a kit cannot plant it to fake storage.
+    fn mask_minted(&self, text: &str) -> String {
+        self.minted_secrets
+            .iter()
+            .fold(text.to_string(), |acc, (_, secret)| {
+                acc.replace(secret.as_str(), oast::SECRET_PLACEHOLDER)
+            })
+    }
+
+    /// `_cxg_stored_secret`: each file cxg read back in this dispatch that holds a secret cxg
+    /// minted into a canary reply the listener actually served. Names the file, its mode and
+    /// the label; never the secret.
+    fn stored_secrets(&self, files: &[Value], minted: &[(String, String)]) -> Vec<Value> {
+        let Some(session) = self.oast.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for file in files {
+            let Some(text) = file["_text"].as_str() else {
+                continue;
+            };
+            for (label, secret) in minted {
+                let served = session.replies_served(label);
+                if served > 0 && text.contains(secret.as_str()) {
+                    out.push(json!({
+                        "path": file["path"], "mode": file["mode"],
+                        "group_readable": file["group_readable"], "other_readable": file["other_readable"],
+                        "sha256": file["sha256"], "label": label, "replies_served": served,
+                    }));
+                }
+            }
+        }
+        out
+    }
+
     async fn race(&mut self, template: &str, caller: usize, args: &Value) -> Value {
         let specs: Vec<Value> = args["requests"].as_array().cloned().unwrap_or_default();
         if specs.len() > RACE_MAX_BATCH {
@@ -2843,7 +3114,19 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
     // a supplied kit that fails the gate is refused, never run.
     let store = AuthStore::new(run.auth_dir.clone());
     let mut usable: Vec<String> = Vec::new();
-    for name in &run.auth {
+    // A saved profile is a web identity; a program target runs as the operator's own user.
+    if run.program.is_some() && !run.auth.is_empty() {
+        println!(
+            "[auth] a program target runs without web identities; --auth {} is not used",
+            run.auth.join(",")
+        );
+    }
+    let names: &[String] = if run.program.is_some() {
+        &[]
+    } else {
+        &run.auth
+    };
+    for name in names {
         if !usable.contains(name) && store.load(name).is_ok_and(|p| p.kind == "storage_state") {
             usable.push(name.clone());
         }
@@ -2982,6 +3265,10 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         oast_observations: Vec::new(),
         scope: guard,
         hard_kill: None,
+        program_home: None,
+        process_observations: Vec::new(),
+        file_observations: Vec::new(),
+        minted_secrets: Vec::new(),
     };
     if let Some(config) = &run.oast {
         let session = oast::Session::open(config).await;
@@ -3298,6 +3585,35 @@ async fn dispatch(
         ));
         return;
     }
+    // A kit's primitives must fit the run's target: cxg.cli and cxg.file drive a program,
+    // and the HTTP-only capabilities need an HTTP target.
+    let caps = kit.capabilities();
+    let wants_program = caps.contains(kit::CLI_CAPABILITY) || caps.contains(kit::FILE_CAPABILITY);
+    let wants_http = caps
+        .iter()
+        .any(|c| matches!(c.as_str(), "http_raw" | "websocket"));
+    if wants_program && engine.run.program.is_none() {
+        ledgers.dispatch_skipped.push(not_run(
+            "target_kind",
+            &id,
+            &format!(
+                "calls cxg.cli or cxg.file, which drive a program target (cli://<binary>); this run's target is {}",
+                engine.run.target
+            ),
+        ));
+        return;
+    }
+    if wants_http && engine.run.program.is_some() {
+        ledgers.dispatch_skipped.push(not_run(
+            "target_kind",
+            &id,
+            &format!(
+                "needs an HTTP target; this run's target is the program {}",
+                engine.run.target
+            ),
+        ));
+        return;
+    }
     let unported = kit.unported_namespace_uses();
     if !unported.is_empty() {
         let names: Vec<String> = unported.iter().map(|ns| format!("cxg.{ns}")).collect();
@@ -3466,7 +3782,28 @@ async fn dispatch(
         .map(|(d, _)| d)
         .collect();
     let (lowest, highest) = rank(&named);
+    // A program target's kit gets a home of its own, made fresh, which every run of the
+    // program uses as HOME and which cxg.file.read reads back from.
+    engine.program_home = None;
+    if engine.run.program.is_some() {
+        match program::make_home(&engine.run.session.join("program-home"), &id) {
+            Ok(home) => engine.program_home = Some(home),
+            Err(e) => {
+                let reason = format!("could not make the program's home directory: {e}");
+                ledgers
+                    .template_errors
+                    .push(json!({"template": id, "path": path, "reason": reason}));
+                ledgers.executions.push(json!({"template": id, "path": path, "status": "errored", "findings": 0, "reason": reason, "duration_ms": 0}));
+                return;
+            }
+        }
+    }
+    let program_descriptor = match (&engine.run.program, &engine.program_home) {
+        (Some(p), Some(home)) => p.descriptor(home),
+        _ => Value::Null,
+    };
     let init = json!({
+        "program": program_descriptor,
         "source": kit.source,
         "target": engine.run.target,
         "profile": descriptors[runner],
@@ -3481,6 +3818,7 @@ async fn dispatch(
             "pollable": engine.oast.as_ref().is_some_and(|s| s.pollable),
             "url_mode": engine.oast.as_ref().map_or("subdomain", |s| s.url_mode.as_str()),
             "redirect": engine.oast.as_ref().is_some_and(oast::Session::redirect_available),
+            "tls_host": engine.oast.as_ref().and_then(|s| s.tls_host.clone()),
         },
     });
     let init_path = engine
@@ -3497,6 +3835,9 @@ async fn dispatch(
     let race_mark = engine.race_observations.len();
     let race_readback_mark = engine.race_readbacks.len();
     let oast_mark = engine.oast_observations.len();
+    let process_mark = engine.process_observations.len();
+    let file_mark = engine.file_observations.len();
+    let minted_mark = engine.minted_secrets.len();
     engine.audit.request(
         "engine",
         &id,
@@ -3556,6 +3897,19 @@ async fn dispatch(
             let race_readback_seen: Vec<Value> =
                 engine.race_readbacks[race_readback_mark..].to_vec();
             let oast_seen: Vec<Value> = engine.oast_observations[oast_mark..].to_vec();
+            let process_seen: Vec<Value> = engine.process_observations[process_mark..].to_vec();
+            let file_seen: Vec<Value> = engine.file_observations[file_mark..].to_vec();
+            let stored_secret =
+                engine.stored_secrets(&file_seen, &engine.minted_secrets[minted_mark..]);
+            let file_seen: Vec<Value> = file_seen
+                .into_iter()
+                .map(|mut f| {
+                    if let Some(o) = f.as_object_mut() {
+                        o.remove("_text");
+                    }
+                    f
+                })
+                .collect();
             let mut oracle_seen = sqli_seen.clone();
             oracle_seen.extend(class_seen.iter().cloned());
             let siblings: Vec<Map<String, Value>> = findings
@@ -3623,6 +3977,24 @@ async fn dispatch(
                         &mut f,
                         "_cxg_race_readback",
                         Value::Array(race_readback_seen.clone()),
+                    );
+                }
+                // What cxg observed of a program target: every run and how it ended, every
+                // file read back, and which of those files held a secret the canary served.
+                if engine.run.program.is_some() {
+                    stamp_reserved(
+                        &mut f,
+                        triage::PROCESS_KEY,
+                        Value::Array(process_seen.clone()),
+                    );
+                    stamp_reserved(&mut f, triage::FILES_KEY, Value::Array(file_seen.clone()));
+                }
+                if !engine.minted_secrets[minted_mark..].is_empty() {
+                    stamp_reserved(
+                        &mut f,
+                        triage::STORED_SECRET_KEY,
+                        json!({"secrets_staged": engine.minted_secrets.len() - minted_mark,
+                            "files": stored_secret.clone()}),
                     );
                 }
                 engine.attach_actor_evidence(&mut f, &runner_name, &actor_seen);
@@ -3918,7 +4290,29 @@ async fn execute(
         let Some(rpc) = msg.get("rpc").cloned() else {
             continue;
         };
-        let reply = if msg["op"] == "fetch" {
+        let http_op = ["fetch", "raw", "ws", "oracle", "race", "sqli"]
+            .iter()
+            .any(|op| msg["op"] == *op);
+        let reply = if http_op && engine.run.program.is_some() {
+            json!({"rpc": rpc, "name": "CxgUnsupported", "error": format!(
+                "cxg.{} talks HTTP, and this run's target is the program {}; drive it with cxg.cli.run",
+                py_str(&msg["op"]), engine.run.target)})
+        } else if msg["op"] == "cli_run" {
+            match engine.cli_run(id, runner, &msg["args"]).await {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
+        } else if msg["op"] == "file_read" {
+            match engine.file_read(id, runner, &msg["path"]) {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
+        } else if msg["op"] == "oast_reply" {
+            match engine.oast_reply(id, runner, &msg["label"], &msg["spec"]) {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            }
+        } else if msg["op"] == "fetch" {
             let idx = match &msg["idx"] {
                 Value::Null => Some(runner),
                 v => v

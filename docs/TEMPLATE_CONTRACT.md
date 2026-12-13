@@ -183,3 +183,21 @@ proxies, goes around it, and Go's `net/http` never proxies loopback addresses. P
 LWP uses it after `$ua->env_proxy`. When `network.proxy` is set in the bravos-cxg config, the
 route is off and the report says so.
 
+
+## JS kits on a program target
+
+A JS kit (`async function cxgProbe(cxg)`) can test a local program instead of a web
+target: scan it as `cli:///path/to/binary` and the native kit runtime runs it through
+`cxg.cli.run`, reads what it left behind through `cxg.file.read`, and gives it a
+TLS canary and staged replies through `cxg.oast`. cxg proves a crash, a hang, a
+world-readable stored secret and a client that trusts any certificate from what it
+watched the program do. The primitives, the proof rules and an example are in
+`pentest/docs/TEMPLATES.md` § `cxg.cli` and `cxg.file`.
+
+`bravos-cxg capabilities --json` reports what the kit runtime offers under
+`kit_runtime`: the capabilities it honours, the `cxg.*` namespaces it implements, the
+target kinds a kit may run against and the classes proven from a program target.
+
+The program runs with a clean environment in a home cxg made for the kit. It is not
+given the scope route: a program that opens its own connections is not held to the
+declared hosts, so run program targets only on a machine you control.
