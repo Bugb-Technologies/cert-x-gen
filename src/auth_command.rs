@@ -25,7 +25,24 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             dns_key,
             dns_key_secret_env,
             dns_key_algorithm,
+            user_data_dir,
         } => {
+            if let Some(dir) = user_data_dir {
+                if !target.starts_with("cli://") {
+                    return Err(Error::config(
+                        "--user-data-dir is a desktop identity: its --target is the app, as cli:///path/to/app",
+                    ));
+                }
+                store.save_desktop(&profile, &target, &dir)?;
+                let saved = store.load(&profile)?;
+                eprintln!(
+                    "saved desktop identity '{}' in {} ({})",
+                    profile,
+                    store.dir().display(),
+                    saved.fingerprint()
+                );
+                return Ok(0);
+            }
             let dns_key = match (dns_key, dns_key_secret_env) {
                 (Some(name), Some(var)) => {
                     let secret = std::env::var(&var).map_err(|_| {
@@ -180,6 +197,7 @@ fn summary(p: &Profile) -> Value {
         "header_names": p.headers.keys().collect::<Vec<_>>(),
         "cookies": p.cookies_for(None).len(),
         "dns_key": p.dns_key.as_ref().map(|k| json!({"name": k.name, "algorithm": k.algorithm})),
+        "user_data_dir": p.user_data_dir,
     })
 }
 
