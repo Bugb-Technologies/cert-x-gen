@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.ssh.exec` and `cxg.ssh.execAs`: a command run on an SSH server as each identity.
+  `bravos-cxg auth add --ssh-user USER --ssh-key FILE` saves the login (the key is kept in
+  the owner-only profile). The machine's OpenSSH client speaks the protocol over a
+  connection cxg opens itself and relays to it on 127.0.0.1, with no configuration, agent
+  or password, and the server's host key pinned for the run. What a command printed counts
+  for an identity only where its own key logged in. A kit's scan target may now be any
+  service URL with a host (`ssh://`, `dns://`, `tcp://`), not only http(s) and `cli://`.
 - `cxg.app.evaluate` and `cxg.app.evaluateAs`: a desktop app built on Chromium (Electron
   included) driven as each identity. `bravos-cxg auth add --user-data-dir DIR` saves an
   identity as the app's data directory; cxg launches the `cli://` target once per identity

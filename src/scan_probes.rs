@@ -116,6 +116,12 @@ pub async fn execute(
                         path.display()
                     ))
                 }
+            } else if raw.contains("://")
+                && url::Url::parse(&raw).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+            {
+                // Any other service with a host (ssh://, dns://, tcp://): the kit reaches it
+                // through the primitive that speaks it, held to the host and port named here.
+                Ok(raw.clone())
             } else if raw.contains('/') {
                 Err("JS probes need an HTTP(S) or cli:// target; a CIDR scope cannot be honoured by the probe engine".to_string())
             } else {

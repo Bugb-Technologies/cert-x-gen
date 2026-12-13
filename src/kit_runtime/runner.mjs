@@ -352,6 +352,32 @@ function appEvaluate(primitive, idx, expression, opts, argc) {
   const o = opts || {};
   return call('app', { idx, args: { expression, timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs } });
 }
+// cxg.ssh: a command run on an SSH server, by the machine's own OpenSSH client over a
+// connection cxg holds. exec(command, opts) runs as the running identity, execAs as another;
+// the identity is the SSH login its profile holds. opts are host, port (22), stdin, user (only
+// for an identity with no login) and timeoutMs.
+function sshExec(primitive, idx, command, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    throw Object.assign(new TypeError(primitive + ': ' + reason), { name: 'CxgPrimitiveArgumentError' });
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (typeof command !== 'string' || !command.trim()) fail('command must be a non-empty string');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  const o = opts || {};
+  if (o.stdin !== undefined && o.stdin !== null && typeof o.stdin !== 'string') fail('stdin must be a string');
+  return call('ssh', { idx, args: {
+    command,
+    host: o.host === undefined ? null : o.host,
+    port: o.port === undefined ? null : o.port,
+    stdin: o.stdin === undefined ? null : o.stdin,
+    user: o.user === undefined ? null : o.user,
+    timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs,
+  } });
+}
 function fileRead(path, argc) {
   if (argc !== 1 || typeof path !== 'string') {
     throw Object.assign(new TypeError('cxg.file.read(path): path must be a string'), { name: 'CxgPrimitiveArgumentError' });
@@ -455,6 +481,10 @@ const cxg = {
     runAs: function (idx, opts) { return cliRun('cxg.cli.runAs', idx, opts, arguments.length); },
   },
   file: { read: function (path) { return fileRead(path, arguments.length); } },
+  ssh: {
+    exec: function (command, opts) { return sshExec('cxg.ssh.exec', null, command, opts, arguments.length); },
+    execAs: function (idx, command, opts) { return sshExec('cxg.ssh.execAs', idx, command, opts, arguments.length); },
+  },
   app: {
     evaluate: function (expression, opts) { return appEvaluate('cxg.app.evaluate', null, expression, opts, arguments.length); },
     evaluateAs: function (idx, expression, opts) { return appEvaluate('cxg.app.evaluateAs', idx, expression, opts, arguments.length); },

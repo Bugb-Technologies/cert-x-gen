@@ -26,6 +26,8 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             dns_key_secret_env,
             dns_key_algorithm,
             user_data_dir,
+            ssh_user,
+            ssh_key,
         } => {
             if let Some(dir) = user_data_dir {
                 if !target.starts_with("cli://") {
@@ -43,6 +45,15 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 );
                 return Ok(0);
             }
+            let ssh_login = match (ssh_user, ssh_key) {
+                (Some(user), Some(path)) => {
+                    let key = std::fs::read_to_string(&path).map_err(|e| {
+                        Error::config(format!("--ssh-key: {}: {e}", path.display()))
+                    })?;
+                    Some(cert_x_gen::auth::SshLogin::new(&user, &key)?)
+                }
+                _ => None,
+            };
             let dns_key = match (dns_key, dns_key_secret_env) {
                 (Some(name), Some(var)) => {
                     let secret = std::env::var(&var).map_err(|_| {
@@ -58,7 +69,9 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 }
                 _ => None,
             };
-            let url = if dns_key.is_some() {
+            let url = if ssh_login.is_some() {
+                parse_ssh_or_web_target(&target)?
+            } else if dns_key.is_some() {
                 parse_dns_or_web_target(&target)?
             } else {
                 parse_target(&target)?
@@ -87,7 +100,13 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
             if let Some(key) = &dns_key {
                 store.save_dns_key(&profile, &target, key)?;
             }
-            if dns_key.is_none() || !header_map.is_empty() || state.is_some() {
+            if let Some(login) = &ssh_login {
+                store.save_ssh_login(&profile, &target, login)?;
+            }
+            if (dns_key.is_none() && ssh_login.is_none())
+                || !header_map.is_empty()
+                || state.is_some()
+            {
                 store.save(&profile, &target, &header_map, state.as_ref())?;
             }
             let saved = store.load(&profile)?;
@@ -197,6 +216,7 @@ fn summary(p: &Profile) -> Value {
         "header_names": p.headers.keys().collect::<Vec<_>>(),
         "cookies": p.cookies_for(None).len(),
         "dns_key": p.dns_key.as_ref().map(|k| json!({"name": k.name, "algorithm": k.algorithm})),
+        "ssh_user": p.ssh_login.as_ref().map(|l| l.user.clone()),
         "user_data_dir": p.user_data_dir,
     })
 }
@@ -287,6 +307,18 @@ fn parse_dns_or_web_target(target: &str) -> Result<url::Url> {
         _ => parse_target(target).map_err(|_| {
             Error::config(format!(
                 "--target must be an http(s) or dns:// URL with a host: {target}"
+            ))
+        }),
+    }
+}
+
+/// An SSH identity's target may be the server itself (`ssh://box.example.com:22`).
+fn parse_ssh_or_web_target(target: &str) -> Result<url::Url> {
+    match url::Url::parse(target) {
+        Ok(url) if url.scheme() == "ssh" && url.host_str().is_some() => Ok(url),
+        _ => parse_target(target).map_err(|_| {
+            Error::config(format!(
+                "--target must be an http(s) or ssh:// URL with a host: {target}"
             ))
         }),
     }

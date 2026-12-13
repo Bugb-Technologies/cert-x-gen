@@ -305,6 +305,7 @@ mod tests {
             "sse",
             "dns",
             "app",
+            "ssh",
         ] {
             assert!(
                 kits["capabilities"]
