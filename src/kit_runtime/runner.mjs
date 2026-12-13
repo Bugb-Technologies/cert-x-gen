@@ -302,12 +302,17 @@ function sendSse(primitive, idx, url, opts, argc) {
 
 // cxg.cli and cxg.file: a program target (cli://<binary>). cxg runs the declared binary itself,
 // in a home it made for this kit, and records how each run ended; file.read reads back from
-// that home only.
-function cliRun(opts, argc) {
+// that home only. A run counts for an identity only where the kit wrote __CXG_TOKEN__ (in an
+// argument, a variable or stdin), which cxg replaces with that identity's bearer token; runAs
+// does so as another identity.
+function cliRun(primitive, idx, opts, argc) {
+  const asCall = primitive.endsWith('As');
   const fail = (reason) => {
-    throw Object.assign(new TypeError('cxg.cli.run(opts): ' + reason), { name: 'CxgPrimitiveArgumentError' });
+    throw Object.assign(new TypeError(primitive + '(' + (asCall ? 'idx, ' : '') + 'opts): ' + reason),
+      { name: 'CxgPrimitiveArgumentError' });
   };
-  if (argc > 1) fail('too many arguments');
+  if (argc > (asCall ? 2 : 1)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
   if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
     fail('opts must be an object');
   }
@@ -320,7 +325,7 @@ function cliRun(opts, argc) {
       (typeof o.env !== 'object' || Array.isArray(o.env) || Object.values(o.env).some((v) => typeof v !== 'string'))) {
     fail('env must be an object of strings');
   }
-  return call('cli_run', { args: {
+  return call('cli_run', { idx, args: {
     args: o.args === undefined ? null : o.args,
     stdin: o.stdin === undefined ? null : o.stdin,
     stdinFile: !!o.stdinFile,
@@ -426,7 +431,10 @@ const cxg = {
     },
   },
   program: init.program || null,
-  cli: { run: function (opts) { return cliRun(opts, arguments.length); } },
+  cli: {
+    run: function (opts) { return cliRun('cxg.cli.run', null, opts, arguments.length); },
+    runAs: function (idx, opts) { return cliRun('cxg.cli.runAs', idx, opts, arguments.length); },
+  },
   file: { read: function (path) { return fileRead(path, arguments.length); } },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };

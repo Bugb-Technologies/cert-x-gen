@@ -154,6 +154,20 @@ impl Member {
     }
 }
 
+/// The bearer token in an identity's `Authorization` header, which is what `__CXG_TOKEN__`
+/// stands for on a channel that carries no HTTP headers.
+fn bearer_of(headers: &BTreeMap<String, String>) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, v)| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
 struct Audit(std::fs::File);
 
 impl Audit {
@@ -984,15 +998,7 @@ impl Engine<'_> {
             Err(reason) => return ws::not_opened(reason, scripted).to_value(),
         };
         let headers = self.roster[idx].headers(&check);
-        let token = headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-            .and_then(|(_, v)| {
-                v.strip_prefix("Bearer ")
-                    .or_else(|| v.strip_prefix("bearer "))
-            })
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
+        let token = bearer_of(&headers);
         let wants_token = given.contains(ws::TOKEN_PLACEHOLDER)
             || spec
                 .messages
@@ -1138,15 +1144,7 @@ impl Engine<'_> {
                 host.clone()
             }
         ));
-        let token = headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-            .and_then(|(_, v)| {
-                v.strip_prefix("Bearer ")
-                    .or_else(|| v.strip_prefix("bearer "))
-            })
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
+        let token = bearer_of(&headers);
         let placeholder = ws::TOKEN_PLACEHOLDER.as_bytes();
         let wants_token = spec.steps.iter().any(|s| match s {
             socket::Step::Send(b) => b.windows(placeholder.len()).any(|w| w == placeholder),
@@ -3083,15 +3081,36 @@ impl Engine<'_> {
                 Some(ms) => Duration::from_secs_f64(ms / 1000.0).min(ceiling),
                 None => program::DEFAULT_TIMEOUT.min(ceiling),
             };
-        let identity = self.roster[caller].name.clone();
+        // @comment -- "A program runs as the operator's own user and carries no identity's session of its own. It counts for an identity only where the kit wrote __CXG_TOKEN__, which cxg replaces with that identity's bearer token on the way in; crediting a tokenless run to the identity that asked for it would let two runs that print what the program prints to anyone prove a cross-identity leak. The kit's own text is what is audited, recorded and returned."
+        let placeholder = ws::TOKEN_PLACEHOLDER;
+        let wants_token = argv.iter().any(|a| a.contains(placeholder))
+            || env.iter().any(|(_, v)| v.contains(placeholder))
+            || stdin
+                .windows(placeholder.len())
+                .any(|w| w == placeholder.as_bytes());
+        let token = bearer_of(&self.roster[caller].headers(&self.run.target));
+        if wants_token && token.is_none() {
+            return Err(format!(
+                "cxg.cli.run: identity {} has no bearer token to put in place of {placeholder}",
+                self.roster[caller].name
+            ));
+        }
+        let identity = self.credited(caller, wants_token);
+        let expand = |text: &str| match &token {
+            Some(t) => text.replace(placeholder, t),
+            None => text.to_string(),
+        };
         let call = self.process_observations.len() + 1;
         let outcome = program::run(
             &prog,
             &home,
             program::RunRequest {
-                argv: argv.clone(),
-                stdin: stdin.clone(),
-                env: env.clone(),
+                argv: argv.iter().map(|a| expand(a)).collect(),
+                stdin: match &token {
+                    Some(t) => socket::replace_bytes(&stdin, placeholder.as_bytes(), t.as_bytes()),
+                    None => stdin.clone(),
+                },
+                env: env.iter().map(|(k, v)| (k.clone(), expand(v))).collect(),
                 timeout,
             },
         )
@@ -3104,8 +3123,14 @@ impl Engine<'_> {
             );
             return Err(error.clone());
         }
-        let stdout = String::from_utf8_lossy(&outcome.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&outcome.stderr).into_owned();
+        // A token the program echoes goes back to being the placeholder: it reaches no kit,
+        // report or audit row.
+        let hide = |text: String| match &token {
+            Some(t) => text.replace(t.as_str(), placeholder),
+            None => text,
+        };
+        let stdout = hide(String::from_utf8_lossy(&outcome.stdout).into_owned());
+        let stderr = hide(String::from_utf8_lossy(&outcome.stderr).into_owned());
         let stdin_text = String::from_utf8_lossy(&stdin).into_owned();
         let mut inputs: Vec<&str> = argv.iter().map(String::as_str).collect();
         inputs.push(&stdin_text);
@@ -3137,7 +3162,9 @@ impl Engine<'_> {
         audit["program"] = json!(prog.path);
         self.audit.write(audit);
         self.process_observations.push(observation);
-        self.actors.push(identity.clone());
+        if identity != exchange::NO_IDENTITY {
+            self.actors.push(identity.clone());
+        }
         for (bytes, text) in [(&outcome.stdout, &stdout), (&outcome.stderr, &stderr)] {
             if !bytes.is_empty() {
                 self.received.push(exchange::Received {
@@ -3178,7 +3205,8 @@ impl Engine<'_> {
         };
         let read = program::read_back(&home, wanted);
         *self.exchanges.entry(exchange::FILE).or_default() += 1;
-        let identity = self.roster[caller].name.clone();
+        // cxg reads the file itself, with no identity's credential: it belongs to none.
+        let identity = self.credited(caller, false);
         let mut observation = read.clone();
         if let Some(o) = observation.as_object_mut() {
             o.remove("text");
@@ -3887,6 +3915,10 @@ impl Engine<'_> {
     }
 
     async fn check_liveness(&mut self) {
+        // A liveness path is an HTTP path on the target; a program target has none to ask.
+        if self.run.program.is_some() {
+            return;
+        }
         for i in 0..self.roster.len() {
             let member = &self.roster[i];
             if member.anonymous || member.dead.is_some() {
@@ -4144,19 +4176,10 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
     // a supplied kit that fails the gate is refused, never run.
     let store = AuthStore::new(run.auth_dir.clone());
     let mut usable: Vec<String> = Vec::new();
-    // A saved profile is a web identity; a program target runs as the operator's own user.
-    if run.program.is_some() && !run.auth.is_empty() {
-        println!(
-            "[auth] a program target runs without web identities; --auth {} is not used",
-            run.auth.join(",")
-        );
-    }
-    let names: &[String] = if run.program.is_some() {
-        &[]
-    } else {
-        &run.auth
-    };
-    for name in names {
+    // A program target runs as the operator's own user. An identity reaches it only as the
+    // bearer token cxg puts in place of __CXG_TOKEN__, and a run counts for the identity only
+    // then (`Engine::cli_run`).
+    for name in &run.auth {
         if !usable.contains(name) && store.load(name).is_ok_and(|p| p.kind == "storage_state") {
             usable.push(name.clone());
         }
@@ -5340,9 +5363,21 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
             "cxg.{} talks to a network host, and this run's target is the program {}; drive it with cxg.cli.run",
             py_str(&msg["op"]), engine.run.target)})
     } else if msg["op"] == "cli_run" {
-        match engine.cli_run(id, runner, &msg["args"]).await {
-            Ok(result) => json!({"rpc": rpc, "result": result}),
-            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        let idx = match &msg["idx"] {
+            Value::Null => Some(runner),
+            v => v
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < engine.roster.len()),
+        };
+        match idx {
+            None => {
+                json!({"rpc": rpc, "error": format!("cxg.cli.runAs: no profile at index {}", msg["idx"]), "name": "RangeError"})
+            }
+            Some(idx) => match engine.cli_run(id, idx, &msg["args"]).await {
+                Ok(result) => json!({"rpc": rpc, "result": result}),
+                Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+            },
         }
     } else if msg["op"] == "file_read" {
         match engine.file_read(id, runner, &msg["path"]) {
