@@ -197,6 +197,41 @@ async function sendWs(primitive, idx, url, opts, argc) {
   return await call('ws', { idx, args: Object.assign({}, opts || {}, { url }) });
 }
 
+// cxg.socket: raw bytes on a TCP, TLS or UDP socket cxg holds. Data is a Latin-1 string, a
+// byte array, a typed array, an ArrayBuffer, {base64} or {hex}; opts are host, port, tls,
+// alpn, udp and readTimeoutMs.
+function socketBytes(value) {
+  if (ArrayBuffer.isView(value)) return Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+  if (value instanceof ArrayBuffer) return Array.from(new Uint8Array(value));
+  return value;
+}
+async function sendSocket(primitive, socketOp, idx, first, opts, argc) {
+  const asCall = primitive.endsWith('As');
+  const fail = (reason) => {
+    const error = new TypeError(primitive + ': ' + reason);
+    error.name = 'CxgPrimitiveArgumentError';
+    throw error;
+  };
+  if (argc > (asCall ? 3 : 2)) fail('too many arguments');
+  if (asCall && (!Number.isInteger(idx) || idx < 0)) fail('idx must be a non-negative integer');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('options must be an object');
+  }
+  const args = Object.assign({}, opts || {});
+  if (socketOp === 'send') {
+    args.data = socketBytes(first);
+  } else {
+    if (!Array.isArray(first)) fail('ops must be an array of steps');
+    args.ops = first.map((step) => {
+      if (!step || typeof step !== 'object') return step;
+      const copy = Object.assign({}, step);
+      for (const key of ['send', 'readUntil']) if (key in copy) copy[key] = socketBytes(copy[key]);
+      return copy;
+    });
+  }
+  return await call('socket', { idx, socket_op: socketOp, args });
+}
+
 // cxg.cli and cxg.file: a program target (cli://<binary>). cxg runs the declared binary itself,
 // in a home it made for this kit, and records how each run ended; file.read reads back from
 // that home only.
@@ -266,6 +301,12 @@ const cxg = {
   race: (requests, opts) => sendRace(null, requests, opts),
   raceAs: (idx, requests, opts) => sendRace(idx, requests, opts),
   oast: cxgOast,
+  socket: {
+    send: function (data, opts) { return sendSocket('cxg.socket.send', 'send', null, data, opts, arguments.length); },
+    sendAs: function (idx, data, opts) { return sendSocket('cxg.socket.sendAs', 'send', idx, data, opts, arguments.length); },
+    exchange: function (ops, opts) { return sendSocket('cxg.socket.exchange', 'exchange', null, ops, opts, arguments.length); },
+    exchangeAs: function (idx, ops, opts) { return sendSocket('cxg.socket.exchangeAs', 'exchange', idx, ops, opts, arguments.length); },
+  },
   ws: {
     exchange: function (url, opts) { return sendWs('cxg.ws.exchange', null, url, opts, arguments.length); },
     exchangeAs: function (idx, url, opts) { return sendWs('cxg.ws.exchangeAs', idx, url, opts, arguments.length); },

@@ -12,6 +12,10 @@
 pub const HTTP: &str = "http";
 /// A WebSocket exchange cxg held (`cxg.ws`).
 pub const WEBSOCKET: &str = "websocket";
+/// A TCP or TLS socket cxg held (`cxg.socket`).
+pub const SOCKET: &str = "socket";
+/// UDP datagrams cxg sent and received (`cxg.socket` with `udp: true`).
+pub const DATAGRAM: &str = "udp";
 /// A run of a program target (`cxg.cli.run`): its stdout and stderr.
 pub const CLI: &str = "cli";
 /// A file cxg read back from a program target's home (`cxg.file.read`).
