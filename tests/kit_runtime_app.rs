@@ -56,6 +56,10 @@ fn serve_notes() -> u16 {
                 let user = TOKENS.iter().find(|(_, t)| *t == bearer).map(|(n, _)| *n);
                 let note = "owner=alice diary=alice-diary-5512";
                 let (status, ctype, body) = if path.starts_with("/app") {
+                    // Slow on purpose: until the page arrives the window shows `about:blank`,
+                    // whose empty document already reads `complete`. A launch that took that
+                    // for the app's own page evaluates where `notesApi` does not exist.
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
                     ("200 OK", "text/html", PAGE.to_string())
                 } else if path == "/notes/alice-1" {
                     match user {

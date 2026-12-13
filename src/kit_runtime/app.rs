@@ -292,9 +292,13 @@ fn complete_body(raw: &[u8]) -> Option<&[u8]> {
     raw.get(end + 4..end + 4 + length)
 }
 
-/// Whether the window has finished loading.
+/// Whether the window has finished loading. A new window starts on `about:blank`, whose
+/// empty document is already `complete` before the app's own page has been navigated to,
+/// so a window still showing it has not loaded yet: an evaluation run then lands in the
+/// blank document, or in the one that replaces it mid-call, and the app's code is absent.
 async fn ready(page: &str) -> Result<(), String> {
-    match cdp_evaluate(page, "document.readyState", Duration::from_secs(3)).await {
+    const STATE: &str = "location.href === 'about:blank' ? 'blank' : document.readyState";
+    match cdp_evaluate(page, STATE, Duration::from_secs(3)).await {
         Ok(Evaluated::Value(v)) if v == "complete" => Ok(()),
         Ok(Evaluated::Value(v)) => Err(format!("the window is {}", value_text(&v))),
         Ok(Evaluated::Threw(e)) => Err(e),
