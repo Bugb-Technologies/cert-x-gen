@@ -163,6 +163,26 @@ pub fn canonical(name: &str) -> String {
         "frontend" | "xss_reflected" | "reflected_xss" | "xss_stored" | "stored_xss" | "xss_r"
         | "xss_s" => "xss",
         "sqli" | "sql_injection_blind" | "blind_sqli" | "sqli_blind" => "sql_injection",
+        "tls_verification_disabled"
+        | "insecure_tls"
+        | "tls_skip_verify"
+        | "certificate_validation"
+        | "missing_certificate_validation" => "improper_certificate_validation",
+        "world_readable_secret"
+        | "insecure_permissions"
+        | "insecure_credential_storage"
+        | "world_readable_config" => "insecure_file_permissions",
+        "memory_corruption"
+        | "buffer_overflow"
+        | "heap_overflow"
+        | "stack_buffer_overflow"
+        | "use_after_free"
+        | "double_free"
+        | "out_of_bounds_read"
+        | "out_of_bounds_write" => "memory_safety",
+        "dos" | "hang" | "resource_exhaustion" | "uncontrolled_resource_consumption" => {
+            "denial_of_service"
+        }
         "cmd_injection" | "command_inj" | "os_command_injection" | "rce" => "command_injection",
         "file_inclusion"
         | "lfi"
@@ -609,6 +629,7 @@ pub fn is_cross_identity(class: &str) -> bool {
 /// The classes whose `mutator.py` predicate is ported here.
 fn ported(class: &str) -> bool {
     CROSS_IDENTITY_CLASSES.contains(&class)
+        || PROGRAM_CLASSES.contains(&class)
         || matches!(
             class,
             "auth_api"
@@ -1236,6 +1257,212 @@ fn race_proof(ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
     )
 }
 
+/// Classes proven from what cxg observed of a program target or its canary, not from HTTP.
+pub const PROGRAM_CLASSES: &[&str] = &[
+    "improper_certificate_validation",
+    "insecure_file_permissions",
+    "memory_safety",
+    "denial_of_service",
+];
+
+/// `_cxg_process`: every run of the program target in the dispatch, as cxg observed it.
+pub const PROCESS_KEY: &str = "_cxg_process";
+/// `_cxg_files`: every file cxg read back from the program's home in the dispatch.
+pub const FILES_KEY: &str = "_cxg_files";
+/// `_cxg_stored_secret`: the files cxg read back that hold a secret its canary served.
+pub const STORED_SECRET_KEY: &str = "_cxg_stored_secret";
+
+fn stamped(ev: &Map<String, Value>, key: &str) -> Vec<Map<String, Value>> {
+    match ev.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|i| i.as_object().cloned())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A run that ended the way only a memory error ends a process: a sanitizer report cxg read
+/// on stderr (one no input carried), or SIGSEGV/SIGBUS.
+fn memory_error(run: &Map<String, Value>) -> Option<String> {
+    if let Some(s) = run.get("sanitizer").and_then(Value::as_object) {
+        return Some(format!(
+            "{} reported: {}",
+            field_str(s, "runtime"),
+            field_str(s, "line")
+        ));
+    }
+    if is_true(run, "memory_fault") {
+        return Some(format!(
+            "the process was killed by {}",
+            field_shown(run, "signal_name")
+        ));
+    }
+    None
+}
+
+/// A run that ended on its own, with an exit code and no signal, report or timeout.
+fn clean_run(run: &Map<String, Value>) -> bool {
+    run.get("exit_code")
+        .is_some_and(|c| c.is_i64() || c.is_u64())
+        && run.get("signal").is_none_or(Value::is_null)
+        && run.get("sanitizer").is_none_or(Value::is_null)
+        && !is_true(run, "timed_out")
+}
+
+// @comment -- "A program-target class is proven only from the engine's own stamps: runs cxg started and watched end, files cxg read back from the home it made, and callbacks its own canary received. A crash or a hang counts only beside a run of the same program that ended cleanly, so a binary that fails on every input proves nothing about the input."
+fn program_proof(class: &str, ev: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
+    let runs = stamped(ev, PROCESS_KEY);
+    match class {
+        "memory_safety" => {
+            let fault = runs
+                .iter()
+                .find_map(|r| memory_error(r).map(|why| (r, why)));
+            let control = runs.iter().find(|r| clean_run(r));
+            match (fault, control) {
+                (Some((run, why)), Some(control)) => (
+                    ProofStatus::Proven,
+                    format!(
+                        "cxg ran the program and observed a memory error on call {}: {why}; call {} of the same program ended cleanly (exit {}), so the input caused it",
+                        field_shown(run, "call"), field_shown(control, "call"), field_shown(control, "exit_code")
+                    ),
+                    "payload",
+                ),
+                (Some(_), None) => (
+                    ProofStatus::Unverified,
+                    "cxg observed a memory error, but no run of the program ended cleanly to show the input, not the build or the environment, caused it; add a benign control run".into(),
+                    "payload",
+                ),
+                (None, _) if runs.is_empty() => (
+                    ProofStatus::Unverified,
+                    "cxg ran no program in this probe, so it observed nothing about memory safety".into(),
+                    "payload",
+                ),
+                (None, _) => (
+                    ProofStatus::Unverified,
+                    "no run cxg observed ended in a sanitizer report or a memory-fault signal (SIGSEGV, SIGBUS); an exit code or an abort alone is not a memory error".into(),
+                    "payload",
+                ),
+            }
+        }
+        "denial_of_service" => {
+            let hung = runs.iter().find(|r| is_true(r, "timed_out"));
+            let control = hung.and_then(|h| {
+                let limit = h.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0);
+                runs.iter().find(|r| {
+                    clean_run(r)
+                        && r.get("duration_ms")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|d| d < limit)
+                })
+            });
+            match (hung, control) {
+                (Some(h), Some(c)) => (
+                    ProofStatus::Proven,
+                    format!(
+                        "cxg killed call {} after {} ms with no exit, while call {} of the same program finished in {} ms",
+                        field_shown(h, "call"), field_shown(h, "timeout_ms"), field_shown(c, "call"), field_shown(c, "duration_ms")
+                    ),
+                    "payload",
+                ),
+                (Some(_), None) => (
+                    ProofStatus::Unverified,
+                    "a run hung, but no run of the program finished inside that limit to show the input, not the environment, caused it; add a benign control run".into(),
+                    "payload",
+                ),
+                (None, _) => (
+                    ProofStatus::Unverified,
+                    "no run cxg observed reached its deadline; the program answered every input".into(),
+                    "payload",
+                ),
+            }
+        }
+        "insecure_file_permissions" => {
+            let Some(record) = ev.get(STORED_SECRET_KEY).and_then(Value::as_object) else {
+                return (
+                    ProofStatus::Unsupported,
+                    "no secret was staged on cxg's canary (cxg.oast.reply with __CXG_SECRET__), so nothing ties a stored file to what the program received".into(),
+                    "environment",
+                );
+            };
+            let stored = stamped(record, "files");
+            if let Some(f) = stored
+                .iter()
+                .find(|f| is_true(f, "other_readable") || is_true(f, "group_readable"))
+            {
+                return (
+                    ProofStatus::Proven,
+                    format!(
+                        "cxg's canary served the program a secret cxg minted, and cxg read it back from {} in the program's home with mode {}: users other than its owner can read the stored secret",
+                        field_repr(f, "path"), field_shown(f, "mode")
+                    ),
+                    "payload",
+                );
+            }
+            if let Some(f) = stored.first() {
+                return (
+                    ProofStatus::Unverified,
+                    format!(
+                        "the program stored the secret cxg's canary served in {} with mode {}, readable by its owner only",
+                        field_repr(f, "path"), field_shown(f, "mode")
+                    ),
+                    "payload",
+                );
+            }
+            (
+                ProofStatus::Unverified,
+                "no file cxg read back from the program's home held the secret cxg's canary served (or the canary never served it)".into(),
+                "payload",
+            )
+        }
+        _ => {
+            // improper_certificate_validation: a request cxg's TLS canary received.
+            let oast = ev
+                .get("oast")
+                .and_then(Value::as_object)
+                .filter(|o| o.get("source").and_then(Value::as_str) == Some("cxg-oast-poll"));
+            let Some(oast) = oast else {
+                return (
+                    ProofStatus::Unsupported,
+                    "the probe polled no canary, so cxg has no record of what reached its TLS listener".into(),
+                    "environment",
+                );
+            };
+            if !is_true(oast, "pollable") {
+                return (
+                    ProofStatus::Unsupported,
+                    "the run's canary is not one cxg can read, so a TLS callback could not be observed".into(),
+                    "environment",
+                );
+            }
+            let tls = oast
+                .get("interactions")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_object)
+                        .find(|i| i.get("protocol").and_then(Value::as_str) == Some("https"))
+                });
+            match tls {
+                Some(i) => (
+                    ProofStatus::Proven,
+                    format!(
+                        "a client completed a TLS handshake with cxg's canary, whose certificate was made for this run and is held by no trust store, and sent a request for label {} over it: the client does not verify the server's certificate",
+                        field_repr(i, "label")
+                    ),
+                    "payload",
+                ),
+                None => (
+                    ProofStatus::Unverified,
+                    "no request reached cxg's TLS canary; a client that verifies certificates aborts the handshake, so nothing here shows verification is off".into(),
+                    "payload",
+                ),
+            }
+        }
+    }
+}
+
 /// The engine's proof for one finding (`mutator.proof_of`). Ported predicates run; a class
 /// whose predicate is not ported yet reads as unsupported, so it can never be promoted.
 fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str) {
@@ -1260,6 +1487,7 @@ fn proof_of(finding: &Map<String, Value>) -> (ProofStatus, String, &'static str)
         }
         "sql_injection" => sqli_proof(&ev),
         "race_condition" => race_proof(&ev),
+        c if PROGRAM_CLASSES.contains(&c) => program_proof(c, &ev),
         c if super::class_oracle::key_for_class(c).is_some() => class_proof(c, &ev),
         _ => (
             ProofStatus::Unsupported,
@@ -1729,6 +1957,22 @@ fn finish(
             "environment",
         );
     }
+    // A program-target class is never refuted by its kit: not seeing a crash, a hang, a TLS
+    // callback or a readable secret in one run says only that this run did not see it.
+    let class = finding
+        .get("vuln_class")
+        .and_then(Value::as_str)
+        .map(canonical)
+        .unwrap_or_default();
+    if verdict.kind == "refuted" && PROGRAM_CLASSES.contains(&class.as_str()) {
+        return Verdict::new(
+            "inconclusive_refusal",
+            format!(
+                "cxg does not refute {class} from a program run: the kit reported no finding, and what cxg observed shows only that this run did not trigger it"
+            ),
+            "unknown",
+        );
+    }
     if verdict.kind == "refuted" && !missing_authn && !filtered {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
@@ -1798,6 +2042,115 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify(&f, &ctx).kind, "inconclusive_refusal");
+    }
+
+    fn program_finding(class: &str, evidence: Value) -> Map<String, Value> {
+        let mut ev = evidence;
+        ev["outcome"] = json!("confirmed");
+        obj(json!({"vuln_class": class, "confirmed": true, "evidence": ev}))
+    }
+
+    #[test]
+    fn a_program_crash_or_hang_is_proven_only_beside_a_clean_control_run() {
+        let clean = json!({"call": 1, "exit_code": 0, "signal": null, "timed_out": false, "duration_ms": 5});
+        let segv = json!({"call": 2, "exit_code": null, "signal": 11, "signal_name": "SIGSEGV",
+            "memory_fault": true, "timed_out": false, "duration_ms": 5});
+        let abort = json!({"call": 2, "exit_code": null, "signal": 6, "signal_name": "SIGABRT",
+            "memory_fault": false, "timed_out": false, "duration_ms": 5});
+        let asan = json!({"call": 2, "exit_code": 1, "signal": null, "timed_out": false, "duration_ms": 5,
+            "sanitizer": {"runtime": "AddressSanitizer", "line": "ERROR: AddressSanitizer: heap-buffer-overflow"}});
+        let proof = |class: &str, runs: Vec<&Value>| {
+            classify(
+                &program_finding(class, json!({PROCESS_KEY: runs})),
+                &Context::default(),
+            )
+            .proof_status
+        };
+        // The alias resolves to memory_safety.
+        assert_eq!(
+            proof("buffer_overflow", vec![&clean, &segv]),
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            proof("memory_safety", vec![&clean, &asan]),
+            ProofStatus::Proven
+        );
+        assert_eq!(proof("memory_safety", vec![&segv]), ProofStatus::Unverified);
+        assert_eq!(
+            proof("memory_safety", vec![&clean, &abort]),
+            ProofStatus::Unverified
+        );
+        assert_eq!(proof("memory_safety", vec![]), ProofStatus::Unverified);
+
+        let hung = json!({"call": 2, "exit_code": null, "signal": 9, "timed_out": true,
+            "timeout_ms": 1000, "duration_ms": 1000});
+        let slow = json!({"call": 1, "exit_code": 0, "signal": null, "timed_out": false, "duration_ms": 1200});
+        assert_eq!(proof("hang", vec![&clean, &hung]), ProofStatus::Proven);
+        // A control slower than the hang's own limit shows nothing about the input.
+        assert_eq!(
+            proof("denial_of_service", vec![&slow, &hung]),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof("denial_of_service", vec![&clean, &clean]),
+            ProofStatus::Unverified
+        );
+    }
+
+    #[test]
+    fn a_stored_secret_and_a_tls_callback_prove_only_what_cxg_saw() {
+        let file = |mode: &str, other: bool| {
+            json!({STORED_SECRET_KEY: {"secrets_staged": 1, "files": [{"path": ".app/config.json",
+                "mode": mode, "group_readable": other, "other_readable": other, "label": "s"}]}})
+        };
+        let proof = |class: &str, ev: Value| {
+            classify(&program_finding(class, ev), &Context::default()).proof_status
+        };
+        assert_eq!(
+            proof("world_readable_secret", file("0644", true)),
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            proof("insecure_file_permissions", file("0600", false)),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof("insecure_file_permissions", json!({})),
+            ProofStatus::Unsupported
+        );
+
+        let oast = |protocol: &str| {
+            json!({"oast": {"source": "cxg-oast-poll", "pollable": true, "interaction_count": 1,
+                "interactions": [{"label": "t", "protocol": protocol}]}})
+        };
+        assert_eq!(
+            proof("tls_verification_disabled", oast("https")),
+            ProofStatus::Proven
+        );
+        // A plain-HTTP callback says nothing about certificate checks.
+        assert_eq!(
+            proof("improper_certificate_validation", oast("http")),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof("improper_certificate_validation", json!({})),
+            ProofStatus::Unsupported
+        );
+
+        // A kit that saw nothing does not refute the class, even with an entitled control.
+        let quiet = obj(json!({"vuln_class": "tls_skip_verify", "confirmed": false,
+            "evidence": {"outcome": "refuted"}}));
+        let ctx = Context {
+            refusal_control: Some(json!({"control": "a", "attacker": "b"})),
+            ..Default::default()
+        };
+        let v = classify(&quiet, &ctx);
+        assert_eq!(v.kind, "inconclusive_refusal", "{}", v.reason);
+        assert!(
+            v.reason.contains("improper_certificate_validation"),
+            "{}",
+            v.reason
+        );
     }
 
     #[test]

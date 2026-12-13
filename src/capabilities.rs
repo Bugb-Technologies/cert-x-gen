@@ -7,7 +7,8 @@
 //! language with its runtime and whether it is present here, the verdicts a
 //! scan can return and which of them mean "could not test", the target kinds,
 //! oracles, template headers and environment variables a template may rely
-//! on, and the scan flags this build accepts.
+//! on, what the native JS kit runtime offers (its capabilities, its `cxg.*` namespaces and
+//! the target kinds a kit may run against), and the scan flags this build accepts.
 //!
 //! It contacts no target and writes nothing. The only processes it starts are
 //! the installed language runtimes, asked for their version.
@@ -91,6 +92,20 @@ pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_IDENTITIES",
     "CERT_X_GEN_PROXY",
 ];
+
+/// What the native JS kit runtime offers: the `@requires_capability` values it can honour,
+/// the `cxg.*` namespaces it implements, the target kinds a kit can run against, and the
+/// classes proven from what cxg watched a program target do rather than from HTTP.
+pub fn kit_runtime() -> Value {
+    use crate::kit_runtime::{kit, triage};
+    json!({
+        "capabilities": kit::NATIVE_CAPABILITIES,
+        "namespaces": kit::NATIVE_NAMESPACES,
+        "target_kinds": ["http", "https", "cli"],
+        "program_target_classes": triage::PROGRAM_CLASSES,
+        "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
+    })
+}
 
 /// Kinds of credential `bravos-cxg auth` can hold for an identity.
 pub const AUTH_PROVIDERS: &[&str] = &["headers", "bearer", "cookies", "storage_state"];
@@ -183,6 +198,7 @@ pub async fn collect(commands: Vec<String>, scan_flags: Vec<String>) -> Value {
         "template_headers": TEMPLATE_HEADERS,
         "template_env": TEMPLATE_ENV,
         "auth_providers": AUTH_PROVIDERS,
+        "kit_runtime": kit_runtime(),
         "commands": commands,
         "scan_flags": scan_flags,
     })
@@ -263,5 +279,19 @@ mod tests {
         assert_eq!(yaml["language"], "yaml");
         assert_eq!(yaml["available"], true);
         assert!(render_text(&report).contains("template contract v1"));
+        let kits = &report["kit_runtime"];
+        for cap in ["websocket", "cli", "file"] {
+            assert!(
+                kits["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(cap)),
+                "{kits:#}"
+            );
+        }
+        assert!(kits["target_kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cli")));
     }
 }

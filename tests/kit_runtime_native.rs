@@ -2103,3 +2103,210 @@ fn an_unknown_kit_runtime_is_refused() {
         "{output:?}"
     );
 }
+
+/// A fake command-line client with a desktop client's flaws, each picked by an argument:
+/// `login <server> insecure|verify <mode>` fetches `<server>/api/login` with or without
+/// certificate checks and saves the answer to `~/.app/config.json` with `<mode>`; `parse`
+/// dies of SIGSEGV on a long input and `parse-checked` refuses it with exit 1; `wait` hangs
+/// on a long input.
+const FAKE_CLIENT: &str = r#"#!/bin/sh
+cmd="$1"; shift
+case "$cmd" in
+  login)
+    if [ "$2" = insecure ]; then k=-k; else k=; fi
+    body=$(curl -sf $k "$1/api/login") || { echo "login failed" >&2; exit 2; }
+    mkdir -p "$HOME/.app"
+    printf '%s' "$body" > "$HOME/.app/config.json"
+    chmod "$3" "$HOME/.app/config.json"
+    echo "logged in"
+    ;;
+  parse)
+    case "$1" in *AAAAAAAA*) kill -SEGV $$ ;; esac
+    echo parsed
+    ;;
+  parse-checked)
+    case "$1" in *AAAAAAAA*) echo "input too long" >&2; exit 1 ;; esac
+    echo parsed
+    ;;
+  wait)
+    case "$1" in *AAAAAAAA*) sleep 30 ;; esac
+    echo done
+    ;;
+esac
+"#;
+
+fn program_kit(id: &str, class: &str, body: &str) -> String {
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: {class}
+// @requires_auth_count: 0
+async function cxgProbe(cxg) {{
+{body}
+  return [{{id: '{id}', vuln_class: '{class}', confirmed: true, endpoint: 'cli',
+    description: '{id}', evidence: {{outcome: 'confirmed'}}}}];
+}}
+"#
+    )
+}
+
+/// Every proof here is something cxg itself watched: the client's TLS handshake on cxg's own
+/// listener, a secret cxg minted landing in a file the client left readable, a run that died
+/// of a signal or outlived its timeout beside a clean control run. The same claims against a
+/// client without the flaw stay unproven, whatever the kit says.
+#[test]
+fn a_program_target_is_proven_by_what_cxg_saw_it_do() {
+    if Command::new("node").arg("--version").output().is_err()
+        || Command::new("curl").arg("--version").output().is_err()
+    {
+        eprintln!("skipped: node or curl is not installed");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&kits).unwrap();
+    let app = home.path().join("client.sh");
+    fs::write(&app, FAKE_CLIENT).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let login = |label: &str, tls: &str, mode: &str| {
+        format!(
+            r#"  await cxg.oast.reply('{label}', {{body: '{{"token":"__CXG_SECRET__"}}'}});
+  const run = await cxg.cli.run({{args: ['login', cxg.oast.url('{label}', 'https'), '{tls}', '{mode}']}});
+  await cxg.oast.poll('{label}', {{timeoutMs: 2000}});
+  if (run.exit_code === 0) {{
+    const saved = await cxg.file.read('.app/config.json');
+    if (saved.text.includes('cxgsecret')) throw new Error('the kit saw the minted secret');
+  }}"#
+        )
+    };
+    let crash = |cmd: &str| {
+        format!(
+            r#"  await cxg.cli.run({{args: ['{cmd}', 'hello']}});
+  await cxg.cli.run({{args: ['{cmd}', 'A'.repeat(4096)]}});"#
+        )
+    };
+    let kits_src = [
+        (
+            "tls-insecure",
+            "improper_certificate_validation",
+            login("t1", "insecure", "600"),
+        ),
+        (
+            "tls-verified",
+            "improper_certificate_validation",
+            login("t2", "verify", "600"),
+        ),
+        (
+            "store-0644",
+            "insecure_file_permissions",
+            login("s1", "insecure", "644"),
+        ),
+        (
+            "store-0600",
+            "insecure_file_permissions",
+            login("s2", "insecure", "600"),
+        ),
+        ("crash-segv", "memory_safety", crash("parse")),
+        ("crash-checked", "memory_safety", crash("parse-checked")),
+        (
+            "hang",
+            "denial_of_service",
+            r#"  await cxg.cli.run({args: ['wait', 'hello'], timeoutMs: 1500});
+  await cxg.cli.run({args: ['wait', 'A'.repeat(4096)], timeoutMs: 1500});"#
+                .to_string(),
+        ),
+        (
+            "no-hang",
+            "denial_of_service",
+            r#"  await cxg.cli.run({args: ['wait', 'hello'], timeoutMs: 1500});
+  await cxg.cli.run({args: ['wait', 'hi'], timeoutMs: 1500});"#
+                .to_string(),
+        ),
+    ];
+    for (id, class, body) in &kits_src {
+        fs::write(kits.join(format!("{id}.js")), program_kit(id, class, body)).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home.path())
+        .env("CERT_X_GEN_HOME", home.path())
+        .env("HOME", home.path())
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args(["--disable-update-check", "scan", "--scope"])
+        .arg(format!("cli://{}", app.display()))
+        .arg("--template-dir")
+        .arg(&kits)
+        .arg("--session-dir")
+        .arg(home.path().join("sess"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.path().join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let find = |id: &str| -> Value {
+        ["confirmed_findings", "ambiguous", "refuted"]
+            .iter()
+            .filter_map(|l| report[l].as_array())
+            .flatten()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is in no ledger: {report:#} {output:?}"))
+    };
+    let proven = |id: &str| find(id)["proof_status"] == "proven";
+
+    // TLS: the insecure client finished a handshake on cxg's listener; the verifying one did not.
+    let tls = find("tls-insecure");
+    assert!(proven("tls-insecure"), "{tls:#}");
+    assert_eq!(
+        tls["evidence"]["oast"]["interactions"][0]["protocol"],
+        "https"
+    );
+    assert!(!proven("tls-verified"), "{:#}", find("tls-verified"));
+
+    // Storage: the served secret sits in a group- and other-readable file; 0600 does not prove it.
+    let stored = find("store-0644");
+    assert!(proven("store-0644"), "{stored:#}");
+    let file = &stored["evidence"]["_cxg_stored_secret"]["files"][0];
+    assert_eq!(file["mode"], "0644", "{stored:#}");
+    assert_eq!(file["path"], ".app/config.json");
+    assert!(!stored.to_string().contains("cxgsecret"), "{stored:#}");
+    assert!(!proven("store-0600"), "{:#}", find("store-0600"));
+
+    // A crash cxg watched, beside a clean run of the same program.
+    let segv = find("crash-segv");
+    assert!(proven("crash-segv"), "{segv:#}");
+    let runs = segv["evidence"]["_cxg_process"].as_array().unwrap();
+    assert_eq!(runs[1]["signal_name"], "SIGSEGV", "{segv:#}");
+    assert_eq!(runs[1]["memory_fault"], true);
+    assert!(!proven("crash-checked"), "{:#}", find("crash-checked"));
+
+    // A hang: the long input outlived its timeout while the control returned in time.
+    let hang = find("hang");
+    assert!(proven("hang"), "{hang:#}");
+    assert_eq!(
+        hang["evidence"]["_cxg_process"][1]["timed_out"], true,
+        "{hang:#}"
+    );
+    assert!(!proven("no-hang"), "{:#}", find("no-hang"));
+
+    // Every run and read-back is in the audit log, against the program cxg was given.
+    let audit = audit_rows(&session);
+    let runs = audit.iter().filter(|r| r["_event"] == "cli_run").count();
+    assert_eq!(runs, 12, "{audit:#?}");
+    assert!(audit
+        .iter()
+        .filter(|r| r["_event"] == "cli_run")
+        .all(|r| r["program"] == json_path(&app)));
+}
+
+fn json_path(p: &std::path::Path) -> Value {
+    Value::from(p.to_string_lossy().into_owned())
+}

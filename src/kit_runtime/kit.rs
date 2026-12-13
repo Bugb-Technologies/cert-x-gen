@@ -45,6 +45,8 @@ static NAMESPACES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (namespace(&["sse"]), "sse"),
         (namespace(&["frame"]), "dom_frame"),
         (namespace(&["grpc"]), "grpc"),
+        (namespace(&["cli"]), CLI_CAPABILITY),
+        (namespace(&["file"]), FILE_CAPABILITY),
     ]
 });
 
@@ -77,14 +79,23 @@ pub const BRIDGE_NAMESPACES: &[&str] = &[
     "oracle",
     "socket",
     "artifacts",
+    "cli",
+    "file",
 ];
 
+/// `cxg.cli`: run the program target.
+pub const CLI_CAPABILITY: &str = "cli";
+/// `cxg.file`: read back what the program target left in its home.
+pub const FILE_CAPABILITY: &str = "file";
+
 /// The capabilities the native runtime offers today.
-pub const NATIVE_CAPABILITIES: &[&str] = &["http", "http_raw", "websocket"];
+pub const NATIVE_CAPABILITIES: &[&str] = &["http", "http_raw", "websocket", "cli", "file"];
 
 /// The bridge namespaces the native runner implements. Every other one in
 /// `BRIDGE_NAMESPACES` is stubbed, and a kit that names one is skipped before it runs.
-pub const NATIVE_NAMESPACES: &[&str] = &["raw", "rawAs", "sqli", "oracle", "race", "oast", "ws"];
+pub const NATIVE_NAMESPACES: &[&str] = &[
+    "raw", "rawAs", "sqli", "oracle", "race", "oast", "ws", "cli", "file",
+];
 
 /// One matcher per bridge namespace, built the way the capability matchers are.
 static BRIDGE_USES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {

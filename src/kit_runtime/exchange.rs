@@ -12,6 +12,10 @@
 pub const HTTP: &str = "http";
 /// A WebSocket exchange cxg held (`cxg.ws`).
 pub const WEBSOCKET: &str = "websocket";
+/// A run of a program target (`cxg.cli.run`): its stdout and stderr.
+pub const CLI: &str = "cli";
+/// A file cxg read back from a program target's home (`cxg.file.read`).
+pub const FILE: &str = "file";
 
 /// One part of what one identity received.
 #[derive(Debug, Clone, PartialEq, Eq)]

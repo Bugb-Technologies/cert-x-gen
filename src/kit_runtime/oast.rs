@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
 type Result<T> = std::result::Result<T, String>;
@@ -156,7 +156,9 @@ pub fn automatic(target: &str, kit_plants_canary: bool) -> Automatic {
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_default();
-    if loopback_host(&host) {
+    // A program target (`cli://`) runs on this machine, as cxg's own child.
+    let local_program = target.starts_with("cli:");
+    if local_program || loopback_host(&host) {
         return Automatic::Listener {
             config: OastConfig::Listener {
                 spec: "127.0.0.1".into(),
@@ -304,6 +306,9 @@ pub struct Session {
     pub url_mode: UrlMode,
     /// Whether cxg can read callbacks back
     pub pollable: bool,
+    /// The listener's TLS port (`advertise:port`), behind a certificate made for this run that
+    /// no trust store holds; `None` when there is no listener or it could not start.
+    pub tls_host: Option<String>,
     listener: Option<Listener>,
     interactsh: Option<Interactsh>,
     seen: HashSet<Interaction>,
@@ -317,6 +322,7 @@ impl Session {
             reason,
             url_mode: UrlMode::Subdomain,
             pollable: false,
+            tls_host: None,
             listener: None,
             interactsh: None,
             seen: HashSet::new(),
@@ -428,6 +434,17 @@ impl Session {
         }));
         let mut tasks = vec![tokio::spawn(serve_http(tcp, state.clone()))];
         let mut reason = format!("built-in OAST listener on http://{host} — {}", plan.reason);
+        let mut tls_host = None;
+        match tls_listener(&plan.bind_host, &plan.advertise_host).await {
+            Ok((tls, acceptor)) => {
+                let port = tls.local_addr().map(|a| a.port()).unwrap_or(0);
+                let at = format!("{}:{port}", plan.advertise_host);
+                reason = format!("{reason}; TLS on https://{at} with a certificate made for this run, which no trust store holds");
+                tasks.push(tokio::spawn(serve_https(tls, acceptor, state.clone())));
+                tls_host = Some(at);
+            }
+            Err(e) => reason = format!("{reason}; TLS listener not started ({e})"),
+        }
         if dns {
             match UdpSocket::bind((plan.bind_host.as_str(), DEFAULT_DNS_PORT)).await {
                 Err(e) => {
@@ -455,6 +472,7 @@ impl Session {
             reason,
             url_mode: UrlMode::Path,
             pollable: true,
+            tls_host,
             listener: Some(Listener { state, tasks }),
             interactsh: None,
             seen: HashSet::new(),
@@ -509,6 +527,93 @@ impl Session {
         Ok(record.as_object().cloned().unwrap_or_default())
     }
 
+    /// Stage the answer the listener gives a callback under `label`: `{status, headers, body}`.
+    /// `__CXG_SECRET__` in the body or a header value is replaced by a value cxg mints here
+    /// and returns only to the engine (the second element), never to the kit: the only way it
+    /// reaches the target is in the canary's answer, so finding it later in what the target
+    /// stored shows the target kept what the canary sent it. `{}` when there is no listener.
+    pub fn reply(&self, label: &str, spec: &Value) -> Result<(Map<String, Value>, Option<String>)> {
+        let Some(listener) = &self.listener else {
+            return Ok((Map::new(), None));
+        };
+        let label = normalize_label(label);
+        let status = match spec.get("status") {
+            None | Some(Value::Null) => 200,
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(code @ 100..=599) => code,
+                _ => return Err("reply status must be an HTTP status code".into()),
+            },
+            _ => return Err("reply status must be an HTTP status code".into()),
+        };
+        let body = match spec.get("body") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(b)) => b.clone(),
+            Some(other) => other.to_string(),
+        };
+        let mut headers = Vec::new();
+        if let Some(h) = spec.get("headers").filter(|h| !h.is_null()) {
+            let Some(map) = h.as_object() else {
+                return Err("reply headers must be an object".into());
+            };
+            for (k, v) in map {
+                let v = match v {
+                    Value::String(v) => v.clone(),
+                    other => other.to_string(),
+                };
+                let clean = |t: &str| {
+                    !t.is_empty() && t.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
+                };
+                if !clean(k) || k.contains(':') || !(v.is_empty() || clean(&v)) {
+                    return Err("reply header names and values must be printable ASCII".into());
+                }
+                headers.push((k.clone(), v));
+            }
+        }
+        let wants_secret = body.contains(SECRET_PLACEHOLDER)
+            || headers.iter().any(|(_, v)| v.contains(SECRET_PLACEHOLDER));
+        let secret =
+            wants_secret.then(|| format!("cxgsecret{}", hex::encode(random_bytes::<16>())));
+        let fill = |t: &str| match &secret {
+            Some(sec) => t.replace(SECRET_PLACEHOLDER, sec),
+            None => t.to_string(),
+        };
+        let staged = StagedReply {
+            status: status as u16,
+            headers: headers.iter().map(|(k, v)| (k.clone(), fill(v))).collect(),
+            body: fill(&body),
+        };
+        let mut state = listener.state.lock().expect("oast listener state");
+        if state.closed {
+            return Ok((Map::new(), None));
+        }
+        state.replies.insert(label.clone(), staged);
+        let mut record = Map::new();
+        record.insert("label".into(), json!(label));
+        record.insert(
+            "url".into(),
+            json!(format!("http://{}/{label}", state.host)),
+        );
+        if let Some(tls) = &self.tls_host {
+            record.insert("tls_url".into(), json!(format!("https://{tls}/{label}")));
+        }
+        record.insert("status".into(), json!(status));
+        record.insert("secret_minted".into(), json!(secret.is_some()));
+        Ok((record, secret))
+    }
+
+    /// How many callbacks under `label` the listener answered with its staged reply.
+    pub fn replies_served(&self, label: &str) -> u64 {
+        self.listener.as_ref().map_or(0, |l| {
+            l.state
+                .lock()
+                .expect("oast listener state")
+                .served
+                .get(&normalize_label(label))
+                .copied()
+                .unwrap_or(0)
+        })
+    }
+
     /// `interactsh_session`: register with the first server that accepts.
     async fn interactsh(candidates: &[String], token: &str) -> Self {
         let client = match reqwest::Client::builder()
@@ -535,6 +640,7 @@ impl Session {
                         ),
                         url_mode: UrlMode::Subdomain,
                         pollable: true,
+                        tls_host: None,
                         listener: None,
                         interactsh: Some(source),
                         seen: HashSet::new(),
@@ -770,8 +876,21 @@ struct ListenerState {
     redirect_location: Option<String>,
     redirect_status: i64,
     redirects: HashMap<String, Value>,
+    replies: HashMap<String, StagedReply>,
+    served: HashMap<String, u64>,
     dns_seen: HashSet<String>,
 }
+
+/// What `cxg.oast.reply` staged for one label.
+#[derive(Debug, Clone)]
+struct StagedReply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// Stands for the secret cxg mints for a staged reply (`Session::reply`).
+pub const SECRET_PLACEHOLDER: &str = "__CXG_SECRET__";
 
 impl ListenerState {
     fn record(&mut self, iv: Interaction) {
@@ -792,14 +911,68 @@ async fn serve_http(tcp: TcpListener, state: Arc<Mutex<ListenerState>>) {
         let Ok((stream, peer)) = tcp.accept().await else {
             continue;
         };
-        tokio::spawn(answer_http(stream, peer, state.clone()));
+        tokio::spawn(answer_http(stream, peer, state.clone(), "http"));
+    }
+}
+
+// @comment -- "The TLS listener's certificate is generated in memory for each run and never written to disk or handed to a kit, so no client can have been told to trust it: a request that arrives over it came from a client that completed the handshake without verifying the server, which is what the improper-certificate-validation proof reads (protocol https)."
+/// The canary's TLS socket, with a certificate made now for `advertise` and `localhost`.
+async fn tls_listener(
+    bind: &str,
+    advertise: &str,
+) -> std::result::Result<(TcpListener, tokio_rustls::TlsAcceptor), String> {
+    use tokio_rustls::rustls;
+    let names = vec![advertise.to_string(), "localhost".to_string()];
+    let made = rcgen::generate_simple_self_signed(names).map_err(|e| e.to_string())?;
+    let cert = made.cert.der().clone();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        made.signing_key.serialize_der(),
+    ));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .map_err(|e| e.to_string())?;
+    let tcp = TcpListener::bind((bind, 0))
+        .await
+        .map_err(|e| format!("could not bind {bind}:<ephemeral>: {e}"))?;
+    Ok((tcp, tokio_rustls::TlsAcceptor::from(Arc::new(config))))
+}
+
+async fn serve_https(
+    tcp: TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    state: Arc<Mutex<ListenerState>>,
+) {
+    loop {
+        let Ok((stream, peer)) = tcp.accept().await else {
+            continue;
+        };
+        let acceptor = acceptor.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            // A client that verifies the certificate aborts here; nothing is recorded for it.
+            let Ok(Ok(tls)) =
+                tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await
+            else {
+                return;
+            };
+            answer_http(tls, peer, state, "https").await;
+        });
     }
 }
 
 const RECORDED_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
 /// One HTTP callback: read the request head, record it, answer `ok` (or the staged redirect).
-async fn answer_http(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<ListenerState>>) {
+async fn answer_http<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    peer: SocketAddr,
+    state: Arc<Mutex<ListenerState>>,
+    protocol: &'static str,
+) {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
     let read = tokio::time::timeout(Duration::from_secs(10), async {
@@ -865,19 +1038,57 @@ async fn answer_http(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<L
         .chars()
         .take(HTTP_MAX_HEADER_BYTES)
         .collect();
-    let redirect = {
+    let (redirect, staged) = {
         let mut st = state.lock().expect("oast listener state");
+        let redirect = st
+            .redirects
+            .get(path.split('?').next().unwrap_or_default())
+            .cloned();
+        let staged = if redirect.is_none() && !st.closed {
+            st.replies.get(&label).cloned()
+        } else {
+            None
+        };
+        if staged.is_some() {
+            *st.served.entry(label.clone()).or_default() += 1;
+        }
         st.record(Interaction {
-            protocol: "http".into(),
+            protocol: protocol.into(),
             label,
             remote_addr: peer.ip().to_string(),
             timestamp: now_iso(),
             raw,
         });
-        st.redirects
-            .get(path.split('?').next().unwrap_or_default())
-            .cloned()
+        (redirect, staged)
     };
+    if let Some(reply) = staged {
+        let mut response = format!(
+            "HTTP/1.1 {} {}\r\n",
+            reply.status,
+            reason_phrase(reply.status)
+        );
+        let mut typed = false;
+        for (k, v) in &reply.headers {
+            if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("connection") {
+                continue;
+            }
+            typed |= k.eq_ignore_ascii_case("content-type");
+            response.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !typed {
+            response.push_str("Content-Type: application/json\r\n");
+        }
+        response.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            reply.body.len()
+        ));
+        if *method != "HEAD" {
+            response.push_str(&reply.body);
+        }
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return;
+    }
     let body = "ok\n";
     let mut response = match &redirect {
         Some(r) => format!(
@@ -901,6 +1112,13 @@ async fn answer_http(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<L
     }
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    hyper::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("Status")
 }
 
 async fn serve_dns(
@@ -1403,7 +1621,11 @@ pub fn attach_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
     errors.sort();
     errors.dedup();
     let is_redirect = |o: &&&Value| o.get("kind").and_then(Value::as_str) == Some("redirect");
-    let polls: Vec<&&Value> = scoped.iter().filter(|o| !is_redirect(o)).collect();
+    let is_reply = |o: &&&Value| o.get("kind").and_then(Value::as_str) == Some("reply");
+    let polls: Vec<&&Value> = scoped
+        .iter()
+        .filter(|o| !is_redirect(o) && !is_reply(o))
+        .collect();
     let mut labels_polled: Vec<String> = polls
         .iter()
         .map(|o| {
@@ -1435,6 +1657,20 @@ pub fn attach_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
         .collect();
     if !redirects.is_empty() {
         record.insert("redirects".into(), json!(redirects));
+    }
+    let replies: Vec<Value> = scoped
+        .iter()
+        .filter(is_reply)
+        .map(|o| {
+            ["label", "url", "tls_url", "status", "secret_minted"]
+                .iter()
+                .map(|k| (k.to_string(), o.get(*k).cloned().unwrap_or(Value::Null)))
+                .collect::<Map<String, Value>>()
+                .into()
+        })
+        .collect();
+    if !replies.is_empty() {
+        record.insert("replies".into(), json!(replies));
     }
     if !errors.is_empty() {
         record.insert("errors".into(), json!(errors));
@@ -1599,6 +1835,81 @@ mod tests {
         session.close();
         assert!(!session.pollable);
         assert_eq!(session.poll("ssrf-1", Duration::ZERO).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_staged_reply_carries_a_minted_secret_over_http_and_tls() {
+        let config = OastConfig::Listener {
+            spec: "127.0.0.1".into(),
+            dns: false,
+            redirect_location: None,
+            redirect_status: None,
+            dns_rebind_ip: None,
+        };
+        let mut session = Session::open(&config).await;
+        let tls = session.tls_host.clone().expect("the listener answers TLS");
+        assert!(session.reply("x", &json!({"status": 99})).is_err());
+        assert!(session
+            .reply("x", &json!({"headers": {"bad:name": "v"}}))
+            .is_err());
+        let (record, secret) = session
+            .reply(
+                "Login",
+                &json!({"body": "{\"token\":\"__CXG_SECRET__\"}", "headers": {"X-Kind": "t"}}),
+            )
+            .unwrap();
+        let secret = secret.expect("a secret is minted for the placeholder");
+        assert!(secret.starts_with("cxgsecret"));
+        assert_eq!(record["secret_minted"], true);
+        assert!(!Value::Object(record.clone()).to_string().contains(&secret));
+        assert_eq!(record["tls_url"], format!("https://{tls}/login"));
+        let (_, none) = session.reply("plain", &json!({"body": "ok"})).unwrap();
+        assert!(none.is_none());
+
+        // A client that trusts any certificate gets the secret over TLS, and cxg records it.
+        let trusting = reqwest::Client::builder()
+            .no_proxy()
+            .tls_danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let got = trusting
+            .get(format!("https://{tls}/login/api"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(got.headers()["x-kind"], "t");
+        assert_eq!(
+            got.text().await.unwrap(),
+            format!("{{\"token\":\"{secret}\"}}")
+        );
+        let plain = reqwest::Client::builder().no_proxy().build().unwrap();
+        plain
+            .get(format!("http://{}/login", session.host))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(session.replies_served("login"), 2);
+
+        // A verifying client aborts the handshake: nothing is served or recorded over TLS.
+        assert!(plain
+            .get(format!("https://{tls}/login"))
+            .send()
+            .await
+            .is_err());
+        let seen = session.poll("login", Duration::from_secs(5)).await;
+        let protocols: Vec<&str> = seen.iter().map(|i| i.protocol.as_str()).collect();
+        assert_eq!(
+            protocols.iter().filter(|p| **p == "https").count(),
+            1,
+            "{protocols:?}"
+        );
+        assert_eq!(
+            protocols.iter().filter(|p| **p == "http").count(),
+            1,
+            "{protocols:?}"
+        );
+        assert_eq!(session.replies_served("login"), 2);
+        session.close();
     }
 
     #[tokio::test]
@@ -1832,6 +2143,7 @@ mod tests {
             "http://localhost:3000",
             "https://[::1]:8443/x",
             "http://127.4.5.6/",
+            "cli:///opt/app/bin/client",
         ] {
             match automatic(local, true) {
                 Automatic::Listener {

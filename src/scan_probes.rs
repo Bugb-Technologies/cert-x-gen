@@ -82,19 +82,56 @@ pub async fn execute(
             .filter(|s| unique.insert(s.clone()))
             .enumerate()
         {
+            // A `cli://` scope is a program the native runtime runs itself (cxg.cli.run).
+            let mut program = None;
             let url = if raw.starts_with("http://") || raw.starts_with("https://") {
-                Some(raw.clone())
-            } else if raw.starts_with("cli:") || raw.contains('/') {
-                None
-            } else {
-                Some(crate::parse_target_string(&raw).url())
-            };
-            let Some(target) = url else {
-                for (id, path) in &sources {
-                    refused.push(json!({"template": id, "path": path, "target": raw, "reason": "JS probes require an HTTP(S) target; CLI and CIDR scopes cannot be honoured by the probe engine"}));
+                Ok(raw.clone())
+            } else if raw.starts_with("cli:") {
+                let path = std::path::PathBuf::from(crate::parse_target_string(&raw).address);
+                if path.is_file() {
+                    let prog = kit_runtime::program::Program {
+                        path,
+                        argv: args.arg.clone(),
+                        env: args
+                            .target_env
+                            .iter()
+                            .filter_map(|kv| kv.split_once('='))
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect(),
+                        stdin_file: args
+                            .stdin_file
+                            .as_ref()
+                            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())),
+                        input_dir: args
+                            .input
+                            .as_ref()
+                            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())),
+                    };
+                    let target = prog.target();
+                    program = Some(prog);
+                    Ok(target)
+                } else {
+                    Err(format!(
+                        "the program target {} is not a file cxg can run",
+                        path.display()
+                    ))
                 }
-                exit = 4;
-                continue;
+            } else if raw.contains('/') {
+                Err("JS probes need an HTTP(S) or cli:// target; a CIDR scope cannot be honoured by the probe engine".to_string())
+            } else {
+                Ok(crate::parse_target_string(&raw).url())
+            };
+            let target = match url {
+                Ok(target) => target,
+                Err(reason) => {
+                    for (id, path) in &sources {
+                        refused.push(
+                            json!({"template": id, "path": path, "target": raw, "reason": reason}),
+                        );
+                    }
+                    exit = 4;
+                    continue;
+                }
             };
             if mappings.is_empty() {
                 continue;
@@ -114,7 +151,17 @@ pub async fn execute(
                 .collect();
             let native = match requested {
                 kit_runtime::select::Requested::Native => true,
+                // Only the native runtime drives a program target.
+                kit_runtime::select::Requested::Python if program.is_some() => {
+                    for (id, path) in &sources {
+                        refused.push(json!({"template": id, "path": path, "target": target,
+                            "reason": "the Python probe engine cannot drive a program target; run it on the native kit runtime"}));
+                    }
+                    exit = 4;
+                    continue;
+                }
                 kit_runtime::select::Requested::Python => false,
+                kit_runtime::select::Requested::Auto if program.is_some() => true,
                 kit_runtime::select::Requested::Auto => {
                     let unread = match &args.probe_run {
                         Some(run) => unread_option(run, &default_run()?),
@@ -204,6 +251,7 @@ pub async fn execute(
                     codebase: args.probe_inputs.codebase.clone(),
                     oast: operator_canary.clone().or(auto_canary.clone()),
                     oast_canary: oast_canary.clone(),
+                    program: program.clone(),
                 };
                 kit_runtime::run(&native)
                     .await

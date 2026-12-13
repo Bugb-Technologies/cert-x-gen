@@ -6,6 +6,9 @@
 //   -> {"rpc": n, "op": "oast_poll", "label", "timeout_ms"}
 //   -> {"rpc": n, "op": "oast_redirect", "label", "location", "status"}
 //   -> {"rpc": n, "op": "ws", "idx": i|null, "args": {url, messages, protocols, script, timeoutMs}}
+//   -> {"rpc": n, "op": "oast_reply", "label", "spec": {status, headers, body}}
+//   -> {"rpc": n, "op": "cli_run", "args": {args, stdin, stdinFile, env, timeoutMs}}
+//   -> {"rpc": n, "op": "file_read", "path"}
 //   <- {"rpc": n, "result": {...}}
 //   -> {"done": true, "findings": [...]}  or  {"done": true, "error": "...", "argument_error": bool}
 import { readFileSync } from 'node:fs';
@@ -135,11 +138,25 @@ const cxgOast = {
       status: status == null ? null : status,
     });
   },
+  // cxg's own listener also answers TLS, behind a certificate made for this run that no
+  // trust store holds: url(label, 'https') plants that port.
+  tlsAvailable: !!OAST.tls_host,
   url: function (label, scheme) {
     if (!OAST.host) return null;
     const s = scheme || 'http';
+    if (s === 'https' && OAST.tls_host) return 'https://' + OAST.tls_host + '/' + oastLabel(label);
     if (OAST.url_mode === 'path') return s + '://' + OAST.host + '/' + oastLabel(label);
     return s + '://' + oastLabel(label) + '.' + OAST.host;
+  },
+  // Stage the listener's answer under a label: {status, headers, body}. __CXG_SECRET__ in the
+  // body or a header becomes a secret cxg mints and keeps; the kit never sees it.
+  reply: async function (label, spec) {
+    if (!OAST.redirect) return null;
+    if (spec !== undefined && spec !== null && (typeof spec !== 'object' || Array.isArray(spec))) {
+      throw Object.assign(new TypeError('cxg.oast.reply(label, spec): spec must be an object'),
+        { name: 'CxgPrimitiveArgumentError' });
+    }
+    return await call('oast_reply', { label: oastLabel(label), spec: spec || {} });
   },
   poll: async function (label, opts) {
     if (!OAST.session) return [];
@@ -168,6 +185,41 @@ async function sendWs(primitive, idx, url, opts, argc) {
     fail('options must be an object');
   }
   return await call('ws', { idx, args: Object.assign({}, opts || {}, { url }) });
+}
+
+// cxg.cli and cxg.file: a program target (cli://<binary>). cxg runs the declared binary itself,
+// in a home it made for this kit, and records how each run ended; file.read reads back from
+// that home only.
+function cliRun(opts, argc) {
+  const fail = (reason) => {
+    throw Object.assign(new TypeError('cxg.cli.run(opts): ' + reason), { name: 'CxgPrimitiveArgumentError' });
+  };
+  if (argc > 1) fail('too many arguments');
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    fail('opts must be an object');
+  }
+  const o = opts || {};
+  if (o.args !== undefined && (!Array.isArray(o.args) || o.args.some((a) => typeof a !== 'string'))) {
+    fail('args must be an array of strings');
+  }
+  if (o.stdin !== undefined && o.stdin !== null && typeof o.stdin !== 'string') fail('stdin must be a string');
+  if (o.env !== undefined && o.env !== null &&
+      (typeof o.env !== 'object' || Array.isArray(o.env) || Object.values(o.env).some((v) => typeof v !== 'string'))) {
+    fail('env must be an object of strings');
+  }
+  return call('cli_run', { args: {
+    args: o.args === undefined ? null : o.args,
+    stdin: o.stdin === undefined ? null : o.stdin,
+    stdinFile: !!o.stdinFile,
+    env: o.env || null,
+    timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs,
+  } });
+}
+function fileRead(path, argc) {
+  if (argc !== 1 || typeof path !== 'string') {
+    throw Object.assign(new TypeError('cxg.file.read(path): path must be a string'), { name: 'CxgPrimitiveArgumentError' });
+  }
+  return call('file_read', { path });
 }
 
 const TARGET = init.target.replace(/\/+$/, '');
@@ -208,6 +260,9 @@ const cxg = {
     exchange: function (url, opts) { return sendWs('cxg.ws.exchange', null, url, opts, arguments.length); },
     exchangeAs: function (idx, url, opts) { return sendWs('cxg.ws.exchangeAs', idx, url, opts, arguments.length); },
   },
+  program: init.program || null,
+  cli: { run: function (opts) { return cliRun(opts, arguments.length); } },
+  file: { read: function (path) { return fileRead(path, arguments.length); } },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };
 for (const ns of init.unsupported) cxg[ns] = unsupported(ns);

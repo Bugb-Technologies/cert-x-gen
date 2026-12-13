@@ -81,6 +81,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 # RSA-OAEP and AES-CTR for an interactsh canary (cxg.oast); the same library rustls uses.
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "alloc"] }
 
+# The OAST canary's TLS listener: a certificate made for each run, which no trust store holds,
+# so a client that completes the handshake did not verify it. Same aws-lc-rs provider.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+
 # Parsing
 regex = "1.10"
 
@@ -137,6 +141,11 @@ ipnetwork = "0.20"
 rmcp = { version = "0.8", features = ["server", "transport-io"] }
 schemars = "1.0"
 
+
+[target.'cfg(unix)'.dependencies]
+# Process-group kill and signal names for a program target's run (src/kit_runtime/program.rs),
+# through a safe API: the library crate forbids unsafe code.
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [build-dependencies]
 sha2 = "0.10"
