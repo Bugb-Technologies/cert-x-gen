@@ -54,3 +54,131 @@ pub struct Received {
     /// digest matches only this, never text.
     pub sha256: Option<String>,
 }
+
+/// What a stream of JSON events spells out, field by field. A model streams its answer as
+/// many small events (chat-completion chunks, NDJSON lines, WebSocket frames), each carrying a
+/// few characters of one field, so a value it wrote is in no single part: a leaked record or
+/// a marker comes back split. The events are read from `parts`, the parts one exchange
+/// received as one identity on one channel: an SSE body's `data:` lines, NDJSON lines, or each
+/// part whole. Every string a field held across the events is joined in order, under the
+/// field's path (`choices.0.delta.content`), and a field seen in at least two events gives one
+/// line. `None` when fewer than two events parse as JSON or no field repeats, which is every
+/// ordinary single reply.
+// @comment -- "The joined text is built only from parts the engine's own clients received for one identity on one channel during one exchange, so it is as much the engine's observation as the parts are; a kit cannot add to it. Joining puts adjacent values of one field together, so a value a stream split is seen whole; it cannot make a fresh marker cxg minted out of parts that did not carry it in order."
+pub fn joined_stream(parts: &[&str]) -> Option<String> {
+    let mut events: Vec<serde_json::Value> = Vec::new();
+    for part in parts {
+        let data: Vec<&str> = part
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(str::trim)
+            .collect();
+        let lines: Vec<&str> = part
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let pieces: Vec<&str> = if !data.is_empty() {
+            data
+        } else if lines.len() > 1 && lines.iter().all(|l| l.starts_with('{')) {
+            lines
+        } else {
+            vec![part.trim()]
+        };
+        events.extend(
+            pieces
+                .iter()
+                .filter_map(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                .filter(|v| v.is_object() || v.is_array()),
+        );
+    }
+    if events.len() < 2 {
+        return None;
+    }
+    // path -> (joined text, events it was seen in), in the order paths first appear.
+    let mut fields: Vec<(String, String, usize)> = Vec::new();
+    for event in &events {
+        let mut stack = vec![(String::new(), event)];
+        let mut leaves: Vec<(String, &str)> = Vec::new();
+        while let Some((path, node)) = stack.pop() {
+            let at = |k: &str| {
+                if path.is_empty() {
+                    k.to_string()
+                } else {
+                    format!("{path}.{k}")
+                }
+            };
+            match node {
+                serde_json::Value::Object(o) => {
+                    stack.extend(o.iter().rev().map(|(k, v)| (at(k), v)));
+                }
+                serde_json::Value::Array(a) => {
+                    stack.extend(
+                        a.iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(i, v)| (at(&i.to_string()), v)),
+                    );
+                }
+                serde_json::Value::String(s) => leaves.push((path, s)),
+                _ => {}
+            }
+        }
+        for (path, text) in leaves {
+            match fields.iter_mut().find(|(p, _, _)| *p == path) {
+                Some(field) => {
+                    field.1.push_str(text);
+                    field.2 += 1;
+                }
+                None => fields.push((path, text.to_string(), 1)),
+            }
+        }
+    }
+    let lines: Vec<String> = fields
+        .into_iter()
+        .filter(|(_, _, seen)| *seen >= 2)
+        .map(|(path, text, _)| format!("{path}: {text}"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_streamed_answer_is_read_as_the_text_it_spells_out() {
+        let body = concat!(
+            "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"ref ali\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"ce-ledger\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"-4471.\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let joined = joined_stream(&[body]).unwrap();
+        assert!(
+            joined.contains("choices.0.delta.content: ref alice-ledger-4471."),
+            "{joined}"
+        );
+        // A field one event held alone adds nothing.
+        assert!(!joined.contains("role"), "{joined}");
+        // NDJSON lines (Ollama) and events that arrived as separate parts (SSE events,
+        // WebSocket frames) join the same way.
+        let ndjson =
+            "{\"message\":{\"content\":\"cxgm12\"}}\n{\"message\":{\"content\":\"34ab\"}}\n";
+        assert!(joined_stream(&[ndjson]).unwrap().contains("cxgm1234ab"));
+        let frames = [
+            "{\"delta\":{\"text\":\"cxgm12\"}}",
+            "{\"delta\":{\"text\":\"34ab\"}}",
+        ];
+        assert!(joined_stream(&frames).unwrap().contains("cxgm1234ab"));
+    }
+
+    #[test]
+    fn an_ordinary_reply_is_no_stream() {
+        assert_eq!(joined_stream(&["{\"a\":\"b\"}"]), None);
+        assert_eq!(joined_stream(&["plain text\nmore text"]), None);
+        assert_eq!(joined_stream(&[""]), None);
+        // Two events with no field in common give nothing new.
+        assert_eq!(joined_stream(&["{\"a\":\"x\"}", "{\"b\":\"y\"}"]), None);
+    }
+}
