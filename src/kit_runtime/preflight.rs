@@ -91,7 +91,7 @@ static NATIVE_NETWORK: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (Regex::new(r"\bfetch\b").unwrap(), "cxg.fetch(path, opts) or cxg.fetchAs(idx, path, opts)"),
         (Regex::new(r"\bXMLHttpRequest\b").unwrap(), "cxg.fetch or cxg.raw"),
         (Regex::new(r"\bWebSocket\b").unwrap(), "cxg.ws.exchange"),
-        (Regex::new(r"\bEventSource\b").unwrap(), "cxg.sse.collect"),
+        (Regex::new(r"\bEventSource\b").unwrap(), "cxg.sse.stream"),
         (Regex::new(r"\bsendBeacon\b").unwrap(), "cxg.fetch"),
         (
             Regex::new(r"\bimport\s*\(").unwrap(),
