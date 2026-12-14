@@ -14,7 +14,17 @@
 //!
 //! @comment -- "The package and serial come from the operator's target and are checked against a strict alphabet before any of them reaches a device shell; the kit chooses only the expression evaluated in the window."
 //! @comment -- "Seeding never uses pm clear: that also deletes the app's Android Keystore keys, so a restored session the Keystore protects could no longer be read."
+//!
+//! The attacker vantage is `cxg-probe.apk` (`packaging/android/cxg-probe`), a separate app with
+//! no permission and no credential. cxg installs it only from the APK whose SHA-256 the
+//! operator pins, checks the device's copy against the same pin, runs it through instrumentation
+//! so each call is made from the probe's own process and uid, and refuses an answer that names
+//! any other uid. A component reached from `adb shell` is never asked and never counts.
+//!
+//! @comment -- "The probe's answer counts only when it names the uid the package manager gave the probe package cxg installed from the pinned APK: shell (2000) and root (0) never pass, so nothing reached from adb shell can stand in for an app on the device."
 
+use base64::Engine as _;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -584,6 +594,279 @@ impl Lease {
     }
 }
 
+/// The probe's application id.
+pub const PROBE_PACKAGE: &str = "io.bugb.cxgprobe";
+/// The probe's instrumentation, as `am instrument` names it.
+const PROBE_RUNNER: &str = "io.bugb.cxgprobe/.Probe";
+/// Where the probe APK is: the path `packaging/android/cxg-probe/build.sh` printed.
+pub const PROBE_APK_ENV: &str = "CXG_ANDROID_PROBE";
+/// The SHA-256 the probe APK must have: the digest that build printed.
+pub const PROBE_SHA_ENV: &str = "CXG_ANDROID_PROBE_SHA256";
+/// The largest request cxg hands the probe, so it always fits one shell command line.
+const PROBE_REQUEST_MAX: usize = 8 * 1024;
+/// The uids an answer from the probe can never carry: root and adb's shell.
+const NOT_AN_APP: &[u32] = &[0, 2000];
+
+/// The probe request as the one shell-safe argument `am instrument -e req` takes.
+pub fn probe_argument(request: &Value) -> Result<String, String> {
+    let text = request.to_string();
+    if text.len() > PROBE_REQUEST_MAX {
+        return Err(format!(
+            "the probe request is {} bytes; cxg hands the probe at most {PROBE_REQUEST_MAX}",
+            text.len()
+        ));
+    }
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text))
+}
+
+/// The probe's answer out of what `am instrument -w` printed.
+pub fn probe_reply(printed: &str) -> Result<Value, String> {
+    let encoded = printed
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("INSTRUMENTATION_RESULT: reply="))
+        .ok_or_else(|| {
+            let shown: String = printed.trim().chars().take(400).collect();
+            format!("the probe gave no answer: {shown}")
+        })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|e| format!("the probe's answer is not base64: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("the probe's answer is not JSON: {e}"))
+}
+
+/// The uid `pm list packages -U <package>` gives `package`, matched exactly.
+pub fn package_uid(listing: &str, package: &str) -> Option<u32> {
+    listing.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("package:")?;
+        let (name, uid) = rest.split_once(" uid:")?;
+        (name == package).then(|| uid.trim().split(',').next()?.parse().ok())?
+    })
+}
+
+/// The base APK's path on the device out of `pm path <package>`.
+pub fn base_apk(listing: &str) -> Option<String> {
+    listing
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("package:"))
+        .find(|p| p.ends_with("/base.apk") && p.chars().all(|c| !c.is_whitespace() && c != '\''))
+        .map(str::to_string)
+}
+
+/// Whether `reply` came from the probe's own process: it must name the probe package and the
+/// uid the package manager gave it, and that uid is never root's or adb shell's.
+pub fn answered_by_probe(reply: &Value, uid: u32) -> Result<(), String> {
+    let from = &reply["probe"];
+    let named = from["uid"].as_u64();
+    if from["package"] != PROBE_PACKAGE
+        || named != Some(u64::from(uid))
+        || NOT_AN_APP.iter().any(|u| named == Some(u64::from(*u)))
+    {
+        return Err(format!(
+            "the answer names {} uid {}, not {PROBE_PACKAGE} uid {uid}: it did not come from the probe's own process",
+            from["package"], from["uid"]
+        ));
+    }
+    Ok(())
+}
+
+/// The probe cxg put on (or found on) a device, checked against the operator's pin.
+#[derive(Debug)]
+pub struct Probe {
+    /// The device it is on.
+    pub device: Device,
+    /// The uid the package manager gave it.
+    pub uid: u32,
+    /// The pinned SHA-256 its APK has.
+    pub sha256: String,
+    /// cxg installed it, so cxg removes it.
+    pub installed_by_cxg: bool,
+}
+
+impl Probe {
+    /// Put the pinned probe on `device`: refuse an APK whose digest is not the pin, reuse a copy
+    /// already installed only when its digest is the pin, and check the copy installed.
+    // @comment -- "The probe is installed only from the APK the operator pinned by SHA-256, the device's copy is checked against the same pin, and an io.bugb.cxgprobe that cxg did not install and does not match is left alone and refused, never replaced"
+    pub async fn install(device: Device) -> Result<Probe, String> {
+        let apk = std::env::var_os(PROBE_APK_ENV).map(PathBuf::from).ok_or_else(|| {
+            format!("no probe APK: build packaging/android/cxg-probe/build.sh and set {PROBE_APK_ENV} to the APK and {PROBE_SHA_ENV} to the SHA-256 it printed")
+        })?;
+        let pin = std::env::var(PROBE_SHA_ENV)
+            .map(|p| p.trim().to_lowercase())
+            .ok()
+            .filter(|p| p.len() == 64 && p.chars().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                format!("{PROBE_SHA_ENV} must be the probe APK's SHA-256 (64 hex digits)")
+            })?;
+        let bytes = std::fs::read(&apk)
+            .map_err(|e| format!("could not read the probe APK {}: {e}", apk.display()))?;
+        let digest = super::program::sha256_hex(&bytes);
+        if digest != pin {
+            return Err(format!(
+                "the probe APK {} has SHA-256 {digest}, not the pinned {pin}; cxg installs only the pinned build",
+                apk.display()
+            ));
+        }
+        let installed_by_cxg = match device.installed_sha256(PROBE_PACKAGE).await? {
+            Some(found) if found == pin => false,
+            Some(found) => {
+                return Err(format!(
+                    "{PROBE_PACKAGE} is already on {} with SHA-256 {found}, not the pinned {pin}; cxg does not replace an app it did not install: uninstall it first",
+                    device.serial
+                ))
+            }
+            None => {
+                let path = apk.to_string_lossy().into_owned();
+                let ran = device.adb(&["install", &path], None).await?;
+                if !ran.ok() || !ran.text().contains("Success") {
+                    return Err(format!("could not install the probe: {}", ran.why()));
+                }
+                match device.installed_sha256(PROBE_PACKAGE).await? {
+                    Some(found) if found == pin => true,
+                    other => {
+                        let _ = device.adb(&["uninstall", PROBE_PACKAGE], None).await;
+                        return Err(format!(
+                            "the probe on {} has SHA-256 {}, not the pinned {pin}; it was removed",
+                            device.serial,
+                            other.unwrap_or_else(|| "(none)".into())
+                        ));
+                    }
+                }
+            }
+        };
+        let listing = device
+            .shell(&format!("pm list packages -U {PROBE_PACKAGE}"), None)
+            .await?;
+        let uid = package_uid(&listing.text(), PROBE_PACKAGE)
+            .filter(|u| !NOT_AN_APP.contains(u))
+            .ok_or_else(|| format!("the package manager gave {PROBE_PACKAGE} no app uid"))?;
+        Ok(Probe {
+            device,
+            uid,
+            sha256: pin,
+            installed_by_cxg,
+        })
+    }
+
+    /// One call by the probe, from its own process. An answer that does not name the probe's
+    /// own package and uid is refused.
+    pub async fn call(&self, request: &Value) -> Result<Value, String> {
+        let arg = probe_argument(request)?;
+        let ran = self
+            .device
+            .shell(
+                &format!("am instrument -w -e req {arg} {PROBE_RUNNER}"),
+                None,
+            )
+            .await?;
+        let reply = probe_reply(&ran.text())?;
+        answered_by_probe(&reply, self.uid)?;
+        Ok(reply)
+    }
+
+    /// Take the probe off the device when cxg put it there.
+    pub async fn remove(self) -> Result<bool, String> {
+        if !self.installed_by_cxg {
+            return Ok(false);
+        }
+        let ran = self.device.adb(&["uninstall", PROBE_PACKAGE], None).await?;
+        if ran.ok() && ran.text().contains("Success") {
+            Ok(true)
+        } else {
+            Err(format!("could not uninstall the probe: {}", ran.why()))
+        }
+    }
+}
+
+impl Device {
+    /// The SHA-256 of `package`'s base APK on the device; `None` when it is not installed.
+    async fn installed_sha256(&self, package: &str) -> Result<Option<String>, String> {
+        let listing = self.shell(&format!("pm path {package}"), None).await?;
+        let Some(path) = base_apk(&listing.text()) else {
+            return Ok(None);
+        };
+        let ran = self.shell(&format!("sha256sum '{path}'"), None).await?;
+        let digest = ran
+            .text()
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        if !ran.ok() || digest.len() != 64 {
+            return Err(format!(
+                "could not hash {path} on {}: {}",
+                self.serial,
+                ran.why()
+            ));
+        }
+        Ok(Some(digest))
+    }
+}
+
+/// The regular files in a tar `backup` read out: `(path, bytes)`, for ustar, GNU long names
+/// and pax `path` records. Stops at the first block that is not a header.
+pub fn unpack(tar: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut at = 0usize;
+    let mut long_name: Option<String> = None;
+    let field = |h: &[u8], from: usize, len: usize| -> String {
+        let raw = &h[from..from + len];
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(len);
+        String::from_utf8_lossy(&raw[..end]).into_owned()
+    };
+    while at + 512 <= tar.len() {
+        let h = &tar[at..at + 512];
+        if h.iter().all(|&b| b == 0) {
+            break;
+        }
+        let size_text = field(h, 124, 12);
+        let Ok(size) = usize::from_str_radix(size_text.trim(), 8) else {
+            break;
+        };
+        let body_at = at + 512;
+        let Some(body) = tar.get(body_at..body_at + size) else {
+            break;
+        };
+        let kind = h[156];
+        let mut name = field(h, 0, 100);
+        let prefix = field(h, 345, 155);
+        if &h[257..262] == b"ustar" && !prefix.is_empty() {
+            name = format!("{prefix}/{name}");
+        }
+        match kind {
+            b'L' => {
+                let end = body.iter().position(|&b| b == 0).unwrap_or(body.len());
+                long_name = Some(String::from_utf8_lossy(&body[..end]).into_owned());
+            }
+            b'x' => {
+                let text = String::from_utf8_lossy(body);
+                long_name = text.lines().find_map(|l| {
+                    let (_, rest) = l.split_once(' ')?;
+                    rest.strip_prefix("path=").map(str::to_string)
+                });
+            }
+            b'0' | 0 => {
+                let path = long_name.take().unwrap_or(name);
+                let path = path.trim_start_matches("./").to_string();
+                files.push((path, body.to_vec()));
+            }
+            _ => long_name = None,
+        }
+        at = body_at + size.div_ceil(512) * 512;
+    }
+    files
+}
+
+/// Where an app's WebView keeps what its pages store (local storage, IndexedDB, cookies): a
+/// page's own script writes there, so a value found there may have been put there by the kit.
+pub const WEBVIEW_STORE: &str = "app_webview/";
+
+/// What `cxg.app.storage` found of one marker in one file.
+pub fn stored_marker_record(path: &str, bytes: &[u8], label: &str) -> Value {
+    json!({"path": path, "label": label, "bytes": bytes.len(),
+        "sha256": super::program::sha256_hex(bytes),
+        "webview_store": path.starts_with(WEBVIEW_STORE)})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,5 +1035,92 @@ mod tests {
             assert!(out.status.success());
             assert!(String::from_utf8_lossy(&out.stdout).contains("shared_prefs/session.xml"));
         }
+    }
+
+    #[test]
+    fn a_probe_request_and_answer_pass_as_shell_safe_base64() {
+        let req = json!({"scope": "io.example.app", "op": "query", "uri": "content://a.b/x?y='z'"});
+        let arg = probe_argument(&req).unwrap();
+        assert!(arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        let big = json!({"pad": "x".repeat(PROBE_REQUEST_MAX)});
+        assert!(probe_argument(&big).is_err());
+        let reply = json!({"ok": true, "probe": {"package": PROBE_PACKAGE, "uid": 10209}});
+        let encoded = base64::engine::general_purpose::STANDARD.encode(reply.to_string());
+        let printed =
+            format!("INSTRUMENTATION_RESULT: reply={encoded}\r\nINSTRUMENTATION_CODE: -1\r\n");
+        assert_eq!(probe_reply(&printed).unwrap(), reply);
+        assert!(probe_reply("INSTRUMENTATION_FAILED: io.bugb.cxgprobe/.Probe").is_err());
+    }
+
+    #[test]
+    fn only_the_probe_s_own_uid_counts_and_never_shell_or_root() {
+        let from = |package: &str, uid: u64| json!({"probe": {"package": package, "uid": uid}});
+        assert!(answered_by_probe(&from(PROBE_PACKAGE, 10209), 10209).is_ok());
+        assert!(answered_by_probe(&from(PROBE_PACKAGE, 10210), 10209).is_err());
+        assert!(answered_by_probe(&from("com.android.shell", 10209), 10209).is_err());
+        assert!(answered_by_probe(&from(PROBE_PACKAGE, 2000), 2000).is_err());
+        assert!(answered_by_probe(&from(PROBE_PACKAGE, 0), 0).is_err());
+        assert!(answered_by_probe(&json!({"ok": true}), 10209).is_err());
+    }
+
+    #[test]
+    fn the_package_manager_s_answers_are_read_exactly() {
+        let listing =
+            "package:io.bugb.cxgprobe.other uid:10300\npackage:io.bugb.cxgprobe uid:10209\n";
+        assert_eq!(package_uid(listing, PROBE_PACKAGE), Some(10209));
+        assert_eq!(
+            package_uid("package:io.bugb.cxgprobe uid:10209,1000", PROBE_PACKAGE),
+            Some(10209)
+        );
+        assert_eq!(package_uid("", PROBE_PACKAGE), None);
+        let paths = "package:/data/app/~~x==/io.bugb.cxgprobe-y==/split_a.apk\npackage:/data/app/~~x==/io.bugb.cxgprobe-y==/base.apk\n";
+        assert_eq!(
+            base_apk(paths).as_deref(),
+            Some("/data/app/~~x==/io.bugb.cxgprobe-y==/base.apk")
+        );
+        assert_eq!(base_apk("package:/data/app/x/it's/base.apk"), None);
+        assert_eq!(base_apk(""), None);
+    }
+
+    #[test]
+    fn what_pack_writes_unpack_reads_back_with_long_names() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let deep = format!("files/{}/{}", "d".repeat(90), "n".repeat(60));
+        std::fs::create_dir_all(dir.path().join(&deep).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(&deep), b"deep").unwrap();
+        std::fs::create_dir_all(dir.path().join("shared_prefs")).unwrap();
+        std::fs::write(dir.path().join("shared_prefs/session.xml"), b"<map/>").unwrap();
+        let mut files = unpack(&pack(dir.path()).unwrap());
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                (deep, b"deep".to_vec()),
+                ("shared_prefs/session.xml".into(), b"<map/>".to_vec())
+            ]
+        );
+        // A GNU long name, as toybox writes one.
+        let long = "app_webview/".to_string() + &"x".repeat(120);
+        let mut tar = Vec::new();
+        let mut name_block = long.clone().into_bytes();
+        name_block.push(0);
+        tar.extend_from_slice(
+            &ustar_header("././@LongLink", name_block.len() as u64, b'L', 0o644).unwrap(),
+        );
+        name_block.resize(512, 0);
+        tar.extend_from_slice(&name_block);
+        tar.extend_from_slice(&ustar_header("truncated", 2, b'0', 0o600).unwrap());
+        let mut body = b"hi".to_vec();
+        body.resize(512, 0);
+        tar.extend_from_slice(&body);
+        tar.extend_from_slice(&[0u8; 1024]);
+        assert_eq!(unpack(&tar), vec![(long.clone(), b"hi".to_vec())]);
+        assert_eq!(
+            stored_marker_record(&long, b"hi", "pw")["webview_store"],
+            true
+        );
+        assert_eq!(unpack(b"not a tar"), Vec::<(String, Vec<u8>)>::new());
     }
 }

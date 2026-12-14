@@ -1,8 +1,10 @@
 # Design draft: mobile (Android) proof in bravos-cxg
 
 Status: the WebView path is built (`src/kit_runtime/android.rs`, `cxg.app`; proven by
-`tests/kit_runtime_android.rs`). cxg-probe and the native channels are a later PR. Where this
-draft and the code differ, the code and `pentest/docs/TEMPLATES.md` § `cxg.app` win.
+`tests/kit_runtime_android.rs`). Native channels 1 and 2 below are built as `cxg.app.storage`
+and `cxg.app.probe`, with cxg-probe under `packaging/android/cxg-probe`; channels 3 and 4 (the
+network canary and crash outcomes) are not. Where this draft and the code differ, the code and
+`pentest/docs/TEMPLATES.md` § `cxg.app` win; the API names in the list below are the draft's.
 
 ## The rule this has to keep
 
@@ -187,5 +189,16 @@ mean a JDK 21 (~200 MB). It only pays off for a bigger app.
    device adb lists ready. If adb lists several, the target is refused.
 2. Root seeding needs no flag. Use `run-as` for a debuggable app, and root only where
    `ro.debuggable=1`. Which one was used is recorded as `seeded_via`.
-3. cxg-probe.apk is built from committed source and pinned by SHA-256, in a later PR.
+3. cxg-probe.apk is built from committed source and pinned by SHA-256. Built: its source is
+   `packaging/android/cxg-probe` (it is a product artifact, not a test fixture), built by the
+   same `packaging/android/build-apk.sh` as the fixtures, and cxg takes the APK and its pin
+   from `CXG_ANDROID_PROBE` and `CXG_ANDROID_PROBE_SHA256`.
 4. WebView first. The first PR covers the WebView and hybrid path only.
+5. What the probe receives is credited by the engine to the run's anonymous identity: the
+   probe holds no profile's credential, which is what the anonymous identity is. The kit
+   cannot choose it, and a run with no anonymous identity credits it to none, so it can
+   never be a side of a cross-identity proof there.
+6. A marker found only under `app_webview/` does not prove cleartext storage: a page's
+   script writes the WebView's store directly, so that copy may be the kit's own write.
+7. Crash outcomes (channel 4) are left for later: they need a process-outcome record for
+   Android beside the one program targets have, which is not small.

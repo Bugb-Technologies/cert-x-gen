@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.app.probe` reaches an Android app's exported components from another app on the
+  device: `cxg-probe.apk`, built from `packaging/android/cxg-probe` (no Gradle) and installed by
+  cxg only from the APK pinned by `CXG_ANDROID_PROBE` and `CXG_ANDROID_PROBE_SHA256`, then
+  uninstalled when the run ends. It holds no permission and no credential, queries a content
+  provider or starts an activity (for its result) or a service with extras, runs in its own
+  process through instrumentation, and an answer that does not name its uid is refused, so
+  nothing reached from `adb shell` counts. The engine credits what it receives to the run's
+  anonymous identity (none when the run has no anonymous identity), records it as `app_probe`
+  in the audit log, and the cross-identity rule proves a leak from it. Calls are limited to the
+  target's package and run only while cxg holds the app seeded as an identity.
+- `cxg.app.storage` reads an Android app's private data and reports where each marker the
+  template minted was found. `cleartext_storage` (also `insecure_data_storage`) is proven when a
+  marker the kit handed to the app is found in clear outside the WebView's own store.
+- `tests/fixtures/android-notes` gains a fixed twin (`io.bugb.notesandroid.fixed`): an exported
+  provider guarded by a signature permission and a sign-in that keeps no password, against the
+  flawed app's unguarded provider and cleartext password. Both fixtures and the probe build with
+  one script, `packaging/android/build-apk.sh`.
+
 - `cxg.app` drives an Android app's WebView. Scan `android://<serial>/<package>` (or
   `android:///<package>` for the one device adb lists) with identities whose
   `--user-data-dir` is a copy of the app's private data signed in as that user. For each

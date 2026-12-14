@@ -172,6 +172,11 @@ pub fn canonical(name: &str) -> String {
         | "insecure_permissions"
         | "insecure_credential_storage"
         | "world_readable_config" => "insecure_file_permissions",
+        "insecure_data_storage"
+        | "cleartext_credential_storage"
+        | "cleartext_password_storage"
+        | "plaintext_storage"
+        | "plaintext_password_storage" => "cleartext_storage",
         "memory_corruption"
         | "buffer_overflow"
         | "heap_overflow"
@@ -1290,6 +1295,7 @@ pub const PROGRAM_CLASSES: &[&str] = &[
     "insecure_file_permissions",
     "memory_safety",
     "denial_of_service",
+    "cleartext_storage",
 ];
 
 /// `_cxg_process`: every run of the program target in the dispatch, as cxg observed it.
@@ -1298,6 +1304,9 @@ pub const PROCESS_KEY: &str = "_cxg_process";
 pub const FILES_KEY: &str = "_cxg_files";
 /// `_cxg_stored_secret`: the files cxg read back that hold a secret its canary served.
 pub const STORED_SECRET_KEY: &str = "_cxg_stored_secret";
+/// `_cxg_stored_marker`: where cxg's own read of an Android app's private data found a marker
+/// the template minted (`cxg.app.storage`); null when the template read none.
+pub const STORED_MARKER_KEY: &str = "_cxg_stored_marker";
 /// `_cxg_sealed`: the values cxg sealed out of responses in the dispatch, and whether the kit
 /// named one exactly.
 pub const SEALED_KEY: &str = "_cxg_sealed";
@@ -1515,6 +1524,62 @@ fn program_proof(class: &str, ev: &Map<String, Value>) -> (ProofStatus, String, 
                     "payload",
                 ),
             }
+        }
+        // @comment -- "Cleartext storage is proven only by cxg's own read of the app's private data finding a marker cxg minted, which the kit had planted through the app; a copy only in the WebView's own store is not proof, because the page's script, and so the kit, writes there directly."
+        "cleartext_storage" => {
+            let Some(record) = ev.get(STORED_MARKER_KEY).and_then(Value::as_object) else {
+                return (
+                    ProofStatus::Unsupported,
+                    "cxg read none of the app's private data in this probe (cxg.app.storage after planting a cxg.marker through the app), so nothing shows what the app stored".into(),
+                    "environment",
+                );
+            };
+            let found = stamped(record, "files");
+            if let Some(f) = found
+                .iter()
+                .find(|f| is_true(f, "sent") && !is_true(f, "webview_store"))
+            {
+                let via: Vec<String> = f
+                    .get("planted_via")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(py_str).collect())
+                    .unwrap_or_default();
+                return (
+                    ProofStatus::Proven,
+                    format!(
+                        "cxg minted the marker {}, the kit handed it to the app ({}), and cxg's own read of the app's private data found it in clear in {}",
+                        field_repr(f, "label"),
+                        if via.is_empty() { "no operation named".to_string() } else { via.join(", ") },
+                        field_repr(f, "path")
+                    ),
+                    "payload",
+                );
+            }
+            if let Some(f) = found.iter().find(|f| is_true(f, "webview_store")) {
+                return (
+                    ProofStatus::Unverified,
+                    format!(
+                        "the marker {} was found only in {}, the WebView's own store, which a page's script writes directly: that may be the kit's own write, not the app's",
+                        field_repr(f, "label"), field_repr(f, "path")
+                    ),
+                    "payload",
+                );
+            }
+            if let Some(f) = found.first() {
+                return (
+                    ProofStatus::Unverified,
+                    format!(
+                        "the marker {} was found in {}, but no operation of the kit sent it whole, so nothing ties it to what the app was given",
+                        field_repr(f, "label"), field_repr(f, "path")
+                    ),
+                    "payload",
+                );
+            }
+            (
+                ProofStatus::Unverified,
+                "cxg read the app's private data and found none of the markers this template minted: the app did not store what it was given in clear".into(),
+                "payload",
+            )
         }
         "insecure_file_permissions" => {
             let Some(record) = ev.get(STORED_SECRET_KEY).and_then(Value::as_object) else {
@@ -2383,6 +2448,66 @@ mod tests {
         assert_eq!(
             proof("denial_of_service", vec![&clean, &clean]),
             ProofStatus::Unverified
+        );
+    }
+
+    #[test]
+    fn cleartext_storage_is_proven_only_by_a_planted_marker_cxg_read_back_outside_the_webview() {
+        let found = |path: &str, sent: bool, webview: bool| {
+            json!({STORED_MARKER_KEY: {"files": [{"path": path, "label": "password",
+                "sent": sent, "planted_via": ["app"], "webview_store": webview}]}})
+        };
+        let proof = |class: &str, ev: Value| {
+            classify(&program_finding(class, ev), &Context::default()).proof_status
+        };
+        assert_eq!(
+            proof(
+                "cleartext_storage",
+                found("shared_prefs/session.xml", true, false)
+            ),
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            proof(
+                "insecure_data_storage",
+                found("databases/app.db", true, false)
+            ),
+            ProofStatus::Proven
+        );
+        // The WebView's own store: the kit's script could have written it there itself.
+        assert_eq!(
+            proof(
+                "cleartext_storage",
+                found("app_webview/Default/Local Storage/x", true, true)
+            ),
+            ProofStatus::Unverified
+        );
+        // Never handed to the app whole: nothing ties it to what the app was given.
+        assert_eq!(
+            proof(
+                "cleartext_storage",
+                found("shared_prefs/session.xml", false, false)
+            ),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof(
+                "cleartext_storage",
+                json!({STORED_MARKER_KEY: {"files": []}})
+            ),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof("cleartext_storage", json!({})),
+            ProofStatus::Unsupported
+        );
+        // A kit's own claim of what it found is not the engine's read.
+        assert_eq!(
+            proof(
+                "cleartext_storage",
+                json!({"found": [{"path": "shared_prefs/session.xml"}]})
+            ),
+            ProofStatus::Unsupported
         );
     }
 

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- cxg-probe: the attacker vantage cxg installs on an Android device. It asks for no permission, so what it reaches is what any app on the device reaches. No annotation here: XML forbids a double hyphen inside a comment; see Probe.java. -->
+<!-- It targets SDK 29 so package visibility does not hide the app under test from it, as it does not hide it from an app that declares the package in its own queries element. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.bugb.cxgprobe">
+    <application android:label="cxg probe" android:debuggable="true" android:allowBackup="false"
+        android:hasCode="true">
+        <activity android:name="io.bugb.cxgprobe.Trampoline" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:noHistory="false" />
+    </application>
+    <instrumentation android:name="io.bugb.cxgprobe.Probe"
+        android:targetPackage="io.bugb.cxgprobe" android:label="cxg probe" />
+</manifest>
