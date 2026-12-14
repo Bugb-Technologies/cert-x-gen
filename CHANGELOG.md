@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (bravos-scan branch)
 
+- `cxg.app` drives an Android app's WebView. Scan `android://<serial>/<package>` (or
+  `android:///<package>` for the one device adb lists) with identities whose
+  `--user-data-dir` is a copy of the app's private data signed in as that user. For each
+  identity cxg stops the app, writes that copy into the app's own data directory (as the app's
+  uid through `run-as` for a debuggable app, or as root on an image with `ro.debuggable=1`),
+  starts the launcher activity the package manager names, and forwards the
+  `webview_devtools_remote_<pid>` socket of that process to 127.0.0.1. The kit's expression is
+  evaluated over the DevTools Protocol by the same code as a desktop app (`via: "cdp"`), and
+  the audit log's `app_launch` row records `seeded_via`. One identity is live per device at a
+  time. What the app held before the kit is put back when it ends (`app_restore`), every
+  forward is removed and the app stopped. `pm clear` is never used, since it also deletes the
+  app's Keystore keys. A release app on a `user` build cannot be seeded and is refused; native
+  screens with no WebView are not testable yet.
+
 - `cxg.app` drives a Tauri app on Linux. A binary that links WebKitGTK is started with
   WebKit's remote inspector on a loopback port, with `HOME` and the XDG base directories on
   the identity's copy of its data, and the kit's expression is evaluated in its window over

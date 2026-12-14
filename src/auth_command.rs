@@ -32,9 +32,9 @@ pub async fn run(cmd: AuthCommand) -> Result<i32> {
                 wallet_key,
             } = *args;
             if let Some(dir) = user_data_dir {
-                if !target.starts_with("cli://") {
+                if !target.starts_with("cli://") && !target.starts_with("android://") {
                     return Err(Error::config(
-                        "--user-data-dir is a desktop identity: its --target is the app, as cli:///path/to/app",
+                        "--user-data-dir is an app identity: its --target is the app, as cli:///path/to/app or android://<serial>/<package>",
                     ));
                 }
                 store.save_desktop(&profile, &target, &dir)?;

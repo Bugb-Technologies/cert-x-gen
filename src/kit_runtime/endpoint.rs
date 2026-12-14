@@ -224,6 +224,9 @@ async fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
 /// What the template is run against: the run's HTTP target, or its program.
 fn template_target(engine: &Engine<'_>) -> Target {
     if let Some(program) = &engine.run.program {
+        if program.android.is_some() {
+            return Target::new(program.target(), Protocol::Custom("android".into()));
+        }
         return Target::new(program.path.to_string_lossy(), Protocol::Cli);
     }
     match url::Url::parse(&engine.run.target) {

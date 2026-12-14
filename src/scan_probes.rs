@@ -106,6 +106,7 @@ pub async fn execute(
                             .input
                             .as_ref()
                             .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())),
+                        android: None,
                     };
                     let target = prog.target();
                     program = Some(prog);
@@ -115,6 +116,30 @@ pub async fn execute(
                         "the program target {} is not a file cxg can run",
                         path.display()
                     ))
+                }
+            } else if raw.starts_with("android://") {
+                // An Android app, driven by cxg.app on the device adb names (or the only one).
+                // @comment -- "the device and package come only from the operator's scope; a target whose device adb does not list ready is refused before any kit runs"
+                match kit_runtime::android::parse_target(&raw).and_then(|t| {
+                    let adb = kit_runtime::android::adb_path().ok_or_else(|| {
+                        "an android:// target needs adb, on PATH or under ANDROID_HOME/platform-tools".to_string()
+                    })?;
+                    let device = kit_runtime::android::Device::resolve(&adb, &t)?;
+                    Ok(kit_runtime::android::App {
+                        device,
+                        package: t.package,
+                    })
+                }) {
+                    Ok(android_app) => {
+                        let prog = kit_runtime::program::Program {
+                            android: Some(android_app),
+                            ..Default::default()
+                        };
+                        let target = prog.target();
+                        program = Some(prog);
+                        Ok(target)
+                    }
+                    Err(reason) => Err(reason),
                 }
             } else if raw.contains("://")
                 && url::Url::parse(&raw).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
