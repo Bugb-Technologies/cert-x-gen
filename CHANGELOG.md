@@ -326,6 +326,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (bravos-scan branch)
 
+- `cxg.app` keeps one WebKit inspector connection per Tauri app and reuses it. WebKit serves
+  one frontend per page and ignores a connection opened while the last one is still closing,
+  so reconnecting for every evaluation could leave a call unanswered on a busy machine and
+  the identity uncounted. A connection that fails or runs out of time is dropped and opened
+  again, and a page WebKit swaps for a new target is followed.
+
 - Python kit engine: the cross-identity overlap stamp, the credential stamp for `auth_api`
   and the missing-authentication replay are now keyed on the template's class, the one
   triage judges a finding by. A kit that left `vuln_class` out of its finding, the usual
