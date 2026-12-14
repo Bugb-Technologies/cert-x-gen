@@ -606,6 +606,14 @@ struct Engine<'a> {
     apps: HashMap<usize, app::Instance>,
     /// An Android app target's data as it was before the running kit, put back when it ends.
     android_lease: Option<android::Lease>,
+    /// The probe app cxg installed (or found, matching its pin) for `cxg.app.probe`, removed
+    /// when the run ends if cxg installed it.
+    android_probe: Option<android::Probe>,
+    /// What `cxg.app.storage` found of each template's markers in an Android app's private
+    /// data, each record carrying its `template_id`.
+    stored_markers: Vec<Value>,
+    /// The template of each `cxg.app.storage` read that completed, in order.
+    storage_reads: Vec<String>,
     /// Where `cxg.ssh` keeps the run's known_hosts and each call's key, owner-only.
     ssh_work: Option<tempfile::TempDir>,
     /// JSON-RPC request ids for `cxg.chain`, so each call in the run has its own.
@@ -954,6 +962,9 @@ impl Engine<'_> {
         for (i, m) in self.markers.iter_mut().enumerate() {
             if m.template == template && marker::carried(&m.value, &text) {
                 m.sent = true;
+                if !m.sent_by.iter().any(|o| o == op) {
+                    m.sent_by.push(op.to_string());
+                }
                 carried.push(i);
             }
         }
@@ -3290,6 +3301,260 @@ impl Engine<'_> {
         app::launch_android(android_app, via, dir).await
     }
 
+    /// The Android app this run targets and the device copy cxg holds of it, or why a call
+    /// that reaches into it cannot run now.
+    fn held_android(&self, primitive: &str) -> std::result::Result<android::App, String> {
+        let Some(app) = self.run.program.as_ref().and_then(|p| p.android.clone()) else {
+            return Err(format!(
+                "{primitive} reaches an Android app (android://<serial>/<package>); this run's target is {}",
+                self.run.target
+            ));
+        };
+        if self.android_lease.is_none() {
+            return Err(format!(
+                "{primitive} reaches the app only while cxg holds it: launch it first as the identity whose state it should hold, with cxg.app.evaluateAs"
+            ));
+        }
+        Ok(app)
+    }
+
+    /// The identity whose data the Android app holds now: the one live instance.
+    fn android_state(&self) -> String {
+        self.apps
+            .keys()
+            .next()
+            .map(|i| self.roster[*i].name.clone())
+            .unwrap_or_else(|| "(stopped)".into())
+    }
+
+    /// `cxg.app.probe(request)`: one call by cxg's probe app to an exported component of the
+    /// Android app under test: a content provider query, or an activity (for its result) or a
+    /// service started with an intent. What comes back is credited by the engine, never the
+    /// kit: to the run's anonymous identity, because the probe holds no profile's credential,
+    /// and to no identity when the run has none.
+    // @comment -- "The probe is cxg's own app, with no permission and no credential, so what it receives belongs to the run's anonymous identity: the engine chooses that, the kit has no say, and the audit row names it. Without an anonymous identity in the run it is credited to no identity and can never be one side of a cross-identity proof."
+    // @comment -- "Every call is scoped to the target's package twice, by cxg before it is sent and by the probe before it calls, and only runs while cxg holds the app seeded as an identity, so the probe never reads the operator's own copy of the app."
+    async fn app_probe(
+        &mut self,
+        template: &str,
+        args: &Value,
+    ) -> std::result::Result<Value, String> {
+        let app = self.held_android("cxg.app.probe")?;
+        let package = app.package.clone();
+        let Some(spec) = args.as_object() else {
+            return Err("cxg.app.probe(request): request must be an object".into());
+        };
+        let kinds: Vec<&str> = ["query", "activity", "service"]
+            .into_iter()
+            .filter(|k| spec.contains_key(*k))
+            .collect();
+        let [kind] = kinds[..] else {
+            return Err("cxg.app.probe(request): name exactly one of query (a content:// URI), activity or service (a component)".into());
+        };
+        let mut request = json!({"scope": package, "op": kind});
+        let text = |k: &str| spec.get(k).filter(|v| !v.is_null());
+        if kind == "query" {
+            let Some(uri) = spec["query"]
+                .as_str()
+                .filter(|u| u.starts_with("content://"))
+            else {
+                return Err("cxg.app.probe: query must be a content:// URI".into());
+            };
+            request["uri"] = json!(uri);
+            for k in ["projection", "selection", "selectionArgs", "sortOrder"] {
+                if let Some(v) = text(k) {
+                    request[k] = v.clone();
+                }
+            }
+        } else {
+            let Some(given) = spec[kind].as_str().filter(|c| !c.trim().is_empty()) else {
+                return Err(format!("cxg.app.probe: {kind} must be a component, <package>/<class> or a class of the target"));
+            };
+            let component = if given.contains('/') {
+                given.to_string()
+            } else {
+                format!("{package}/{given}")
+            };
+            if component.split('/').next() != Some(package.as_str()) {
+                return Err(format!(
+                    "cxg.app.probe: {component} is not a component of the target {package}"
+                ));
+            }
+            request["component"] = json!(component);
+            for k in ["action", "data", "extras", "timeoutMs"] {
+                if let Some(v) = text(k) {
+                    request[k] = v.clone();
+                }
+            }
+        }
+        let anonymous = self.roster.iter().position(|m| m.anonymous);
+        let identity = match anonymous {
+            Some(i) => self.credited(i, false),
+            None => exchange::NO_IDENTITY.to_string(),
+        };
+        let state = self.android_state();
+        let failed = |error: String, identity: &str| {
+            json!({"ok": false, "dispatch_failed": true, "error": error, "identity": identity,
+                "via": "probe"})
+        };
+        if self.android_probe.is_none() {
+            let device = app.device.clone();
+            match android::Probe::install(device).await {
+                Ok(probe) => {
+                    self.audit
+                        .write(json!({"_event": "probe_install", "ts": now(),
+                        "template_id": template, "serial": probe.device.serial,
+                        "package": android::PROBE_PACKAGE, "sha256": probe.sha256,
+                        "uid": probe.uid, "installed": probe.installed_by_cxg}));
+                    self.android_probe = Some(probe);
+                }
+                Err(e) => {
+                    self.audit
+                        .write(json!({"_event": "probe_install", "ts": now(),
+                        "template_id": template, "serial": app.device.serial,
+                        "package": android::PROBE_PACKAGE, "error": e}));
+                    return Ok(failed(e, &identity));
+                }
+            }
+        }
+        let probe = self.android_probe.as_ref().expect("installed above");
+        let probe_uid = probe.uid;
+        let started = Instant::now();
+        let called = probe.call(&request).await;
+        let ms = started.elapsed().as_millis() as u64;
+        *self.exchanges.entry(exchange::APP_PROBE).or_default() += 1;
+        let mut row = json!({"_event": "app_probe", "ts": now(), "template_id": template,
+            "identity": identity, "target_state": state, "op": kind, "probe_uid": probe_uid,
+            "duration_ms": ms});
+        for k in ["uri", "component"] {
+            if !request[k].is_null() {
+                row[k] = request[k].clone();
+            }
+        }
+        let reply = match called {
+            Err(e) => {
+                row["error"] = json!(e);
+                self.audit.write(row);
+                return Ok(failed(e, &identity));
+            }
+            Ok(reply) => reply,
+        };
+        let reached = reply["reached"] == true;
+        let ok = reply["ok"] == true;
+        row["reached"] = json!(reached);
+        row["ok"] = json!(ok);
+        if reply["denied"] == true {
+            row["denied"] = json!(true);
+        }
+        let mut out = json!({"ok": ok, "reached": reached, "identity": identity, "via": "probe",
+            "target_state": state});
+        for k in [
+            "denied",
+            "error",
+            "columns",
+            "rows",
+            "truncated",
+            "started",
+            "result",
+            "note",
+        ] {
+            if !reply[k].is_null() {
+                out[k] = reply[k].clone();
+            }
+        }
+        // What the component handed back: the rows of a query, or an activity's result.
+        let data = match kind {
+            "query" => reply.get("rows").filter(|r| ok && r.is_array()),
+            _ => reply.get("result").filter(|r| ok && r.is_object()),
+        };
+        if reached && identity != exchange::NO_IDENTITY {
+            self.actors.push(identity.clone());
+        }
+        if let Some(data) = data {
+            let text = data.to_string();
+            let sha = program::sha256_hex(text.as_bytes());
+            row["received_sha256"] = json!(sha);
+            self.received.push(exchange::Received {
+                identity: identity.clone(),
+                channel: exchange::APP_PROBE,
+                text: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                sha256: Some(sha),
+            });
+        }
+        self.audit.write(row);
+        if !self.minted_secrets.is_empty() {
+            out = serde_json::from_str(&self.mask_minted(&out.to_string())).unwrap_or(out);
+        }
+        Ok(out)
+    }
+
+    /// `cxg.app.storage()`: cxg reads the Android app's private data as it is now and looks
+    /// for every marker this template minted. Only where each was found goes back to the kit
+    /// and the finding; no file's content does.
+    // @comment -- "The marker is cxg's own random value, and the read is the engine's own, through run-as or root, of the app's private directory: a kit can neither plant the value without the app taking it in nor report a file cxg did not read. A copy in the WebView's own store is recorded apart, because a page's script, and so the kit, can write there directly."
+    async fn app_storage(&mut self, template: &str) -> std::result::Result<Value, String> {
+        let app = self.held_android("cxg.app.storage")?;
+        let lease = self
+            .android_lease
+            .as_ref()
+            .expect("held_android checked the lease");
+        let (device, via) = (lease.device.clone(), lease.via);
+        let state = self.android_state();
+        let tar = device.backup(&app.package, via).await;
+        let mut row = json!({"_event": "app_storage", "ts": now(), "template_id": template,
+            "package": app.package, "target_state": state, "via": via.as_str()});
+        let tar = match tar {
+            Ok(t) => t,
+            Err(e) => {
+                row["error"] = json!(e);
+                self.audit.write(row);
+                return Ok(json!({"ok": false, "dispatch_failed": true, "error": e}));
+            }
+        };
+        let files = android::unpack(&tar);
+        let mut found = Vec::new();
+        for m in self.markers.iter().filter(|m| m.template == template) {
+            for (path, bytes) in &files {
+                if marker::returned(&m.value, &String::from_utf8_lossy(bytes)) {
+                    let mut record = android::stored_marker_record(path, bytes, &m.label);
+                    record["sent"] = json!(m.sent);
+                    record["planted_via"] = json!(m.sent_by);
+                    found.push(record);
+                }
+            }
+        }
+        row["files_read"] = json!(files.len());
+        row["found"] = json!(found
+            .iter()
+            .map(|f| json!({"path": f["path"], "label": f["label"]}))
+            .collect::<Vec<_>>());
+        self.audit.write(row);
+        self.storage_reads.push(template.to_string());
+        for f in &found {
+            let mut stamped = f.clone();
+            stamped["template_id"] = json!(template);
+            stamped["target_state"] = json!(state);
+            self.stored_markers.push(stamped);
+        }
+        Ok(json!({"ok": true, "files": files.len(), "found": found
+            .iter()
+            .map(|f| json!({"path": f["path"], "label": f["label"], "webview_store": f["webview_store"]}))
+            .collect::<Vec<_>>()}))
+    }
+
+    /// Take cxg's probe app off the device when cxg installed it; once, when the run ends.
+    async fn remove_probe(&mut self) {
+        if let Some(probe) = self.android_probe.take() {
+            let mut row = json!({"_event": "probe_remove", "ts": now(),
+                "serial": probe.device.serial, "package": android::PROBE_PACKAGE});
+            match probe.remove().await {
+                Ok(removed) => row["removed"] = json!(removed),
+                Err(e) => row["error"] = json!(e),
+            }
+            self.audit.write(row);
+        }
+    }
+
     /// `cxg.app.evaluate`: evaluate an expression in the desktop app's window as the identity
     /// at `idx`, starting that identity's instance on first use. The app's answer is returned
     /// in an envelope, never raised: `reached` is set only when the app itself answered.
@@ -5161,6 +5426,9 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         program_home: None,
         apps: HashMap::new(),
         android_lease: None,
+        android_probe: None,
+        stored_markers: Vec::new(),
+        storage_reads: Vec::new(),
         ssh_work: None,
         chain_rpc_id: 0,
         process_observations: Vec::new(),
@@ -5219,6 +5487,8 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
             break;
         }
     }
+    // @comment -- "the probe app cxg installed is taken off the device when the run ends, and a failure to remove it is recorded in the audit log"
+    engine.remove_probe().await;
     // A hard kill cuts the run short and keeps what it found, as the Python engine's
     // template loop does: the report says so, and the run exits 3 when kits never ran.
     if let Some(reason) = &engine.hard_kill {
@@ -5766,6 +6036,8 @@ async fn dispatch(
     let minted_mark = engine.minted_secrets.len();
     let sealed_mark = engine.sealed.len();
     let marker_mark = engine.markers.len();
+    let stored_mark = engine.stored_markers.len();
+    let storage_mark = engine.storage_reads.len();
     engine.audit.request(
         "engine",
         &id,
@@ -5942,6 +6214,31 @@ async fn dispatch(
                     triage::ENGINE_MARKER_KEY,
                     Value::Array(markers_seen),
                 );
+                // What cxg.app.storage found of this template's markers in an Android app.
+                if engine
+                    .run
+                    .program
+                    .as_ref()
+                    .is_some_and(|p| p.android.is_some())
+                {
+                    let stored: Vec<Value> = engine.stored_markers[stored_mark..]
+                        .iter()
+                        .filter(|r| r["template_id"] == id)
+                        .cloned()
+                        .collect();
+                    let read = engine.storage_reads[storage_mark..]
+                        .iter()
+                        .any(|t| t.as_str() == id);
+                    stamp_reserved(
+                        &mut f,
+                        triage::STORED_MARKER_KEY,
+                        if read {
+                            json!({"files": stored})
+                        } else {
+                            Value::Null
+                        },
+                    );
+                }
                 if !engine.minted_secrets[minted_mark..].is_empty() {
                     stamp_reserved(
                         &mut f,
@@ -6279,6 +6576,16 @@ async fn answer_op(engine: &mut Engine<'_>, id: &str, runner: usize, msg: &Value
                 let result = engine.chain(id, idx, &msg["args"]).await;
                 json!({"rpc": rpc, "result": result})
             }
+        }
+    } else if msg["op"] == "app_probe" {
+        match engine.app_probe(id, &msg["args"]).await {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
+        }
+    } else if msg["op"] == "app_storage" {
+        match engine.app_storage(id).await {
+            Ok(result) => json!({"rpc": rpc, "result": result}),
+            Err(e) => json!({"rpc": rpc, "error": e, "name": "Error"}),
         }
     } else if msg["op"] == "file_read" {
         match engine.file_read(id, runner, &msg["path"]) {

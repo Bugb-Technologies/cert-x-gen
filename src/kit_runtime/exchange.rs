@@ -24,6 +24,9 @@ pub const SSE: &str = "sse";
 pub const DNS: &str = "dns";
 /// What a desktop app's own code returned in its window (`cxg.app`).
 pub const APP: &str = "app";
+/// What another app's exported component handed cxg's probe app on an Android device
+/// (`cxg.app.probe`).
+pub const APP_PROBE: &str = "app_probe";
 /// `cxg.ssh`: what a command run over SSH printed.
 pub const SSH: &str = "ssh";
 /// `cxg.chain`: a transaction receipt, or what a node answered a JSON-RPC call with.

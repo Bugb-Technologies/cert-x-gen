@@ -35,6 +35,8 @@ pub struct Marker {
     pub template: String,
     /// Some operation sent it whole.
     pub sent: bool,
+    /// The operations that sent it whole, each named once, in order.
+    pub sent_by: Vec<String>,
     /// Every place it came back, in order.
     pub returns: Vec<Value>,
 }
@@ -48,6 +50,7 @@ impl Marker {
             value: format!("{PREFIX}{}", &random[..RANDOM_HEX]),
             template: template.to_string(),
             sent: false,
+            sent_by: Vec::new(),
             returns: Vec::new(),
         }
     }

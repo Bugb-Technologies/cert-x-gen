@@ -108,8 +108,9 @@ pub fn kit_runtime() -> Value {
         "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,
         "sealed_classes": ["predictable_secret"],
         // A one-time marker cxg mints; it proves a model followed planted text when it
-        // comes back whole without any request having sent it whole.
-        "marker_classes": ["prompt_injection", "excessive_agency"],
+        // comes back whole without any request having sent it whole, and cleartext storage
+        // when cxg's own read of an Android app's private data finds the one the kit handed it.
+        "marker_classes": ["prompt_injection", "excessive_agency", "cleartext_storage"],
         // A template in any other language gets the same operations over HTTP: it POSTs
         // `{"op": ...}` with `Authorization: Bearer <token>` to the address cxg gives it.
         "endpoint": {

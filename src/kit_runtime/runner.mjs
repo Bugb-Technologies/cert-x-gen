@@ -352,6 +352,22 @@ function appEvaluate(primitive, idx, expression, opts, argc) {
   const o = opts || {};
   return call('app', { idx, args: { expression, timeoutMs: o.timeoutMs === undefined ? null : o.timeoutMs } });
 }
+// cxg.app.probe(request) (Android only): one call by cxg's own probe app, which holds no
+// permission and no credential, to an exported component of the app under test:
+// {query: 'content://...', projection, selection, selectionArgs, sortOrder}, or
+// {activity|service: '<package>/<class>' or a class of the target, action, data, extras,
+// timeoutMs}. The engine credits what comes back to the run's anonymous identity, never to one
+// the kit names. cxg.app.storage() reads the app's private data and reports where each marker
+// this template minted (cxg.marker.mint) was found; both need the app launched first.
+// @comment -- "The kit only describes the call; the identity credited with what comes back is chosen by the engine, so a kit cannot route the probe's answer to an identity of its choosing."
+function appProbe(request, argc) {
+  const fail = (reason) => {
+    throw Object.assign(new TypeError('cxg.app.probe: ' + reason), { name: 'CxgPrimitiveArgumentError' });
+  };
+  if (argc !== 1) fail('takes exactly one request object');
+  if (!request || typeof request !== 'object' || Array.isArray(request)) fail('request must be an object');
+  return call('app_probe', { args: request });
+}
 // cxg.chain: an EVM chain over JSON-RPC. send/sendAs sign the transaction inside cxg with the
 // identity's own wallet key (the kit never sees it) and resolve to the receipt; rpc reads and
 // belongs to no identity. address/addressOf, encode and abi need no node. opts: url (a JSON-RPC
@@ -544,6 +560,13 @@ const cxg = {
   app: {
     evaluate: function (expression, opts) { return appEvaluate('cxg.app.evaluate', null, expression, opts, arguments.length); },
     evaluateAs: function (idx, expression, opts) { return appEvaluate('cxg.app.evaluateAs', idx, expression, opts, arguments.length); },
+    probe: function (request) { return appProbe(request, arguments.length); },
+    storage: function () {
+      if (arguments.length) {
+        throw Object.assign(new TypeError('cxg.app.storage: takes no arguments'), { name: 'CxgPrimitiveArgumentError' });
+      }
+      return call('app_storage', {});
+    },
   },
   log: (...args) => process.stderr.write(args.map(String).join(' ') + '\n'),
 };

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test fixture for tests/kit_runtime_android.rs, the fixed twin of AndroidManifest.xml: the same code under its own package. No annotation here: XML forbids a double hyphen inside a comment. -->
+<!-- The fixes: NotesProvider needs a signature permission, so only apps signed with this app's key may read it; and keepPassword is off, so sign-in stores no password. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.bugb.notesandroid.fixed">
+    <permission android:name="io.bugb.notesandroid.fixed.READ_NOTES"
+        android:protectionLevel="signature" />
+    <application android:label="Notes (fixed)" android:debuggable="true" android:allowBackup="false">
+        <meta-data android:name="io.bugb.notes.keepPassword" android:value="false" />
+        <activity android:name="io.bugb.notesandroid.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider android:name="io.bugb.notesandroid.NotesProvider"
+            android:authorities="io.bugb.notesandroid.fixed.notes"
+            android:exported="true"
+            android:readPermission="io.bugb.notesandroid.fixed.READ_NOTES"
+            android:writePermission="io.bugb.notesandroid.fixed.READ_NOTES" />
+    </application>
+</manifest>

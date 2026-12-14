@@ -9,5 +9,6 @@ function call(answer) {
 window.notesApi = {
   get: (id) => call(notesBridge.note(id)),
   getSafe: (id) => call(notesBridge.safeNote(id)),
+  signIn: (user, password) => call(notesBridge.signIn(user, password)),
 };
 </script></body></html>
