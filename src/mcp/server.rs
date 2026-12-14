@@ -210,7 +210,7 @@ impl CxgMcpServer {
 #[tool_router]
 impl CxgMcpServer {
     #[tool(
-        description = "What this bravos-cxg build supports: template contract version, the 12 languages and whether each runtime is installed, target kinds, verdicts and which mean 'could not test', template headers and environment, auth providers and scan flags. Read this instead of guessing."
+        description = "What this bravos-cxg build supports: template contract version, the 12 languages and whether each runtime is installed, target kinds, verdicts and which mean 'could not test', template headers and environment, auth providers and scan flags, and what each kind of target proves (kit_runtime.what_each_kind_proves: web app, callback, WebSocket, SSE, gRPC, raw socket, DNS, SSH, program, smart contract, desktop or Android app, LLM feature). Read this before deciding a threat cannot be tested, instead of guessing."
     )]
     async fn cxg_capabilities(
         &self,

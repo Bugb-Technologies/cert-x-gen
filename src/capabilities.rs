@@ -93,6 +93,131 @@ pub const TEMPLATE_ENV: &[&str] = &[
     "CERT_X_GEN_PROXY",
 ];
 
+/// One line of [`KIND_PROOFS`]: kind, capabilities, namespaces, how the target is named, what it proves.
+pub type KindProof = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static str,
+    &'static str,
+);
+
+/// What each kind of target a kit can reach proves, in plain words: the capability a kit
+/// declares, the `cxg.*` namespaces it uses, how its target is named, and what a finding
+/// there rests on. An agent reads this to decide whether a threat is testable before it
+/// gives up on one; a web app is one kind of many.
+pub const KIND_PROOFS: &[KindProof] = &[
+    (
+        "web app",
+        &["http", "http_raw"],
+        &["raw", "rawAs", "sqli", "oracle", "race"],
+        "http://host:port/",
+        "access between identities (idor, privilege_escalation) from data both arms show; SQL injection from cxg's own timing, extraction or boolean oracle; a race from one single-packet batch",
+    ),
+    (
+        "callback",
+        &["http"],
+        &["oast"],
+        "any target; cxg starts its canary for one on this machine",
+        "anything proven by the target calling out (SSRF, blind injection, webhooks, a DNS lookup): only a callback cxg's own canary received counts",
+    ),
+    (
+        "WebSocket",
+        &["websocket"],
+        &["ws"],
+        "ws:// or wss:// on the target",
+        "what a socket answers or does for each identity",
+    ),
+    (
+        "Server-Sent Events",
+        &["sse"],
+        &["sse"],
+        "a stream path on the target",
+        "events a stream sends to an identity that should not get them",
+    ),
+    (
+        "gRPC",
+        &["grpc"],
+        &["grpc"],
+        "grpc://host:port",
+        "what a bare gRPC method answers each identity",
+    ),
+    (
+        "raw socket",
+        &["raw_socket"],
+        &["socket"],
+        "tcp:// or udp:// host:port",
+        "exact bytes no HTTP client would send (smuggling, desync, framing) and what the service answers",
+    ),
+    (
+        "DNS",
+        &["dns"],
+        &["dns"],
+        "dns://host:port",
+        "an answer or a zone transfer a server gives an identity it should refuse",
+    ),
+    (
+        "SSH",
+        &["ssh"],
+        &["ssh"],
+        "ssh://host:port",
+        "what a command on the server returns for each identity",
+    ),
+    (
+        "program",
+        &["cli", "file"],
+        &["cli", "file", "oast"],
+        "cli:///path/to/binary",
+        "crashes and memory safety, denial of service, a secret written to a file others can read, a client that accepts any TLS certificate (its request reached cxg's TLS canary, oast.url(label, 'https'))",
+    ),
+    (
+        "smart contract",
+        &["chain"],
+        &["chain", "oracle"],
+        "the node's RPC address, each identity a --wallet-key",
+        "a state change an identity should not be able to make, read back from chain state (oracle.bizLogic), never from a mined transaction alone",
+    ),
+    (
+        "desktop or Android app",
+        &["app"],
+        &["app", "marker"],
+        "cli:///path/to/app or android://emulator-5554/<package>, each identity a --user-data-dir",
+        "what the app shows or does for each identity, and a marker it was handed found in its private storage (cleartext_storage)",
+    ),
+    (
+        "LLM feature or agent",
+        &["marker"],
+        &["marker"],
+        "the app's own target",
+        "planted text the model followed (prompt_injection, excessive_agency): a one-time marker came back whole with no request having sent it whole",
+    ),
+    (
+        "predictable secret",
+        &["sealed"],
+        &["sealed"],
+        "the app's own target",
+        "a secret the kit names before cxg reads it out of a response (predictable_secret)",
+    ),
+];
+
+/// [`KIND_PROOFS`] as JSON, one object per kind.
+pub fn kind_proofs() -> Value {
+    Value::Array(
+        KIND_PROOFS
+            .iter()
+            .map(|(kind, capabilities, namespaces, target, proves)| {
+                json!({
+                    "kind": kind,
+                    "capabilities": capabilities,
+                    "namespaces": namespaces,
+                    "target": target,
+                    "proves": proves,
+                })
+            })
+            .collect(),
+    )
+}
+
 /// What the native JS kit runtime offers: the `@requires_capability` values it can honour,
 /// the `cxg.*` namespaces it implements, the target kinds a kit can run against, and the
 /// classes proven from what cxg watched a program target do rather than from HTTP, and the
@@ -103,6 +228,7 @@ pub fn kit_runtime() -> Value {
         "capabilities": kit::NATIVE_CAPABILITIES,
         "namespaces": kit::NATIVE_NAMESPACES,
         "target_kinds": ["http", "https", "cli", "android"],
+        "what_each_kind_proves": kind_proofs(),
         "program_target_classes": triage::PROGRAM_CLASSES,
         "secret_placeholder": crate::kit_runtime::oast::SECRET_PLACEHOLDER,
         "sealed_placeholder": crate::kit_runtime::SEALED_PLACEHOLDER,
@@ -260,6 +386,10 @@ pub fn render_text(report: &Value) -> String {
         };
         out.push_str(&format!("  {name:<11} {mark:<16} {detail}\n"));
     }
+    out.push_str("\nWhat each kind of target proves (a web app is one of many):\n");
+    for (kind, _, _, target, proves) in KIND_PROOFS {
+        out.push_str(&format!("  {kind} ({target}): {proves}\n"));
+    }
     out.push_str(&format!(
         "\nVerdicts: {} (could not test: {})\nUse --json for the full machine-readable report.\n",
         join(&report["statuses"]),
@@ -326,5 +456,47 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("cli")));
+    }
+
+    #[tokio::test]
+    async fn every_capability_and_namespace_says_what_it_proves() {
+        use crate::kit_runtime::kit::{NATIVE_CAPABILITIES, NATIVE_NAMESPACES};
+        for cap in NATIVE_CAPABILITIES {
+            assert!(
+                KIND_PROOFS.iter().any(|e| e.1.contains(cap)),
+                "capability {cap} has no line in KIND_PROOFS"
+            );
+        }
+        for ns in NATIVE_NAMESPACES {
+            assert!(
+                KIND_PROOFS.iter().any(|e| e.2.contains(ns)),
+                "namespace {ns} has no line in KIND_PROOFS"
+            );
+        }
+        for (kind, capabilities, namespaces, _, _) in KIND_PROOFS {
+            for cap in *capabilities {
+                assert!(
+                    NATIVE_CAPABILITIES.contains(cap),
+                    "{kind} names capability {cap}, which the runtime does not offer"
+                );
+            }
+            for ns in *namespaces {
+                assert!(
+                    NATIVE_NAMESPACES.contains(ns),
+                    "{kind} names namespace {ns}, which the runtime does not implement"
+                );
+            }
+        }
+        let report = collect(vec![], vec![]).await;
+        let proofs = report["kit_runtime"]["what_each_kind_proves"]
+            .as_array()
+            .unwrap();
+        assert_eq!(proofs.len(), KIND_PROOFS.len());
+        assert!(proofs.iter().any(
+            |p| p["kind"] == "program" && p["proves"].as_str().unwrap().contains("TLS canary")
+        ));
+        let text = render_text(&report);
+        assert!(text.contains("What each kind of target proves"));
+        assert!(text.contains("smart contract (the node's RPC address"));
     }
 }
