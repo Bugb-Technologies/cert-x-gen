@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [bravos-cxg 2.0.0] - 2026-12-14
+
+The first release of bravos-cxg, the Bravos edition built from `bravos-scan` and tagged
+`bravos-cxg-v2.0.0`. It is a major version because it removes what cxg 1.9.2 offers
+(listed below); it is never marked latest, so the public cxg installer does not pick it up.
+
 ### Removed (bravos-scan branch)
 
 - bravos-cxg writes no probe. `bravos-cxg pentest run`, `bravos-cxg scan --pentest`, AI
