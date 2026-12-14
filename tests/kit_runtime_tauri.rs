@@ -85,7 +85,10 @@ struct Display {
 impl Drop for Display {
     fn drop(&mut self) {
         if let Some(child) = self.xvfb.as_mut() {
-            let _ = child.kill();
+            // SIGTERM, so Xvfb removes its lock and socket files; SIGKILL leaves them behind.
+            let _ = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status();
             let _ = child.wait();
         }
     }
@@ -100,10 +103,12 @@ fn display() -> Option<Display> {
     if !have("sh", &["-c", "command -v Xvfb"]) {
         return None;
     }
-    for n in 140..160 {
-        if Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() {
+    for n in 140u32..160 {
+        if display_in_use(n) {
             continue;
         }
+        // A display left by a server that is gone: Xvfb replaces a stale lock, not its socket.
+        let _ = fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
         let mut child = Command::new("Xvfb")
             .arg(format!(":{n}"))
             .args(["-screen", "0", "1024x768x24", "-nolisten", "tcp"])
@@ -127,6 +132,18 @@ fn display() -> Option<Display> {
         let _ = child.wait();
     }
     None
+}
+
+/// Whether an X server that is still running holds display `n`.
+fn display_in_use(n: u32) -> bool {
+    let Ok(lock) = fs::read_to_string(format!("/tmp/.X{n}-lock")) else {
+        return Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+            && !Path::new("/proc/self").exists();
+    };
+    match lock.trim().parse::<u32>() {
+        Ok(pid) => Path::new(&format!("/proc/{pid}")).exists() || !Path::new("/proc/self").exists(),
+        Err(_) => true,
+    }
 }
 
 fn cxg(home: &Path, display: &str) -> Command {

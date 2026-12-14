@@ -59,8 +59,41 @@ const DISPLAY_VARS: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]
 enum Window {
     /// A Chromium-family runtime's DevTools socket for the window.
     Cdp(String),
-    /// WebKitGTK's remote inspector socket for the page (`ws://…/socket/<c>/<t>/WebPage`).
-    WebKit(String),
+    /// WebKitGTK's remote inspector: one connection to the page, kept for the instance's life.
+    WebKit(Inspector),
+}
+
+/// A connection to WebKit's remote inspector for one page, opened once and reused. The
+/// inspector serves one frontend per page: a connection opened while a closed one is still
+/// being torn down is announced nothing and answers nothing, so cxg keeps the one it has.
+// @comment -- "one inspector connection per instance, reused for every evaluation; a connection that failed or ran out of time is dropped and opened again on the next call"
+#[derive(Clone)]
+struct Inspector {
+    /// `ws://…/socket/<c>/<t>/WebPage`.
+    url: String,
+    link: std::sync::Arc<tokio::sync::Mutex<Option<InspectorLink>>>,
+}
+
+impl std::fmt::Debug for Inspector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inspector").field("url", &self.url).finish()
+    }
+}
+
+impl Inspector {
+    fn new(url: String) -> Self {
+        Inspector {
+            url,
+            link: Default::default(),
+        }
+    }
+}
+
+/// The open connection: the socket, the page target its commands go to, the next command id.
+struct InspectorLink {
+    socket: DebugSocket,
+    target: String,
+    next: u64,
 }
 
 /// The engine a desktop app draws its window with.
@@ -346,6 +379,7 @@ async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Ins
     };
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     let mut last = String::from("the inspector listed no page");
+    let mut inspector: Option<Inspector> = None;
     let socket = loop {
         if let Ok(Some(status)) = child.try_wait() {
             let display = if display_env().iter().any(|(k, _)| k != "XDG_RUNTIME_DIR") {
@@ -360,9 +394,12 @@ async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Ins
                 log_path.display()
             ));
         }
-        if let Some(socket) = webkit_page(&origin).await {
-            match ready(&Window::WebKit(socket.clone())).await {
-                Ok(()) => break socket,
+        if inspector.is_none() {
+            inspector = webkit_page(&origin).await.map(Inspector::new);
+        }
+        if let Some(window) = &inspector {
+            match ready(&Window::WebKit(window.clone())).await {
+                Ok(()) => break window.clone(),
                 Err(why) => last = why,
             }
         }
@@ -704,7 +741,7 @@ async fn evaluate_in(
 ) -> Result<Evaluated, String> {
     match window {
         Window::Cdp(page) => cdp_evaluate(page, expression, timeout).await,
-        Window::WebKit(socket) => webkit_evaluate(socket, expression, timeout).await,
+        Window::WebKit(inspector) => webkit_evaluate(inspector, expression, timeout).await,
     }
 }
 
@@ -810,40 +847,98 @@ async fn next_json(socket: &mut DebugSocket) -> Result<Value, String> {
 /// inspector first announces the page as a target; every command is sent to that target,
 /// wrapped in `Target.sendMessageToTarget`, and its answer comes back wrapped the same way.
 /// `Err` is cxg's own failure: the socket, the protocol or the deadline.
-pub async fn webkit_evaluate(
-    socket_url: &str,
+async fn webkit_evaluate(
+    inspector: &Inspector,
     expression: &str,
     timeout: Duration,
 ) -> Result<Evaluated, String> {
+    let mut held = inspector.link.lock().await;
     let work = async {
-        let mut socket = debug_socket(socket_url).await?;
-        let target = loop {
-            let m = next_json(&mut socket).await?;
-            let info = &m["params"]["targetInfo"];
-            if m["method"] == "Target.targetCreated" && info["type"] == "page" {
-                break info["targetId"].as_str().unwrap_or_default().to_string();
-            }
-        };
+        if held.is_none() {
+            *held = Some(webkit_connect(&inspector.url).await.map_err(Lost)?);
+        }
+        let link = held.as_mut().expect("connected above");
         let mut step: (&str, Value) = (
             "Runtime.evaluate",
             json!({"expression": expression, "returnByValue": false, "emulateUserGesture": true}),
         );
-        for (n, first) in [(1u64, true), (2, false)] {
-            let inner = json!({"id": n, "method": step.0, "params": step.1}).to_string();
-            let outer = json!({"id": n, "method": "Target.sendMessageToTarget",
-                "params": {"targetId": target, "message": inner}});
-            socket
-                .send(Message::Text(outer.to_string().into()))
-                .await
-                .map_err(|e| format!("debug socket: {e}"))?;
-            let reply = loop {
-                let m = next_json(&mut socket).await?;
-                if m["id"] == n && m.get("error").is_some() {
-                    break m;
+        for first in [true, false] {
+            let reply = webkit_call(link, step.0, &step.1).await?;
+            match webkit_step(&reply, first) {
+                WebKitStep::Done(done) => return Ok(done),
+                WebKitStep::Then(method, params) => step = (method, params),
+            }
+        }
+        Ok(Err(
+            "the app gave no value after its promise or object was read".into(),
+        ))
+    };
+    let outcome = match tokio::time::timeout(timeout, work).await {
+        Ok(Ok(done)) => return done,
+        Ok(Err(Lost(why))) => Err(why),
+        Err(_) => Err(format!(
+            "the app did not answer within {}ms",
+            timeout.as_millis()
+        )),
+    };
+    // The connection may be half-way through an exchange: drop it, and open a new one next time.
+    if let Some(mut link) = held.take() {
+        let _ = link.socket.close(None).await;
+    }
+    outcome
+}
+
+/// The connection itself failed, as opposed to the app answering with an error.
+struct Lost(String);
+
+/// Open the inspector socket and wait for it to announce the page.
+async fn webkit_connect(url: &str) -> Result<InspectorLink, String> {
+    let mut socket = debug_socket(url).await?;
+    loop {
+        let m = next_json(&mut socket).await?;
+        let info = &m["params"]["targetInfo"];
+        if m["method"] == "Target.targetCreated" && info["type"] == "page" {
+            let target = info["targetId"].as_str().unwrap_or_default().to_string();
+            return Ok(InspectorLink {
+                socket,
+                target,
+                next: 0,
+            });
+        }
+    }
+}
+
+/// Send one command to the page and read its reply, following the page when WebKit swaps it
+/// for a new target (a navigation that commits a provisional page).
+async fn webkit_call(
+    link: &mut InspectorLink,
+    method: &str,
+    params: &Value,
+) -> Result<Value, Lost> {
+    link.next += 1;
+    let n = link.next;
+    let inner = json!({"id": n, "method": method, "params": params}).to_string();
+    let outer = json!({"id": n, "method": "Target.sendMessageToTarget",
+        "params": {"targetId": link.target, "message": inner}});
+    link.socket
+        .send(Message::Text(outer.to_string().into()))
+        .await
+        .map_err(|e| Lost(format!("debug socket: {e}")))?;
+    loop {
+        let m = next_json(&mut link.socket).await.map_err(Lost)?;
+        if m["id"] == n && m.get("error").is_some() {
+            return Ok(m);
+        }
+        match m["method"].as_str() {
+            Some("Target.didCommitProvisionalTarget") => {
+                if let Some(new) = m["params"]["newTargetId"].as_str() {
+                    link.target = new.to_string();
                 }
-                if m["method"] != "Target.dispatchMessageFromTarget" {
-                    continue;
-                }
+            }
+            Some("Target.targetDestroyed") if m["params"]["targetId"] == link.target.as_str() => {
+                return Err(Lost("the page closed before it answered".into()));
+            }
+            Some("Target.dispatchMessageFromTarget") => {
                 let Some(text) = m["params"]["message"].as_str() else {
                     continue;
                 };
@@ -851,25 +946,11 @@ pub async fn webkit_evaluate(
                     continue;
                 };
                 if r["id"] == n {
-                    break r;
+                    return Ok(r);
                 }
-            };
-            match webkit_step(&reply, first) {
-                WebKitStep::Done(done) => {
-                    let _ = socket.close(None).await;
-                    return done;
-                }
-                WebKitStep::Then(method, params) => step = (method, params),
             }
+            _ => {}
         }
-        Err("the app gave no value after its promise or object was read".into())
-    };
-    match tokio::time::timeout(timeout, work).await {
-        Ok(r) => r,
-        Err(_) => Err(format!(
-            "the app did not answer within {}ms",
-            timeout.as_millis()
-        )),
     }
 }
 
