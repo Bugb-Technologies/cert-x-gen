@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (bravos-scan branch)
+
+- A JavaScript probe never follows a redirect to a host the run did not declare:
+  `cxg.fetch`, `cxg.fetchAs` and `cxg.raw` stop at it and the scope route records the
+  refusal (pinned by a regression test). This is the containment Bravos's `run-local` replay
+  mode waits for.
+- A kit Bravos bound (`@bravos_claim_key`) now carries that key into its findings'
+  `claim_key` when the run's SARIF has exactly one exposure with that `claimKey`, so
+  `guardlink hypothesis confirm --from-scan` can join a direct scan. A key the SARIF does
+  not carry is not adopted and `identity_withdrawn` records why.
+- `@refusal_statuses` lets a kit declare the 4xx statuses its guard refuses with beyond
+  401/403 (for example 402 for a plan gate). A refusal still needs an engine-observed
+  entitled control on the same request before it counts as refuted.
+
 ## [bravos-cxg 2.0.0] - 2026-12-14
 
 The first release of bravos-cxg, the Bravos edition built from `bravos-scan` and tagged

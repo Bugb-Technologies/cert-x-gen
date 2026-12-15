@@ -50,6 +50,7 @@ pub struct Exposure {
     asset: Value,
     threat: Value,
     threat_id: Option<String>,
+    claim_key: Option<String>,
 }
 
 fn truthy(v: Option<&Value>) -> Option<&Value> {
@@ -160,6 +161,7 @@ pub fn exposures(data: &Value) -> Vec<Exposure> {
                 asset: pick("guardlink_asset", "asset"),
                 threat: pick("guardlink_threat", "threat"),
                 threat_id,
+                claim_key: truthy(props.get("claimKey")).map(py_str),
             });
         }
     }
@@ -259,6 +261,47 @@ pub fn withdraw(
     Some(record)
 }
 
+/// The cause recorded when a Bravos-bound claim key names no exposure in this run's model.
+const BOUND_CLAIM_CAUSE: &str = "uncorroborated_bound_claim";
+const BOUND_CLAIM_REASON: &str = "the @bravos_claim_key names no exposure in this scan's threat model, so its findings carry no claim key";
+
+/// Adopt a Bravos-bound claim key (`@bravos_claim_key`, written by `bravos hook replay bind`)
+/// as the kit's `exposure_claim_key` when the kit carries no cxg stamp of its own and exactly
+/// one SARIF exposure in this run carries that `claimKey`. A key the model does not
+/// corroborate is not adopted, and the returned record says so.
+///
+/// @comment -- "A kit Bravos bound carries @bravos_claim_key, not cxg's @exposure_claim_key, so a direct scan of it wrote claim_key null and guardlink hypothesis confirm --from-scan could not join the finding to its claim. The bound key is adopted only when this run's SARIF corroborates it, so a stale or invented key never reaches the ledger."
+pub fn adopt_bound_claim(
+    meta: &mut HashMap<String, String>,
+    template_id: &str,
+    template_file: &str,
+    model: &[Exposure],
+) -> Option<Value> {
+    let present = |k: &str| meta.get(k).is_some_and(|v| !v.trim().is_empty());
+    // A run with no SARIF adopts nothing and withdraws nothing, as `withdraw` does.
+    if model.is_empty() || present("exposure_claim_key") || !present("bravos_claim_key") {
+        return None;
+    }
+    let bound = meta["bravos_claim_key"].trim().to_string();
+    let hits = model
+        .iter()
+        .filter(|h| h.claim_key.as_deref() == Some(bound.as_str()))
+        .count();
+    if hits == 1 {
+        meta.insert("exposure_claim_key".into(), bound);
+        return None;
+    }
+    Some(json!({
+        "template_id": template_id,
+        "template_file": template_file,
+        "hypothesis_id": null,
+        "cause": BOUND_CLAIM_CAUSE,
+        "withheld_keys": ["bravos_claim_key"],
+        "stamp": {"claim_key": bound},
+        "reason": BOUND_CLAIM_REASON,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +315,54 @@ mod tests {
         assert_eq!(py_int("1__0"), None);
         assert_eq!(py_int("4.0"), None);
         assert_eq!(py_int(""), None);
+    }
+
+    fn model_with(key: &str) -> Vec<Exposure> {
+        exposures(&json!({"runs": [{"results": [{
+            "ruleId": "guardlink/unmitigated",
+            "properties": {"claimKey": key, "asset": "a", "threat": "#t"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "x.sql"}, "region": {"startLine": 3}}}]
+        }]}]}))
+    }
+
+    fn meta(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_corroborated_bound_claim_becomes_the_exposure_claim_key() {
+        let key = format!("{}:0", "a".repeat(64));
+        let mut m = meta(&[("bravos_claim_key", key.as_str())]);
+        assert!(adopt_bound_claim(&mut m, "k", "k.js", &model_with(&key)).is_none());
+        assert_eq!(m.get("exposure_claim_key"), Some(&key));
+    }
+
+    #[test]
+    fn an_uncorroborated_bound_claim_is_not_adopted() {
+        let key = format!("{}:0", "a".repeat(64));
+        let other = format!("{}:0", "b".repeat(64));
+        let mut m = meta(&[("bravos_claim_key", key.as_str())]);
+        let rec = adopt_bound_claim(&mut m, "k", "k.js", &model_with(&other)).unwrap();
+        assert_eq!(rec["cause"], BOUND_CLAIM_CAUSE);
+        assert!(!m.contains_key("exposure_claim_key"));
+        // No SARIF at all adopts nothing and records nothing.
+        let mut m = meta(&[("bravos_claim_key", key.as_str())]);
+        assert!(adopt_bound_claim(&mut m, "k", "k.js", &[]).is_none());
+        assert!(!m.contains_key("exposure_claim_key"));
+    }
+
+    #[test]
+    fn a_cxg_stamp_is_never_overridden_by_a_bound_claim() {
+        let key = format!("{}:0", "a".repeat(64));
+        let stamped = format!("{}:1", "c".repeat(64));
+        let mut m = meta(&[
+            ("bravos_claim_key", key.as_str()),
+            ("exposure_claim_key", stamped.as_str()),
+        ]);
+        assert!(adopt_bound_claim(&mut m, "k", "k.js", &model_with(&key)).is_none());
+        assert_eq!(m.get("exposure_claim_key"), Some(&stamped));
     }
 }

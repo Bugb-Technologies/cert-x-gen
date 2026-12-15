@@ -367,6 +367,20 @@ pub struct AuthAddArgs {
     /// cxg signs this identity's transactions with it; a kit never sees it
     #[arg(long, value_name = "FILE", conflicts_with = "user_data_dir")]
     pub wallet_key: Option<PathBuf>,
+    /// Privilege tier (higher is more privileged); the engine only accepts a refusal
+    /// control from an identity at the same or a higher tier than the attacker
+    #[arg(long)]
+    pub tier: Option<i64>,
+    /// Free-text label for the identity (for example "owner" or "plain member")
+    #[arg(long)]
+    pub label: Option<String>,
+    /// Authenticated path that proves the session is live (default /api/me when only
+    /// --liveness-status is given)
+    #[arg(long, value_name = "PATH")]
+    pub liveness_path: Option<String>,
+    /// Status code(s) that mean the session is live at --liveness-path (comma-separated)
+    #[arg(long, value_name = "CODES", value_delimiter = ',')]
+    pub liveness_status: Option<Vec<u16>>,
 }
 
 /// `bravos-cxg auth` subcommands
@@ -380,6 +394,7 @@ pub enum AuthAction {
     ///     bravos-cxg auth add --profile alice --target cli:///Applications/Notes.app/Contents/MacOS/Notes --user-data-dir ~/notes-alice
     ///     bravos-cxg auth add --profile alice --target ssh://box.example.com --ssh-user alice --ssh-key ~/keys/alice_ed25519
     ///     bravos-cxg auth add --profile alice --target http://127.0.0.1:8545 --wallet-key ~/keys/alice.hex
+    ///     bravos-cxg auth add --profile owner --target http://127.0.0.1:3000 --bearer-env OWNER_TOKEN --tier 50 --label owner --liveness-path /api/me --liveness-status 200
     Add(Box<AuthAddArgs>),
     /// Import a browser session exported as a Playwright storage_state.
     ///

@@ -101,6 +101,13 @@ fn serve() -> u16 {
                 "/api/stats" => 200,
                 "/api/private" if auth.is_empty() => 401,
                 "/api/private" => 200,
+                // A plan gate: alice's plan covers the route, bob's refuses it with 402.
+                "/api/plan" if auth == "bearer alice" => 200,
+                "/api/plan" => 402,
+                // An input guard: any signed-in caller is served a clean name and
+                // refused a hostile one with 400, whoever asks.
+                "/api/artifact/ok" if !auth.is_empty() => 200,
+                "/api/artifact/bad" => 400,
                 _ => code,
             };
             let sql = sql_body(&path);
@@ -111,6 +118,8 @@ fn serve() -> u16 {
                 "%PDF-1.7 alice's invoice".to_string()
             } else if code == 200 && (path == "/api/stats" || path == "/api/private") {
                 r#"{"data":{"items":[{"id":"s1","count":3}]}}"#.to_string()
+            } else if code == 400 && path == "/api/artifact/bad" {
+                r#"{"error":"invalid_request"}"#.to_string()
             } else if code == 200 && path == "/api/order/7781" {
                 r#"{"order":{"id":"order-7781","owner":"alice"}}"#.to_string()
             } else {
@@ -4472,4 +4481,375 @@ async function cxgProbe(cxg) {
         assert!(!raw.contains(token), "token in the report");
         assert!(!audit.contains(token), "token in the audit log");
     }
+}
+
+/// Run a native scan as alice and bob and return its report.
+fn two_identity_scan(
+    home: &std::path::Path,
+    target: &str,
+    kits: &std::path::Path,
+    extra: &[&str],
+) -> Value {
+    let auth = home.join("auth");
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", "native")
+        .env("CXG_PYTHON", "/nonexistent/python")
+        .args([
+            "--disable-update-check",
+            "scan",
+            "--scope",
+            target,
+            "--template-dir",
+        ])
+        .arg(kits)
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(&auth)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join("sess"))
+        .arg("--output")
+        .arg(home.join("out.json"))
+        .output()
+        .unwrap();
+    let session = fs::read_dir(home.join("sess"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("engine-"))
+        .unwrap_or_else(|| panic!("no engine session: {output:?}"))
+        .path();
+    serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap()
+}
+
+fn plan_kit(id: &str, header: &str) -> String {
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: broken_access_control
+// @requires_identities: {{"entitled": "alice", "attacker": "bob"}}
+{header}async function cxgProbe(cxg) {{
+  await cxg.fetchAs(cxg.identities.entitled.index, '/api/plan');
+  const r = await cxg.fetchAs(cxg.identities.attacker.index, '/api/plan');
+  return [{{id: '{id}', confirmed: false, endpoint: 'GET /api/plan', description: 'bob uses a feature his plan excludes',
+    evidence: {{outcome: r.status === 200 ? 'confirmed' : 'refuted', status: r.status}}}}];
+}}
+"#
+    )
+}
+
+// @comment -- "Pins @refusal_statuses: a guard that refuses with 402 is verified only when the kit declares 402 and the engine saw the entitled identity succeed on the same request; undeclared, the same run stays inconclusive, and a non-4xx declaration is refused as a template error."
+#[test]
+fn a_kit_declared_refusal_status_is_verified_against_an_entitled_control() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    fs::write(
+        kits.join("declared.js"),
+        plan_kit("plan-declared", "// @refusal_statuses: 402\n"),
+    )
+    .unwrap();
+    fs::write(kits.join("undeclared.js"), plan_kit("plan-undeclared", "")).unwrap();
+    fs::write(
+        kits.join("bad.js"),
+        plan_kit("plan-bad", "// @refusal_statuses: 200\n"),
+    )
+    .unwrap();
+    let report = two_identity_scan(home.path(), &target, &kits, &[]);
+    let execution = |id: &str| {
+        report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no execution for {id}: {report:#}"))
+    };
+    assert_eq!(
+        execution("plan-declared")["status"],
+        "refuted",
+        "{report:#}"
+    );
+    let mitigation = report["mitigation_verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["template_id"] == "plan-declared")
+        .cloned()
+        .unwrap_or_else(|| panic!("no mitigation for plan-declared: {report:#}"));
+    assert_eq!(mitigation["proof_status"], "proven", "{report:#}");
+    assert_eq!(
+        mitigation["evidence"]["_cxg_refusal_control"]["attacker_status"],
+        402
+    );
+    assert_ne!(
+        execution("plan-undeclared")["status"],
+        "refuted",
+        "{report:#}"
+    );
+    assert_eq!(execution("plan-bad")["status"], "errored", "{report:#}");
+}
+
+// @comment -- "Pins the claim join for a Bravos-bound kit: @bravos_claim_key becomes the finding's claim_key only when the run's SARIF carries that claimKey, so guardlink hypothesis confirm --from-scan can join a direct scan and never joins a stale key."
+#[test]
+fn a_bravos_bound_claim_key_reaches_the_finding_only_when_the_sarif_carries_it() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    let codebase = home.path().join("snapshot");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    fs::create_dir_all(codebase.join("whitebox")).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    let live = format!("{}:0", "a".repeat(64));
+    let stale = format!("{}:0", "b".repeat(64));
+    fs::write(
+        codebase.join("whitebox/findings.sarif"),
+        serde_json::json!({"version": "2.1.0", "runs": [{"results": [{
+            "ruleId": "guardlink/unmitigated-exposure",
+            "properties": {"asset": "#api", "threat": "#plan", "claimKey": live},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/app.ts"},
+                "region": {"startLine": 10}}}]}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("live.js"),
+        plan_kit(
+            "bound-live",
+            &format!("// @bravos_claim_key: {live}\n// @refusal_statuses: 402\n"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("stale.js"),
+        plan_kit(
+            "bound-stale",
+            &format!("// @bravos_claim_key: {stale}\n// @refusal_statuses: 402\n"),
+        ),
+    )
+    .unwrap();
+    let report = two_identity_scan(
+        home.path(),
+        &target,
+        &kits,
+        &["--codebase", codebase.to_str().unwrap()],
+    );
+    let rows: Vec<Value> = ["findings", "mitigation_verifications", "inconclusive"]
+        .iter()
+        .flat_map(|k| report[*k].as_array().cloned().unwrap_or_default())
+        .collect();
+    let claim = |id: &str| {
+        rows.iter()
+            .find(|r| r["template_id"] == id)
+            .map(|r| r["claim_key"].clone())
+            .unwrap_or_else(|| panic!("no row for {id}: {report:#}"))
+    };
+    assert_eq!(claim("bound-live"), serde_json::json!(live), "{report:#}");
+    assert_eq!(claim("bound-stale"), Value::Null, "{report:#}");
+    let withdrawn = report["identity_withdrawn"].as_array().unwrap();
+    assert!(
+        withdrawn.iter().any(
+            |w| w["template_id"] == "bound-stale" && w["cause"] == "uncorroborated_bound_claim"
+        ),
+        "{report:#}"
+    );
+    assert!(
+        !withdrawn.iter().any(|w| w["template_id"] == "bound-live"),
+        "{report:#}"
+    );
+}
+
+/// A server that answers every request with a 302 to `location`, and one that counts hits.
+fn serve_redirect(location: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    port
+}
+
+fn serve_counter(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    port
+}
+
+// @comment -- "Pins redirect containment for JavaScript probes, the promise Bravos's run-local mode rests on: a 302 from the declared target to an undeclared host is never followed by cxg.fetch, cxg.fetchAs or cxg.raw, the undeclared host receives nothing, and the scope route records the refusal."
+#[test]
+fn a_redirect_to_an_undeclared_host_is_not_followed_by_any_probe_primitive() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let elsewhere = serve_counter(hits.clone());
+    let port = serve_redirect(format!("http://localhost:{elsewhere}/stolen"));
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        kits.join("redirect.js"),
+        r#"// @attach_scheme: path
+// @id: redirect-containment
+// @vuln_class: ssrf
+// @requires_identities: {"attacker": "anonymous"}
+// @requires_auth_count: 0
+async function cxgProbe(cxg) {
+  const a = await cxg.fetch('/go/fetch');
+  const b = await cxg.fetchAs(cxg.identities.attacker.index, '/go/fetchas');
+  const c = await cxg.raw('/go/raw');
+  return [{id: 'r', confirmed: false, endpoint: 'GET /go', description: 'redirect check',
+    evidence: {outcome: 'unevaluated', fetch: [a.status, a.blocked === true], fetch_as: [b.status, b.blocked === true], raw: [c && c.status, c && c.blocked === true]}}];
+}
+"#,
+    )
+    .unwrap();
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &[]);
+    assert!(session.is_some(), "no engine session: {output:?}");
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the undeclared host was reached: {output:?}"
+    );
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("out.json")).unwrap()).unwrap();
+    let refused = report["egress"]["refused"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        refused
+            .iter()
+            .any(|r| r["host"] == "localhost" && r["port"] == elsewhere),
+        "the refusal was not recorded: {report:#}"
+    );
+}
+
+fn input_guard_kit(id: &str, attack_status: &str, assertions: bool) -> String {
+    let evidence = if assertions {
+        format!(
+            "outcome: 'refuted', status: bad.status, assertions: [{{role: 'control', request: ok.request_id, status: 200}}, {{role: 'attack', request: bad.request_id, status: {attack_status}, body_contains: 'invalid_request'}}]"
+        )
+    } else {
+        "outcome: 'refuted', status: bad.status".to_string()
+    };
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: path_traversal
+// @requires_identities: {{"entitled": "alice"}}
+async function cxgProbe(cxg) {{
+  const ok = await cxg.fetchAs(cxg.identities.entitled.index, '/api/artifact/ok');
+  const bad = await cxg.fetchAs(cxg.identities.entitled.index, '/api/artifact/bad');
+  return [{{id: '{id}', confirmed: false, endpoint: 'GET /api/artifact/bad', description: 'a hostile artifact name escapes its prefix',
+    evidence: {{{evidence}}}}}];
+}}
+"#
+    )
+}
+
+// @comment -- "Pins the kit-declared paired control: an input guard (clean name served, hostile name refused 400, same signed-in user) is refuted and proven only when the kit's assertions hold on the engine's own traffic; a kit asserting a status the engine did not see, or one stating no assertions, does not get a refutation."
+#[test]
+fn a_kit_declared_paired_control_refutes_an_input_guard_on_observed_traffic() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    fs::write(
+        kits.join("paired.js"),
+        input_guard_kit("guard-paired", "400", true),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("lying.js"),
+        input_guard_kit("guard-lying", "403", true),
+    )
+    .unwrap();
+    fs::write(
+        kits.join("bare.js"),
+        input_guard_kit("guard-bare", "400", false),
+    )
+    .unwrap();
+    let report = two_identity_scan(home.path(), &target, &kits, &[]);
+    let execution = |id: &str| {
+        report["probe_executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["template"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no execution for {id}: {report:#}"))
+    };
+    assert_eq!(execution("guard-paired")["status"], "refuted", "{report:#}");
+    let mitigation = report["mitigation_verifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["template_id"] == "guard-paired")
+        .cloned()
+        .unwrap_or_else(|| panic!("no mitigation for guard-paired: {report:#}"));
+    assert_eq!(mitigation["proof_status"], "proven", "{report:#}");
+    assert_eq!(
+        mitigation["evidence"]["_cxg_kit_assertions"]["verdict"],
+        "refuted"
+    );
+    assert_ne!(execution("guard-lying")["status"], "refuted", "{report:#}");
+    assert_ne!(execution("guard-bare")["status"], "refuted", "{report:#}");
 }
