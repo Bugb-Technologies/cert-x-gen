@@ -73,3 +73,8 @@ jobs:
       - run: python -m playwright install chromium
       - run: python -m pytest -v -p no:cacheprovider
         working-directory: pentest
+        # bravos-cxg starts the probe engine with UTF-8 stdio and file defaults (src/main.rs,
+        # src/engine/common.rs). The tests read and write fixtures with Python's default
+        # encoding, which is cp1252 on Windows unless this says otherwise.
+        env:
+          PYTHONUTF8: "1"

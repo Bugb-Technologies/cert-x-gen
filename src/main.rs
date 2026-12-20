@@ -799,6 +799,13 @@ async fn run_pentest_process(
     let python = check_pentest_dependencies(&home)?;
     let mut process = SysCommand::new(&python);
     process.args(&args);
+    // The engine prints check marks and warning signs and reads files that are UTF-8. On
+    // Windows a redirected stream and an open() with no encoding use the ANSI code page
+    // instead, and the first mark printed to the session log crashed the run. UTF-8 mode, on
+    // every platform.
+    process
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     if scan_dispatch {
         process.arg("--scan-dispatch");
         let log = process_log
