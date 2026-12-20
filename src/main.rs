@@ -3411,7 +3411,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("toy");
         std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
-        let canonical = bin.canonicalize().unwrap().to_string_lossy().to_string();
+        // dunce, as `canonical_cli_path` does: on Windows the target is spelled without the
+        // `\\?\` prefix std's canonicalize adds, the way the operator would write it.
+        let canonical = dunce::canonicalize(&bin)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
 
         let dotted = dir.path().join(".").join("toy");
         for spelling in [
