@@ -2,8 +2,8 @@ name: Windows (bravos-scan)
 
 # bravos-cxg ships a Windows binary, and ci.yml's Windows job runs only on main and tags, so on
 # bravos-scan nothing ran the suite on Windows. This job runs it there, on a pull request and on
-# the merge, but only when a change touches how a target is parsed or a program is run: the
-# places that behave differently on Windows. Windows runner minutes cost about twice Linux
+# the merge, but only when a change touches how a target is parsed, a program is run or a
+# template's language runtime is started: the places that behave differently on Windows. Windows runner minutes cost about twice Linux
 # ones; scoping by path is what keeps that bounded (owner's decision, 2026-12-20).
 #
 # Its own workflow rather than a job in ci.yml, so no context a ruleset requires changes name.
@@ -15,6 +15,8 @@ on:
       - 'src/kit_runtime/**'
       - 'src/main.rs'
       - 'src/scan_probes.rs'
+      - 'src/executor.rs'
+      - 'src/engine/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows-bravos-scan.yml'
@@ -24,6 +26,8 @@ on:
       - 'src/kit_runtime/**'
       - 'src/main.rs'
       - 'src/scan_probes.rs'
+      - 'src/executor.rs'
+      - 'src/engine/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows-bravos-scan.yml'
