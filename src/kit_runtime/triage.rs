@@ -1431,7 +1431,8 @@ fn stamped(ev: &Map<String, Value>, key: &str) -> Vec<Map<String, Value>> {
 }
 
 /// A run that ended the way only a memory error ends a process: a sanitizer report cxg read
-/// on stderr (one no input carried), or SIGSEGV/SIGBUS.
+/// on stderr (one no input carried), or SIGSEGV/SIGBUS (on Windows, an access violation, an
+/// in-page error, a stack overflow or heap corruption).
 fn memory_error(run: &Map<String, Value>) -> Option<String> {
     if let Some(s) = run.get("sanitizer").and_then(Value::as_object) {
         return Some(format!(
@@ -1442,7 +1443,7 @@ fn memory_error(run: &Map<String, Value>) -> Option<String> {
     }
     if is_true(run, "memory_fault") {
         return Some(format!(
-            "the process was killed by {}",
+            "the process ended on {}",
             field_shown(run, "signal_name")
         ));
     }
@@ -1488,7 +1489,7 @@ fn program_proof(class: &str, ev: &Map<String, Value>) -> (ProofStatus, String, 
                 ),
                 (None, _) => (
                     ProofStatus::Unverified,
-                    "no run cxg observed ended in a sanitizer report or a memory-fault signal (SIGSEGV, SIGBUS); an exit code or an abort alone is not a memory error".into(),
+                    "no run cxg observed ended in a sanitizer report or a memory fault (SIGSEGV or SIGBUS, or on Windows STATUS_ACCESS_VIOLATION, STATUS_IN_PAGE_ERROR, STATUS_STACK_OVERFLOW or STATUS_HEAP_CORRUPTION); an exit code or an abort alone is not a memory error".into(),
                     "payload",
                 ),
             }
@@ -2435,6 +2436,24 @@ mod tests {
             ProofStatus::Unverified
         );
         assert_eq!(proof("memory_safety", vec![]), ProofStatus::Unverified);
+        // The same runs as a Windows program reports them: the crash is an exception code, and
+        // a crash is never the clean control run.
+        let access_violation = json!({"call": 2, "exit_code": null, "signal": 0xC000_0005_u32 as i32,
+            "signal_name": "STATUS_ACCESS_VIOLATION", "memory_fault": true, "timed_out": false, "duration_ms": 5});
+        let fail_fast = json!({"call": 2, "exit_code": null, "signal": 0xC000_0409_u32 as i32,
+            "signal_name": "STATUS_STACK_BUFFER_OVERRUN", "memory_fault": false, "timed_out": false, "duration_ms": 5});
+        assert_eq!(
+            proof("memory_safety", vec![&clean, &access_violation]),
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            proof("memory_safety", vec![&access_violation]),
+            ProofStatus::Unverified
+        );
+        assert_eq!(
+            proof("memory_safety", vec![&clean, &fail_fast]),
+            ProofStatus::Unverified
+        );
 
         let hung = json!({"call": 2, "exit_code": null, "signal": 9, "timed_out": true,
             "timeout_ms": 1000, "duration_ms": 1000});

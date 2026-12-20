@@ -32,6 +32,8 @@ path = "src/main.rs"
 [dependencies]
 # Async runtime
 tokio = { version = "1.35", features = ["full"] }
+# A canonical path without Windows' \\?\ prefix, so a cli:// target reads back as it was named.
+dunce = "1"
 futures = "0.3"
 async-trait = "0.1"
 tempfile = "3.8"
@@ -156,6 +158,11 @@ prost-types = "0.14"
 # Process-group kill and signal names for a program target's run (src/kit_runtime/program.rs),
 # through a safe API: the library crate forbids unsafe code.
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+# The Windows counterpart of the process group above: a program target's run is assigned to a
+# Job Object, so the deadline kills everything the program started, again through a safe API.
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 
 [build-dependencies]
 sha2 = "0.10"

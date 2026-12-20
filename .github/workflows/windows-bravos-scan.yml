@@ -1,0 +1,48 @@
+name: Windows (bravos-scan)
+
+# bravos-cxg ships a Windows binary, and ci.yml's Windows job runs only on main and tags, so on
+# bravos-scan nothing ran the suite on Windows. This job runs it there, on a pull request and on
+# the merge, but only when a change touches how a target is parsed or a program is run: the
+# places that behave differently on Windows. Windows runner minutes cost about twice Linux
+# ones; scoping by path is what keeps that bounded (owner's decision, 2026-12-20).
+#
+# Its own workflow rather than a job in ci.yml, so no context a ruleset requires changes name.
+
+on:
+  pull_request:
+    branches: [bravos-scan]
+    paths:
+      - 'src/kit_runtime/**'
+      - 'src/main.rs'
+      - 'src/scan_probes.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/windows-bravos-scan.yml'
+  push:
+    branches: [bravos-scan]
+    paths:
+      - 'src/kit_runtime/**'
+      - 'src/main.rs'
+      - 'src/scan_probes.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/windows-bravos-scan.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Test (windows, bravos-scan)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --all-features
