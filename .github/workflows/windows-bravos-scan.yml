@@ -2,8 +2,9 @@ name: Windows (bravos-scan)
 
 # bravos-cxg ships a Windows binary, and ci.yml's Windows job runs only on main and tags, so on
 # bravos-scan nothing ran the suite on Windows. This job runs it there, on a pull request and on
-# the merge, but only when a change touches how a target is parsed, a program is run or a
-# template's language runtime is started: the places that behave differently on Windows.
+# the merge, but only when a change touches how a target is parsed, a program is run, a
+# template's language runtime is started, or the Python probe engine `scan` dispatches web,
+# Electron, mobile and gRPC targets to: the places that behave differently on Windows.
 # Windows runner minutes cost about twice Linux ones; scoping by path keeps that bounded.
 #
 # Its own workflow rather than a job in ci.yml, so no context a ruleset requires changes name.
@@ -17,6 +18,7 @@ on:
       - 'src/scan_probes.rs'
       - 'src/executor.rs'
       - 'src/engine/**'
+      - 'pentest/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows-bravos-scan.yml'
@@ -28,6 +30,7 @@ on:
       - 'src/scan_probes.rs'
       - 'src/executor.rs'
       - 'src/engine/**'
+      - 'pentest/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows-bravos-scan.yml'
@@ -50,3 +53,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-features
+
+  # The probe engine bravos-cxg scan shells out to (pentest/cxg_pentest.py), on Windows.
+  pentest:
+    name: Pentest (windows, bravos-scan)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: pentest/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r pentest/requirements.txt
+      - run: python -m playwright install chromium
+      - run: python -m pytest -v -p no:cacheprovider
+        working-directory: pentest
