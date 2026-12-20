@@ -1,7 +1,7 @@
 [package]
 name = "cert-x-gen"
-# @comment -- "release bravos-cxg 2.0.0: the first release of the Bravos edition, a scan-only engine (no pentest run, no AI or deterministic templates, no mutation retries) that runs the templates Bravos writes, with capabilities that say what each kind of target proves"
-version = "2.0.0"
+# @comment -- "release bravos-cxg 2.1.0: the Bravos edition on native Windows — cli:// programs, shell and Python templates, desktop apps and the probe engine run there as on macOS and Linux"
+version = "2.1.0"
 edition = "2021"
 authors = ["CERT-X-GEN Core Team"]
 description = "Advanced Multi-Language Security Scanning Engine"
