@@ -14,7 +14,7 @@
 //! over the Chrome DevTools Protocol. Whatever the app's own code returns is what cxg received
 //! as that identity, so a proof rule reads it the way it reads an HTTP body.
 //!
-//! @comment -- "The debug port is bound by the app on loopback and only cxg is told its number; the instance runs in its own process group, which cxg kills when the kit ends, so no debug port outlives the kit that opened it."
+//! @comment -- "The debug port is bound by the app on loopback and only cxg is told its number; the instance runs in its own process group (a Job Object on Windows), which cxg kills when the kit ends, so no debug port outlives the kit that opened it."
 //! @comment -- "An identity's app data directory is copied, never pointed at: the copy is owner-only, the runtime's own single-instance lock files are left behind, and the run cannot change the session the operator saved."
 
 use super::android;
@@ -160,9 +160,9 @@ fn display_env() -> Vec<(String, String)> {
 /// One running instance of the app, as one identity.
 #[derive(Debug)]
 pub struct Instance {
-    /// The local process cxg started; `None` for an app on an Android device.
-    child: Option<tokio::process::Child>,
-    pid: Option<u32>,
+    /// The local process cxg started, with everything it starts (a process group on Unix, a
+    /// Job Object on Windows); `None` for an app on an Android device.
+    child: Option<program::Running>,
     /// The app window's debug socket.
     window: Window,
     /// The data directory it runs with.
@@ -182,14 +182,8 @@ impl Instance {
             let _ = app.device.force_stop(&app.package).await;
             return;
         }
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            program::kill_group(pid);
-        }
-        #[cfg(not(unix))]
-        let _ = self.pid;
         if let Some(child) = self.child.as_mut() {
-            let _ = child.kill().await;
+            child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         }
     }
@@ -241,7 +235,6 @@ pub async fn launch_android(
     };
     Ok(Instance {
         child: None,
-        pid: None,
         window: Window::Cdp(page),
         dir: dir.to_path_buf(),
         _scratch: None,
@@ -336,7 +329,7 @@ fn free_port() -> std::io::Result<u16> {
 
 /// Start a WebKitGTK app with WebKit's remote inspector on a loopback port and the identity's
 /// copy as its HOME and XDG base directories, and wait for its page to finish loading.
-// @comment -- "the inspector is bound to 127.0.0.1 on a port cxg chose, set after the operator's own --target-env so nothing the run declares can move it off this machine; the instance runs in its own process group, killed when the kit ends"
+// @comment -- "the inspector is bound to 127.0.0.1 on a port cxg chose, set after the operator's own --target-env so nothing the run declares can move it off this machine; the instance runs in its own process group (a Job Object on Windows), killed when the kit ends"
 // @comment -- "the identity's copy is the app's XDG data and config home: a Tauri app keeps its session in <XDG_DATA_HOME>/<identifier>, so the directory a profile names is the one that holds that folder"
 async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Instance, String> {
     let scratch = short_scratch()
@@ -362,20 +355,12 @@ async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Ins
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let mut child = cmd
-        .spawn()
+    let mut child = program::Running::spawn(cmd)
         .map_err(|e| format!("could not start {}: {e}", program.path.display()))?;
-    let pid = child.id();
     let log_path = stderr_log(dir);
-    drain_stderr(child.stderr.take().expect("piped stderr"), &log_path, None);
-    let stop = |mut child: tokio::process::Child| async move {
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            program::kill_group(pid);
-        }
-        let _ = child.kill().await;
+    drain_stderr(child.take_stderr().expect("piped stderr"), &log_path, None);
+    let stop = |mut child: program::Running| async move {
+        child.kill().await;
     };
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     let mut last = String::from("the inspector listed no page");
@@ -415,7 +400,6 @@ async fn launch_webkit(program: &Program, home: &Path, dir: &Path) -> Result<Ins
     };
     Ok(Instance {
         child: Some(child),
-        pid,
         window: Window::WebKit(socket),
         dir: dir.to_path_buf(),
         _scratch: Some(scratch),
@@ -443,25 +427,17 @@ async fn launch_chromium(program: &Program, home: &Path, dir: &Path) -> Result<I
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let mut child = cmd
-        .spawn()
+    let mut child = program::Running::spawn(cmd)
         .map_err(|e| format!("could not start {}: {e}", program.path.display()))?;
-    let pid = child.id();
-    let stop = |mut child: tokio::process::Child| async move {
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            program::kill_group(pid);
-        }
-        let _ = child.kill().await;
+    let stop = |mut child: program::Running| async move {
+        child.kill().await;
     };
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     // The runtime prints its DevTools address on stderr.
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let log_path = stderr_log(dir);
     drain_stderr(
-        child.stderr.take().expect("piped stderr"),
+        child.take_stderr().expect("piped stderr"),
         &log_path,
         Some(tx),
     );
@@ -505,7 +481,6 @@ async fn launch_chromium(program: &Program, home: &Path, dir: &Path) -> Result<I
     };
     Ok(Instance {
         child: Some(child),
-        pid,
         window: Window::Cdp(page),
         dir: dir.to_path_buf(),
         _scratch: Some(scratch),

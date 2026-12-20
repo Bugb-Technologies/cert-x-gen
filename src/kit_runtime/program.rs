@@ -194,7 +194,8 @@ pub(crate) fn kill_group(pid: u32) {
 }
 
 /// The started program and whatever it starts: a process group on Unix, a Job Object on Windows.
-struct Running {
+#[derive(Debug)]
+pub(crate) struct Running {
     #[cfg(not(windows))]
     child: tokio::process::Child,
     #[cfg(windows)]
@@ -203,7 +204,7 @@ struct Running {
 
 impl Running {
     #[cfg(not(windows))]
-    fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<Self> {
+    pub(crate) fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<Self> {
         #[cfg(unix)]
         cmd.process_group(0);
         Ok(Self {
@@ -213,7 +214,7 @@ impl Running {
 
     // The job is made with kill-on-close, so dropping it kills whatever is left in it too.
     #[cfg(windows)]
-    fn spawn(cmd: tokio::process::Command) -> std::io::Result<Self> {
+    pub(crate) fn spawn(cmd: tokio::process::Command) -> std::io::Result<Self> {
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         let child = CommandWrap::from(cmd)
             .wrap(JobObject)
@@ -236,8 +237,24 @@ impl Running {
         (c.stdin.take(), c.stdout.take(), c.stderr.take())
     }
 
+    /// Take the program's stderr pipe.
+    pub(crate) fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.take_pipes().2
+    }
+
+    /// Whether the program itself has exited.
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(not(windows))]
+        return self.child.try_wait();
+        #[cfg(windows)]
+        return match leader(self.child.as_mut()) {
+            Some(c) => c.try_wait(),
+            None => self.child.try_wait(),
+        };
+    }
+
     /// Wait for the program itself, not for what it left running.
-    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         #[cfg(not(windows))]
         return self.child.wait().await;
         // The job's own wait also waits for every descendant; a run ends when the program does.
@@ -249,7 +266,7 @@ impl Running {
     }
 
     /// Kill the program and everything it started.
-    async fn kill(&mut self) {
+    pub(crate) async fn kill(&mut self) {
         #[cfg(not(windows))]
         {
             #[cfg(unix)]

@@ -34,14 +34,15 @@ pub const LANGUAGES: [TemplateLanguage; 12] = [
 /// The programs a language's engine needs. Every group is required; any one
 /// program in a group satisfies it (the C engine takes gcc or clang).
 ///
-/// Kept in step with the engines' own commands: `python3`, `node`, `/bin/bash`
+/// Kept in step with the engines' own commands: `python3` (on Windows, `python.exe`
+/// when there is no `python3.exe`; see [`python_program`]), `node`, `/bin/bash`
 /// (on Windows, Git for Windows' `bash`; see [`shell_program`]), `go`, `rustc`,
 /// `javac` + `java`, `gcc`/`clang`, `g++`/`clang++`. YAML runs inside cxg and
 /// needs nothing.
 pub fn language_requirements(language: &TemplateLanguage) -> &'static [&'static [&'static str]] {
     match language {
         TemplateLanguage::Yaml => &[],
-        TemplateLanguage::Python => &[&["python3"]],
+        TemplateLanguage::Python => &[&[PYTHON]],
         TemplateLanguage::JavaScript => &[&["node"]],
         TemplateLanguage::Shell => &[&[SHELL]],
         TemplateLanguage::Go => &[&["go"]],
@@ -68,6 +69,46 @@ pub fn shell_program() -> String {
     find_program(SHELL)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| SHELL.to_string())
+}
+
+/// The interpreter a Python template is run with, as `language_requirements` names it.
+const PYTHON: &str = "python3";
+
+/// The program the Python engine runs a template with: `python3`, and on Windows, where the
+/// python.org installer provides `python.exe` and no `python3.exe`, whichever of the two is
+/// installed (see `windows_python`).
+pub fn python_program() -> String {
+    find_program(PYTHON)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| PYTHON.to_string())
+}
+
+/// `python3.exe` or `python.exe` on `PATH`, preferring a real installation to the
+/// `WindowsApps` aliases: with no Store Python those aliases only open the Store.
+#[cfg(windows)]
+fn windows_python() -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|d| std::env::split_paths(&d).collect())
+        .unwrap_or_default();
+    let candidates = || {
+        dirs.iter().flat_map(|d| {
+            ["python3.exe", "python.exe"]
+                .into_iter()
+                .map(move |n| d.join(n))
+        })
+    };
+    candidates()
+        .find(|p| is_executable(p) && !is_store_alias(p))
+        .or_else(|| candidates().find(|p| is_executable(p)))
+}
+
+/// Whether a program is one of the Microsoft Store's app aliases.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_store_alias(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\")
+        .contains("\\windowsapps\\")
 }
 
 /// Git for Windows' bash: a `bash` on `PATH` that is not the WSL launcher, else the places
@@ -151,6 +192,10 @@ fn search(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     if name == SHELL {
         return windows_bash();
+    }
+    #[cfg(windows)]
+    if name == PYTHON {
+        return windows_python();
     }
     if name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
         let path = Path::new(name);
@@ -242,6 +287,31 @@ mod tests {
             r"C:\Program Files\Git\bin\bash.exe"
         )));
         assert!(!is_wsl_launcher(Path::new("/bin/bash")));
+    }
+
+    #[test]
+    fn a_store_alias_is_told_apart_from_an_installation() {
+        assert!(is_store_alias(Path::new(
+            r"C:\Users\a\AppData\Local\Microsoft\WindowsApps\python3.exe"
+        )));
+        assert!(!is_store_alias(Path::new(
+            r"C:\Users\a\AppData\Local\Programs\Python\Python313\python.exe"
+        )));
+    }
+
+    /// The interpreter a Python template runs with is the one the runtime check found.
+    #[test]
+    fn the_python_engine_runs_the_python_the_runtime_check_found() {
+        match find_program(PYTHON) {
+            Some(found) => {
+                assert_eq!(python_program(), found.to_string_lossy());
+                assert!(missing_runtimes(&TemplateLanguage::Python, &[]).is_empty());
+            }
+            None => assert_eq!(
+                missing_runtimes(&TemplateLanguage::Python, &[]),
+                vec![PYTHON.to_string()]
+            ),
+        }
     }
 
     /// The shell a shell template runs with is the one the runtime check found.

@@ -259,7 +259,7 @@ finally:
     /// Find Python executable (python3 or python)
     fn find_python(&self) -> Result<String> {
         if self.is_command_available("python3") {
-            Ok("python3".to_string())
+            Ok(crate::engine::runtime::python_program())
         } else if self.is_command_available("python") {
             Ok("python".to_string())
         } else {
@@ -267,15 +267,10 @@ finally:
         }
     }
 
-    /// Check if a command is available in PATH
+    /// Check if a command is available in PATH. A PATH search rather than `which`, which
+    /// Windows does not have.
     fn is_command_available(&self, cmd: &str) -> bool {
-        Command::new("which")
-            .arg(cmd)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        crate::engine::runtime::find_program(cmd).is_some()
     }
 
     /// Handle missing tool
