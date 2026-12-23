@@ -21,6 +21,7 @@ pub mod excluded_records;
 pub mod grpc;
 pub mod identity;
 pub mod kit;
+pub mod kit_assertions;
 pub mod marker;
 pub mod missing_authn;
 pub mod oast;
@@ -572,6 +573,11 @@ struct Engine<'a> {
     audit: Audit,
     classifier: ResponseClassifier,
     observations: Vec<Value>,
+    /// The next id handed to a kit for one of its own requests (`request_id`), so a
+    /// kit-declared assertion can name the exact request it is about.
+    next_request_id: u64,
+    /// Response text by request id, read only to check a kit's body marker.
+    request_bodies: HashMap<u64, String>,
     actors: Vec<String>,
     /// `JsEngine._body_observations`, for every channel: each part a routed identity received.
     received: Vec<exchange::Received>,
@@ -818,7 +824,12 @@ impl Engine<'_> {
             .classifier
             .classify(status, &response_headers, &text, &url);
         let path_only = url.split('?').next().unwrap_or_default().to_string();
+        let request_id = self.next_request_id;
+        self.next_request_id += 1;
+        self.request_bodies
+            .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
         self.observations.push(json!({
+            "request_id": request_id,
             "profile": profile, "url": url, "status": status, "transport": transport,
             "method": method.to_uppercase(),
             "request_key": request_key(transport, method, &url, &body, &headers),
@@ -836,7 +847,7 @@ impl Engine<'_> {
             });
         }
         let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        json!({"status": status, "headers": response_headers, "body_text": text,
+        json!({"request_id": request_id, "status": status, "headers": response_headers, "body_text": text,
             "body_json": body_json, "url": url, "final_url": final_url,
             "response_class": class.response_class, "response_reason": class.response_reason,
             "rate_limited": class.rate_limited,
@@ -1964,7 +1975,12 @@ impl Engine<'_> {
             .collect()
     }
 
-    fn refusal_control_for(&self, finding: &Map<String, Value>, seen: &[Value]) -> Value {
+    fn refusal_control_for(
+        &self,
+        finding: &Map<String, Value>,
+        seen: &[Value],
+        declared: &[u64],
+    ) -> Value {
         let (method, url) = self.http_endpoint(finding);
         if url.is_empty() {
             return Value::Null;
@@ -1984,7 +2000,10 @@ impl Engine<'_> {
             })
             .collect();
         for attacker in &relevant {
-            if !matches!(attacker["status"].as_u64(), Some(401 | 403 | 404)) {
+            let refused = attacker["status"]
+                .as_u64()
+                .is_some_and(|s| matches!(s, 401 | 403 | 404) || declared.contains(&s));
+            if !refused {
                 continue;
             }
             for control in &relevant {
@@ -2022,7 +2041,7 @@ impl Engine<'_> {
         Value::Null
     }
 
-    fn denial_liveness(&self, control: &Value, seen: &[Value]) -> Vec<String> {
+    fn denial_liveness(&self, control: &Value, seen: &[Value], declared: &[u64]) -> Vec<String> {
         let names: HashSet<String> = if control.is_object() {
             [&control["control"], &control["attacker"]]
                 .iter()
@@ -2030,7 +2049,11 @@ impl Engine<'_> {
                 .collect()
         } else {
             seen.iter()
-                .filter(|o| matches!(o["status"].as_u64(), Some(401 | 403)))
+                .filter(|o| {
+                    o["status"]
+                        .as_u64()
+                        .is_some_and(|s| matches!(s, 401 | 403) || declared.contains(&s))
+                })
                 .filter_map(|o| o["profile"].as_str().map(str::to_string))
                 .collect()
         };
@@ -2582,7 +2605,12 @@ impl Engine<'_> {
                 (Some(_), b) => b.clone(),
                 (None, _) => Value::Null,
             };
+            let request_id = self.next_request_id;
+            self.next_request_id += 1;
+            self.request_bodies
+                .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
             self.observations.push(json!({
+                "request_id": request_id,
                 "profile": profile, "url": url, "status": status, "transport": "raw",
                 "method": method,
                 "request_key": request_key("raw", &method, &url, &body_value, &key_headers),
@@ -2601,7 +2629,7 @@ impl Engine<'_> {
                 });
             }
             let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let result = json!({"status": status, "headers": response_headers,
+            let result = json!({"request_id": request_id, "status": status, "headers": response_headers,
                 "body_text": text, "body_json": body_json, "url": url,
                 "body_b64": base64::engine::general_purpose::STANDARD.encode(bytes),
                 "body_sha256": sha, "content_length": bytes.len()});
@@ -5394,6 +5422,13 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
                 record["reason"].as_str().unwrap_or_default()
             );
             identity_withdrawn.push(record);
+        } else if let Some(record) = identity::adopt_bound_claim(&mut kit.meta, &id, &file, &model)
+        {
+            println!(
+                "[2c] {file}: {}",
+                record["reason"].as_str().unwrap_or_default()
+            );
+            identity_withdrawn.push(record);
         }
     }
     let anonymous = run.auth.is_empty() || kits.iter().any(Kit::requires_anonymous);
@@ -5407,6 +5442,8 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         audit,
         classifier: ResponseClassifier::default(),
         observations: Vec::new(),
+        next_request_id: 0,
+        request_bodies: HashMap::new(),
         actors: Vec::new(),
         received: Vec::new(),
         exchanges: BTreeMap::new(),
@@ -5841,6 +5878,16 @@ async fn dispatch(
             return;
         }
     };
+    let refusal_statuses = match kit.refusal_statuses() {
+        Ok(s) => s,
+        Err(e) => {
+            ledgers
+                .template_errors
+                .push(json!({"template": id, "path": path, "reason": e}));
+            ledgers.executions.push(json!({"template": id, "path": path, "status": "errored", "findings": 0, "reason": e, "duration_ms": 0}));
+            return;
+        }
+    };
     let need = kit.requires_auth_count();
     let authed: Vec<usize> = (0..engine.roster.len())
         .filter(|&i| !engine.roster[i].anonymous)
@@ -6023,6 +6070,10 @@ async fn dispatch(
         .join(format!("kit-init-{}.json", ledgers.executions.len()));
     let dispatch_started = Instant::now();
     let failure_mark = engine.failures.len();
+    // A kit's assertions name only its own requests, so the bodies kept for them are this
+    // kit's alone; without this they would pile up for the whole run, each up to
+    // BODY_OBS_MAX_CHARS.
+    engine.request_bodies.clear();
     let http_mark = engine.observations.len();
     let actor_mark = engine.actors.len();
     let body_mark = engine.received.len();
@@ -6278,7 +6329,7 @@ async fn dispatch(
                     missing_authn::EVIDENCE_KEY,
                     missing_authn.clone().unwrap_or(Value::Null),
                 );
-                let control = engine.refusal_control_for(&f, &http_seen);
+                let control = engine.refusal_control_for(&f, &http_seen, &refusal_statuses);
                 let interference = engine.interference_for(&f, &http_seen);
                 stamp_reserved(
                     &mut f,
@@ -6323,7 +6374,7 @@ async fn dispatch(
                     excluded_records::EVIDENCE_KEY,
                     excluded.clone().unwrap_or(Value::Null),
                 );
-                let mut liveness = engine.denial_liveness(&control, &http_seen);
+                let mut liveness = engine.denial_liveness(&control, &http_seen, &refusal_statuses);
                 if let Some(record) = excluded
                     .as_ref()
                     .filter(|r| r.get("verdict").and_then(Value::as_str) == Some("refuted"))
@@ -6331,9 +6382,35 @@ async fn dispatch(
                     // A filtered-list refutation rests on both sessions it read through.
                     let pair = json!({"control": record.get("reference_profile").cloned().unwrap_or(Value::Null),
                         "attacker": record.get("attacker").cloned().unwrap_or(Value::Null)});
-                    liveness.extend(engine.denial_liveness(&pair, &http_seen));
+                    liveness.extend(engine.denial_liveness(&pair, &http_seen, &refusal_statuses));
                     liveness.sort();
                     liveness.dedup();
+                }
+                // @comment -- "The kit's own paired-control or overlap statements, checked against this kit's traffic. A profile the check proved live (served as a control, or a refusal carrying the kit's stated session marker) is no longer an unproven session."
+                let facts = |name: &str| {
+                    engine.index_of(name).map(|i| kit_assertions::ProfileFacts {
+                        anonymous: engine.roster[i].anonymous,
+                        tier: engine.roster[i].tier,
+                    })
+                };
+                let asserted = kit_assertions::evaluate(
+                    &f,
+                    &http_seen,
+                    &engine.request_bodies,
+                    &refusal_statuses,
+                    &facts,
+                );
+                stamp_reserved(
+                    &mut f,
+                    kit_assertions::EVIDENCE_KEY,
+                    asserted.clone().unwrap_or(Value::Null),
+                );
+                if let Some(live) = asserted
+                    .as_ref()
+                    .filter(|r| r["verdict"] != "inconclusive")
+                    .and_then(|r| r["live_profiles"].as_array())
+                {
+                    liveness.retain(|n| !live.iter().any(|l| l.as_str() == Some(n.as_str())));
                 }
                 let model_class = f.get("vuln_class").cloned();
                 let model_vuln_class = match &model_class {
@@ -6350,6 +6427,8 @@ async fn dispatch(
                     oracle_binding_failure: binding_failure,
                     missing_authn,
                     excluded_records: excluded,
+                    refusal_statuses: refusal_statuses.clone(),
+                    kit_assertions: asserted,
                 };
                 let verdict = triage::classify(&f, &ctx);
                 let description = f.get("description").map(py_str).unwrap_or_default();

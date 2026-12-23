@@ -82,6 +82,11 @@ pub struct Context {
     /// The engine's filtered-list verdict (`excluded_records::combine`), `None`
     /// when no excluded-records oracle bound to the finding.
     pub excluded_records: Option<Value>,
+    /// Extra statuses the kit declared as its guard refusing (`@refusal_statuses`).
+    pub refusal_statuses: Vec<u64>,
+    /// The engine's check of the kit's own assertions (`kit_assertions::evaluate`),
+    /// `None` when the finding states none.
+    pub kit_assertions: Option<Value>,
 }
 
 const ENV_BOUND_SIGNALS: &[&str] = &[
@@ -1772,7 +1777,7 @@ fn normalised_outcome(ev: &Map<String, Value>) -> Option<String> {
         .map(|s| s.trim().to_lowercase())
 }
 
-fn classify_core(finding: &Map<String, Value>) -> Verdict {
+fn classify_core(finding: &Map<String, Value>, declared: &[u64]) -> Verdict {
     let ev = evidence_of(finding);
     if evidence_flag(&ev, "unreachable") {
         return Verdict::new(
@@ -1864,6 +1869,13 @@ fn classify_core(finding: &Map<String, Value>) -> Verdict {
                     "payload",
                 )
             }
+            s if u64::try_from(s).is_ok_and(|s| declared.contains(&s)) => {
+                return Verdict::new(
+                    "refuted",
+                    format!("server returned refusal {status}, a status the kit declares as its guard refusing (@refusal_statuses)"),
+                    "payload",
+                )
+            }
             200..=299 => {
                 return Verdict::new(
                     "ambiguous",
@@ -1921,7 +1933,11 @@ fn contradiction(normalised: &str, flag: &str) -> Verdict {
     )
 }
 
-fn refusal_status(finding: &Map<String, Value>, include_not_found: bool) -> Option<String> {
+fn refusal_status(
+    finding: &Map<String, Value>,
+    include_not_found: bool,
+    declared: &[u64],
+) -> Option<String> {
     let ev = match finding.get("evidence") {
         Some(Value::Object(o)) => o.clone(),
         _ => Map::new(),
@@ -1934,7 +1950,7 @@ fn refusal_status(finding: &Map<String, Value>, include_not_found: bool) -> Opti
             matches!(s, 401 | 403 | 404)
         } else {
             matches!(s, 401 | 403)
-        };
+        } || u64::try_from(s).is_ok_and(|s| declared.contains(&s));
         if refusing {
             return Some(format!("HTTP {s}"));
         }
@@ -1951,6 +1967,7 @@ fn apply_route_access(
     verdict: Verdict,
     finding: &Map<String, Value>,
     route_access: Option<&Value>,
+    declared: &[u64],
 ) -> Verdict {
     let Some(access) = route_access.and_then(Value::as_object) else {
         return verdict;
@@ -1964,7 +1981,7 @@ fn apply_route_access(
         .map(py_str)
         .unwrap_or_else(|| "unstated".into());
     if matches!(verdict.kind, "refuted" | "inconclusive_refusal") {
-        let Some(refusal) = refusal_status(finding, false) else {
+        let Some(refusal) = refusal_status(finding, false, declared) else {
             return verdict;
         };
         return Verdict::new(
@@ -2035,7 +2052,7 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
         .filter(|v| truthy(v))
         .map(py_str)
         .unwrap_or_default();
-    let mut verdict = classify_core(finding);
+    let mut verdict = classify_core(finding, &ctx.refusal_statuses);
     let routed = verdict.routed_to.clone();
     let mut relabelled = finding.clone();
     if let Some(class) = &routed {
@@ -2072,7 +2089,19 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
                 && record.get("verdict").and_then(Value::as_str) == Some("refuted");
         }
     }
-    let mut verdict = finish(&relabelled, ctx, verdict, filtered);
+    // @comment -- "A kit's assertions decide only where no engine oracle already did (no anonymous-read verdict, no routed proof, no filtered-list verdict). Their verdict rests on engine-observed traffic, so it is proven; an assertion that did not hold leaves the finding ambiguous with the reason."
+    let asserted = ctx.kit_assertions.as_ref().filter(|v| v.is_object());
+    let mut decided_by_assertions = false;
+    if let (Some(record), None, None, None) = (asserted, missing_authn, &routed, excluded) {
+        let reason = record.get("reason").map(py_str).unwrap_or_default();
+        verdict = match record.get("verdict").and_then(Value::as_str) {
+            Some("confirmed") => Verdict::new("confirmed", reason, "payload").proven(),
+            Some("refuted") => Verdict::new("refuted", reason, "payload").proven(),
+            _ => Verdict::new("ambiguous", reason, "payload"),
+        };
+        decided_by_assertions = verdict.kind != "ambiguous";
+    }
+    let mut verdict = finish(&relabelled, ctx, verdict, filtered, decided_by_assertions);
     verdict.routed_to = routed;
     verdict
 }
@@ -2128,6 +2157,7 @@ fn finish(
     ctx: &Context,
     verdict: Verdict,
     filtered: bool,
+    asserted: bool,
 ) -> Verdict {
     let mut verdict = verdict;
     let missing_authn = ctx.missing_authn.as_ref().is_some_and(|v| !v.is_null());
@@ -2139,7 +2169,7 @@ fn finish(
     if verdict.kind == "ambiguous"
         && finding.get("confirmed") != Some(&Value::Bool(true))
         && !explicit_outcome
-        && refusal_status(finding, true).is_some()
+        && refusal_status(finding, true, &ctx.refusal_statuses).is_some()
         && !["unreachable", "dispatch_failed", "blocked"]
             .iter()
             .any(|f| evidence_flag(&ev, f))
@@ -2156,6 +2186,8 @@ fn finish(
                 "{}: session liveness was not proven in this run for profile(s): {}",
                 if filtered {
                     "filtered-list refutation is inconclusive"
+                } else if asserted {
+                    "kit-declared paired-control refutation is inconclusive"
                 } else {
                     "denial is inconclusive"
                 },
@@ -2180,7 +2212,7 @@ fn finish(
             "unknown",
         );
     }
-    if verdict.kind == "refuted" && !missing_authn && !filtered {
+    if verdict.kind == "refuted" && !missing_authn && !filtered && !asserted {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
                 "inconclusive_refusal",
@@ -2207,7 +2239,12 @@ fn finish(
             verdict = Verdict::new("ambiguous", failure.clone(), "payload");
         }
     }
-    apply_route_access(verdict, finding, ctx.route_access.as_ref())
+    apply_route_access(
+        verdict,
+        finding,
+        ctx.route_access.as_ref(),
+        &ctx.refusal_statuses,
+    )
 }
 
 #[cfg(test)]

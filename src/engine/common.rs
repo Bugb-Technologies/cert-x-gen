@@ -644,6 +644,7 @@ fn parse_simple_findings(
     for simple in simple_findings {
         let finding = Finding {
             verdict_source: None,
+            claim_key: None,
             id: uuid::Uuid::new_v4(),
             target: target.address.clone(),
             template_id: simple
