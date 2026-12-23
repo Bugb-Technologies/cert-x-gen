@@ -6070,6 +6070,10 @@ async fn dispatch(
         .join(format!("kit-init-{}.json", ledgers.executions.len()));
     let dispatch_started = Instant::now();
     let failure_mark = engine.failures.len();
+    // A kit's assertions name only its own requests, so the bodies kept for them are this
+    // kit's alone; without this they would pile up for the whole run, each up to
+    // BODY_OBS_MAX_CHARS.
+    engine.request_bodies.clear();
     let http_mark = engine.observations.len();
     let actor_mark = engine.actors.len();
     let body_mark = engine.received.len();

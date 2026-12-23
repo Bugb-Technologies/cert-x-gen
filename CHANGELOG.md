@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@refusal_statuses` lets a kit declare the 4xx statuses its guard refuses with beyond
   401/403 (for example 402 for a plan gate). A refusal still needs an engine-observed
   entitled control on the same request before it counts as refuted.
+- A kit can state its own paired control and attack in `evidence.assertions`. cxg checks
+  each statement against the requests it sent and saw before it decides, and a statement the
+  traffic does not bear out leaves the result inconclusive with the reason.
+- `auth add` takes `--tier`, `--label`, `--liveness-path` and `--liveness-status`.
 
 ## [bravos-cxg 2.1.0] - 2026-12-20
 
