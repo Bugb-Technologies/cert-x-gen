@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [bravos-cxg 2.2.0] - 2026-12-23
+
+The round 5 pentest fixes: what a kit can say about its own guard, and what reaches Bravos
+from a finding.
+
 ### Added (bravos-scan branch)
 
 - A JavaScript probe never follows a redirect to a host the run did not declare:
