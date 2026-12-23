@@ -1,0 +1,4 @@
+# Test fixtures are compared byte for byte (checksums, line numbers, offsets), so Git must
+# not rewrite their line endings on checkout. Windows runners default to core.autocrlf=true,
+# which turns LF into CRLF and changes every hash a fixture is pinned by.
+pentest/tests/fixtures/** -text

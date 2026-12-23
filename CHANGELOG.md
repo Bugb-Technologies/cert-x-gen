@@ -21,6 +21,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   401/403 (for example 402 for a plan gate). A refusal still needs an engine-observed
   entitled control on the same request before it counts as refuted.
 
+## [bravos-cxg 2.1.0] - 2026-12-20
+
+bravos-cxg on native Windows. Everything a scan does on macOS and Linux now works on
+Windows, proven on a `windows-latest` runner by a new workflow that runs both the Rust suite
+and the probe engine's Python suite for bravos-scan pull requests.
+
+### Fixed (bravos-scan branch)
+
+- `cli://` programs: a crash is read from its Windows exception code (an access violation
+  is a memory fault, as SIGSEGV is), the program and everything it starts run in a Job
+  Object that is killed at the deadline and after exit, and a target path reads back as
+  written (`C:\x`, not `\\?\C:\x`; `cli:///C:/x` loses its leading slash).
+- Shell templates run with Git for Windows' `bash.exe` (never the WSL launcher), and Python
+  templates with `python3.exe` or `python.exe` from `PATH` (a real installation before a
+  Store alias). Both were skipped on Windows before. The template validator no longer needs
+  `which`.
+- Desktop app targets (Electron, WebView2, CEF) run in a Job Object, so stopping one also
+  stops its renderers. A Windows `--app-cmd` keeps its backslashes and quoted paths, and a
+  bare `npm` or other `.cmd` launcher is found through `PATH`.
+- Python is started in UTF-8 mode, by the launcher and for every template, so a scan no
+  longer crashes on its first check mark when its output is redirected.
+- Route, flow and threat joins use forward-slash paths on every platform, so a Windows scan
+  matches code-graph routes and SARIF locations again.
+- Windows directory modes (always 0o777 to Python) are no longer reported as a
+  world-writable finding, and no longer make the CI auth guard refuse every run.
+- An unreachable gRPC service is a transport error on Windows too, where the call reaches
+  its deadline before the refused connect is reported.
+
 ## [bravos-cxg 2.0.0] - 2026-12-14
 
 The first release of bravos-cxg, the Bravos edition built from `bravos-scan` and tagged

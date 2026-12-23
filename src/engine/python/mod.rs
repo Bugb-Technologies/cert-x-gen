@@ -23,7 +23,7 @@ impl PythonEngine {
     pub fn new() -> Self {
         Self {
             name: "python".to_string(),
-            python_path: "python3".to_string(), // Use python3 by default
+            python_path: crate::engine::runtime::python_program(),
         }
     }
 

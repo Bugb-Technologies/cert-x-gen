@@ -23,7 +23,7 @@ impl ShellEngine {
     pub fn new() -> Self {
         Self {
             name: "shell".to_string(),
-            shell_path: "/bin/bash".to_string(),
+            shell_path: crate::engine::runtime::shell_program(),
         }
     }
 

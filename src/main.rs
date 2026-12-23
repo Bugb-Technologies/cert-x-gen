@@ -799,6 +799,13 @@ async fn run_pentest_process(
     let python = check_pentest_dependencies(&home)?;
     let mut process = SysCommand::new(&python);
     process.args(&args);
+    // The engine prints check marks and warning signs and reads files that are UTF-8. On
+    // Windows a redirected stream and an open() with no encoding use the ANSI code page
+    // instead, and the first mark printed to the session log crashed the run. UTF-8 mode, on
+    // every platform.
+    process
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     if scan_dispatch {
         process.arg("--scan-dispatch");
         let log = process_log
@@ -1636,10 +1643,28 @@ fn read_instrumented_manifest(path: &std::path::Path) -> Result<(String, Vec<Str
 /// three separate sets of ledger rows for one artifact. A path that does not
 /// resolve is kept verbatim, so the operator sees back what they typed --
 /// the preflight reports that case as `target-not-found`.
+///
+/// On Windows the URL form `cli:///C:/build/toy.exe` leaves `/C:/build/toy.exe`, which is read as
+/// `C:/build/toy.exe`, and the resolved path is spelled without the `\\?\` prefix
+/// `std::fs::canonicalize` adds there, so the target reads back as the operator would write it.
 fn canonical_cli_path(path: &str) -> String {
-    std::fs::canonicalize(path)
+    #[cfg(windows)]
+    let path = without_slash_before_drive(path);
+    dunce::canonicalize(path)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| path.to_string())
+}
+
+/// `/C:/x` as `C:/x`: the slash a `cli:///` URL leaves in front of a Windows drive letter.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn without_slash_before_drive(path: &str) -> &str {
+    let b = path.as_bytes();
+    if b.len() >= 3 && (b[0] == b'/' || b[0] == b'\\') && b[1].is_ascii_alphabetic() && b[2] == b':'
+    {
+        &path[1..]
+    } else {
+        path
+    }
 }
 
 /// Parse a single target string (supports host:port format)
@@ -3252,6 +3277,40 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_before_a_windows_drive_letter_is_dropped() {
+        assert_eq!(
+            without_slash_before_drive("/C:/build/toy.exe"),
+            "C:/build/toy.exe"
+        );
+        assert_eq!(without_slash_before_drive("\\d:\\toy.exe"), "d:\\toy.exe");
+        assert_eq!(without_slash_before_drive("C:\\toy.exe"), "C:\\toy.exe");
+        assert_eq!(
+            without_slash_before_drive("/opt/build/toy"),
+            "/opt/build/toy"
+        );
+        assert_eq!(without_slash_before_drive("/C"), "/C");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_cli_target_reads_back_without_the_verbatim_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("toy.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let plain = dunce::canonicalize(&exe)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(!plain.starts_with(r"\\?\"), "{plain}");
+        let url = format!("cli:///{}", plain.replace('\\', "/"));
+        for spelled in [format!("cli://{plain}"), url] {
+            let target = parse_target_string(&spelled);
+            assert_eq!(target.protocol, Protocol::Cli);
+            assert_eq!(target.address, plain, "{spelled}");
+        }
+    }
+
+    #[test]
     fn parse_target_string_accepts_bare_cli_scheme() {
         let target = parse_target_string("cli:/opt/build/toy");
         assert_eq!(target.protocol, Protocol::Cli);
@@ -3359,7 +3418,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("toy");
         std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
-        let canonical = bin.canonicalize().unwrap().to_string_lossy().to_string();
+        // dunce, as `canonical_cli_path` does: on Windows the target is spelled without the
+        // `\\?\` prefix std's canonicalize adds, the way the operator would write it.
+        let canonical = dunce::canonicalize(&bin)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
 
         let dotted = dir.path().join(".").join("toy");
         for spelling in [

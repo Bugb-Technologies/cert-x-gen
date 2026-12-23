@@ -879,6 +879,11 @@ pub async fn execute_command(
 
     // Applies to Python templates and Python helpers launched by other engines.
     cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    // A Python template's stdout is a pipe, which Python on Windows encodes in the ANSI code
+    // page: a non-ASCII character in a finding either crashes the template or reaches the JSON
+    // parser mangled. UTF-8 mode makes its pipes and its files UTF-8 everywhere.
+    cmd.env("PYTHONUTF8", "1");
+    cmd.env("PYTHONIOENCODING", "utf-8");
 
     let output = cmd
         .output()
@@ -1574,6 +1579,11 @@ pub async fn execute_command_full(
         cmd.env(key, value);
     }
     cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    // A Python template's stdout is a pipe, which Python on Windows encodes in the ANSI code
+    // page: a non-ASCII character in a finding either crashes the template or reaches the JSON
+    // parser mangled. UTF-8 mode makes its pipes and its files UTF-8 everywhere.
+    cmd.env("PYTHONUTF8", "1");
+    cmd.env("PYTHONIOENCODING", "utf-8");
 
     let output = cmd
         .output()

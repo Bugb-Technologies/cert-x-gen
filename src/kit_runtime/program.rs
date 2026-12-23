@@ -1,10 +1,11 @@
 //! A program target (`cli://<binary>`): cxg runs the binary itself and reads back what it left.
 //!
 //! `cxg.cli.run` starts the declared binary, and only it, as a child cxg owns: its own process
-//! group, a scrubbed environment, a home directory of its own under the session, and a
-//! deadline after which cxg kills the whole group. What comes back (exit code, the signal
-//! that ended it, a sanitizer report on stderr, a timeout) is recorded as cxg observed it, so
-//! a proof rule can read a crash the way it reads an HTTP response. `cxg.file.read` reads a
+//! group (a Job Object on Windows), a scrubbed environment, a home directory of its own under
+//! the session, and a deadline after which cxg kills the whole group. What comes back (exit
+//! code, the signal that ended it or on Windows the exception, a sanitizer report on stderr, a
+//! timeout) is recorded as cxg observed it, so a proof rule can read a crash the way it reads
+//! an HTTP response. `cxg.file.read` reads a
 //! file back from that home, with its mode, so a rule can see what the program stored and who
 //! may read it.
 //!
@@ -79,6 +80,10 @@ pub fn base_env(home: &Path) -> Vec<(String, String)> {
         "SYSTEMROOT",
         "SystemRoot",
         "COMSPEC",
+        // Windows: how a shell finds `tool` as `tool.exe`, and where the system drive is.
+        "PATHEXT",
+        "SYSTEMDRIVE",
+        "WINDIR",
     ] {
         if let Ok(v) = std::env::var(key) {
             env.push((key.to_string(), v));
@@ -122,7 +127,8 @@ pub fn make_home(root: &Path, template: &str) -> std::io::Result<PathBuf> {
         home = root.join(format!("{base}-{n}"));
     }
     std::fs::create_dir_all(home.join("tmp"))?;
-    home.canonicalize()
+    // dunce: on Windows a plain C:\ path rather than \\?\C:\, which HOME and TEMP must not carry.
+    dunce::canonicalize(home)
 }
 
 /// One run's request, as the kit gave it.
@@ -143,7 +149,8 @@ pub struct RunRequest {
 pub struct Outcome {
     /// The exit code, when the program exited.
     pub exit_code: Option<i32>,
-    /// The signal that ended it, when one did.
+    /// The signal that ended it, when one did. On Windows, the exception that ended it
+    /// (`0xC0000005`, an access violation, read as an `i32`), which is then not an exit code.
     pub signal: Option<i32>,
     /// Whether cxg killed it at the deadline.
     pub timed_out: bool,
@@ -186,7 +193,139 @@ pub(crate) fn kill_group(pid: u32) {
     }
 }
 
-// @comment -- "Only the declared binary is ever started: the path comes from the run's cli:// target, never from the kit, which supplies arguments, stdin and extra environment only. The child runs in its own process group and the whole group is killed at the deadline, so a program that forks cannot outlive its run."
+/// The started program and whatever it starts: a process group on Unix, a Job Object on Windows.
+#[derive(Debug)]
+pub(crate) struct Running {
+    #[cfg(not(windows))]
+    child: tokio::process::Child,
+    #[cfg(windows)]
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+}
+
+impl Running {
+    #[cfg(not(windows))]
+    pub(crate) fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        Ok(Self {
+            child: cmd.spawn()?,
+        })
+    }
+
+    // The job is made with kill-on-close, so dropping it kills whatever is left in it too.
+    #[cfg(windows)]
+    pub(crate) fn spawn(cmd: tokio::process::Command) -> std::io::Result<Self> {
+        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+        let child = CommandWrap::from(cmd)
+            .wrap(JobObject)
+            .wrap(KillOnDrop)
+            .spawn()?;
+        Ok(Self { child })
+    }
+
+    fn take_pipes(
+        &mut self,
+    ) -> (
+        Option<tokio::process::ChildStdin>,
+        Option<tokio::process::ChildStdout>,
+        Option<tokio::process::ChildStderr>,
+    ) {
+        #[cfg(not(windows))]
+        let c = &mut self.child;
+        #[cfg(windows)]
+        let c = leader(self.child.as_mut()).expect("a job-object child wraps a process");
+        (c.stdin.take(), c.stdout.take(), c.stderr.take())
+    }
+
+    /// Take the program's stderr pipe.
+    pub(crate) fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.take_pipes().2
+    }
+
+    /// Whether the program itself has exited.
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(not(windows))]
+        return self.child.try_wait();
+        #[cfg(windows)]
+        return match leader(self.child.as_mut()) {
+            Some(c) => c.try_wait(),
+            None => self.child.try_wait(),
+        };
+    }
+
+    /// Wait for the program itself, not for what it left running.
+    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(not(windows))]
+        return self.child.wait().await;
+        // The job's own wait also waits for every descendant; a run ends when the program does.
+        #[cfg(windows)]
+        return match leader(self.child.as_mut()) {
+            Some(c) => c.wait().await,
+            None => self.child.wait().await,
+        };
+    }
+
+    /// Kill the program and everything it started.
+    pub(crate) async fn kill(&mut self) {
+        #[cfg(not(windows))]
+        {
+            #[cfg(unix)]
+            if let Some(pid) = self.child.id() {
+                kill_group(pid);
+            }
+            let _ = self.child.kill().await;
+        }
+        #[cfg(windows)]
+        let _ = self.child.start_kill();
+    }
+
+    /// The program's own process id.
+    fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// Kill whatever the program left running once it has exited.
+    fn kill_leftovers(&mut self, pid: Option<u32>) {
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            kill_group(pid);
+        }
+        #[cfg(not(unix))]
+        let _ = pid;
+        #[cfg(windows)]
+        let _ = self.child.start_kill();
+    }
+}
+
+/// The program's own process under the wrappers process-wrap put around it.
+#[cfg(windows)]
+fn leader(w: &mut dyn process_wrap::tokio::ChildWrapper) -> Option<&mut tokio::process::Child> {
+    let mut w = w;
+    // Every wrapper hands back the one it wraps; the bound stops a wrapper that hands back itself.
+    for _ in 0..16 {
+        if (&*w as &dyn std::any::Any).is::<tokio::process::Child>() {
+            return (w as &mut dyn std::any::Any).downcast_mut();
+        }
+        w = w.inner_mut();
+    }
+    None
+}
+
+/// The exit code, or the signal (on Windows the exception) that ended the process instead.
+fn ending(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    {
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        (status.code(), signal)
+    }
+    #[cfg(not(unix))]
+    match status.code() {
+        Some(code) if windows_exception_name(code).is_some() => (None, Some(code)),
+        code => (code, None),
+    }
+}
+
+// @comment -- "Only the declared binary is ever started: the path comes from the run's cli:// target, never from the kit, which supplies arguments, stdin and extra environment only. The child runs in its own process group (a Job Object on Windows) and the whole group is killed at the deadline, so a program that forks cannot outlive its run."
 /// Run the program once.
 pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
     let mut cmd = tokio::process::Command::new(&program.path);
@@ -200,10 +339,8 @@ pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
     let started = Instant::now();
-    let mut child = match cmd.spawn() {
+    let mut child = match Running::spawn(cmd) {
         Ok(c) => c,
         Err(e) => {
             return Outcome {
@@ -213,7 +350,7 @@ pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
         }
     };
     let pid = child.id();
-    let mut stdin = child.stdin.take();
+    let (mut stdin, stdout, stderr) = child.take_pipes();
     let input = req.stdin;
     let feed = tokio::spawn(async move {
         if let Some(s) = stdin.as_mut() {
@@ -222,29 +359,20 @@ pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
         }
         drop(stdin);
     });
-    let out = tokio::spawn(drain(child.stdout.take().expect("piped stdout")));
-    let err = tokio::spawn(drain(child.stderr.take().expect("piped stderr")));
+    let out = tokio::spawn(drain(stdout.expect("piped stdout")));
+    let err = tokio::spawn(drain(stderr.expect("piped stderr")));
     let status = tokio::time::timeout(req.timeout, child.wait()).await;
     let (status, timed_out) = match status {
         Ok(s) => (s.ok(), false),
         Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                kill_group(pid);
-            }
-            #[cfg(not(unix))]
-            let _ = pid;
-            let _ = child.kill().await;
+            child.kill().await;
             (child.wait().await.ok(), true)
         }
     };
     let duration_ms = started.elapsed().as_millis() as u64;
     // Descendants that kept the pipes open are killed with the group; a pipe held past that
     // is given a short grace, then dropped.
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        kill_group(pid);
-    }
+    child.kill_leftovers(pid);
     let grace = Duration::from_secs(2);
     let (stdout, stdout_total) = tokio::time::timeout(grace, out)
         .await
@@ -257,16 +385,7 @@ pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
         .and_then(Result::ok)
         .unwrap_or_default();
     feed.abort();
-    let (exit_code, signal) = match status {
-        Some(s) => {
-            #[cfg(unix)]
-            let signal = std::os::unix::process::ExitStatusExt::signal(&s);
-            #[cfg(not(unix))]
-            let signal = None;
-            (s.code(), signal)
-        }
-        None => (None, None),
-    };
+    let (exit_code, signal) = status.map(ending).unwrap_or((None, None));
     Outcome {
         exit_code,
         signal,
@@ -278,6 +397,29 @@ pub async fn run(program: &Program, home: &Path, req: RunRequest) -> Outcome {
         stderr_total,
         spawn_error: None,
     }
+}
+
+/// The name of a Windows exception status a process can end with, for the ones that mean it
+/// crashed rather than chose its exit code. Platform-independent so it is tested everywhere.
+pub fn windows_exception_name(code: i32) -> Option<&'static str> {
+    // NTSTATUS values, as the u32 Windows reports and read back as the exit code's i32.
+    let named: [(u32, &str); 9] = [
+        (0xC000_0005, "STATUS_ACCESS_VIOLATION"),
+        (0xC000_0006, "STATUS_IN_PAGE_ERROR"),
+        (0xC000_001D, "STATUS_ILLEGAL_INSTRUCTION"),
+        (0xC000_0094, "STATUS_INTEGER_DIVIDE_BY_ZERO"),
+        (0xC000_00FD, "STATUS_STACK_OVERFLOW"),
+        (0xC000_0374, "STATUS_HEAP_CORRUPTION"),
+        // The fail-fast code: a /GS stack cookie check, but also abort() and a Rust
+        // panic=abort, so like SIGABRT it ends a run without saying memory was touched.
+        (0xC000_0409, "STATUS_STACK_BUFFER_OVERRUN"),
+        (0xC000_0420, "STATUS_ASSERTION_FAILURE"),
+        (0x8000_0003, "STATUS_BREAKPOINT"),
+    ];
+    named
+        .iter()
+        .find(|(n, _)| *n as i32 == code)
+        .map(|(_, s)| *s)
 }
 
 /// The POSIX name of a signal number, where it is one of the standard ones.
@@ -304,14 +446,23 @@ pub fn signal_name(signal: i32) -> Option<&'static str> {
     }
     #[cfg(not(unix))]
     {
-        let _ = signal;
-        None
+        windows_exception_name(signal)
     }
 }
 
-/// Signals that mean the program touched memory it does not own.
+/// Signals (on Windows, exceptions) that mean the program touched memory it does not own.
 pub fn is_memory_fault(signal: i32) -> bool {
-    matches!(signal_name(signal), Some("SIGSEGV" | "SIGBUS"))
+    matches!(
+        signal_name(signal),
+        Some(
+            "SIGSEGV"
+                | "SIGBUS"
+                | "STATUS_ACCESS_VIOLATION"
+                | "STATUS_IN_PAGE_ERROR"
+                | "STATUS_STACK_OVERFLOW"
+                | "STATUS_HEAP_CORRUPTION"
+        )
+    )
 }
 
 /// The opening line of each sanitizer runtime's report, as the runtimes print it.
@@ -534,5 +685,148 @@ mod tests {
         assert!(hang.timed_out, "{hang:?}");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!marker.exists(), "a forked child outlived the run");
+    }
+
+    #[test]
+    fn a_windows_crash_is_named_and_a_memory_fault_is_told_apart() {
+        let access_violation = 0xC000_0005_u32 as i32;
+        assert_eq!(access_violation, -1_073_741_819);
+        assert_eq!(
+            windows_exception_name(access_violation),
+            Some("STATUS_ACCESS_VIOLATION")
+        );
+        assert_eq!(
+            windows_exception_name(0xC000_0409_u32 as i32),
+            Some("STATUS_STACK_BUFFER_OVERRUN")
+        );
+        // An ordinary exit code is not an exception.
+        assert_eq!(windows_exception_name(0), None);
+        assert_eq!(windows_exception_name(1), None);
+        assert_eq!(windows_exception_name(-1), None);
+        #[cfg(windows)]
+        {
+            assert!(is_memory_fault(access_violation));
+            assert!(is_memory_fault(0xC000_00FD_u32 as i32));
+            // Fail-fast is also abort(), so like SIGABRT it does not say memory was touched.
+            assert!(!is_memory_fault(0xC000_0409_u32 as i32));
+        }
+    }
+
+    #[cfg(windows)]
+    fn cmd() -> Program {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+        Program {
+            path: PathBuf::from(comspec),
+            ..Program::default()
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_crash_is_reported_as_a_crash_not_an_exit_code() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dunce::canonicalize(dir.path()).unwrap();
+        let crashed = run(
+            &cmd(),
+            &home,
+            RunRequest {
+                argv: vec!["/c".into(), "exit".into(), "-1073741819".into()],
+                timeout: Duration::from_secs(10),
+                ..RunRequest::default()
+            },
+        )
+        .await;
+        assert_eq!(crashed.exit_code, None, "{crashed:?}");
+        assert_eq!(crashed.signal, Some(0xC000_0005_u32 as i32), "{crashed:?}");
+        assert_eq!(
+            crashed.signal.and_then(signal_name),
+            Some("STATUS_ACCESS_VIOLATION")
+        );
+        assert!(crashed.signal.map(is_memory_fault).unwrap_or(false));
+        let clean = run(
+            &cmd(),
+            &home,
+            RunRequest {
+                argv: vec!["/c".into(), "exit".into(), "3".into()],
+                timeout: Duration::from_secs(10),
+                ..RunRequest::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            (clean.exit_code, clean.signal),
+            (Some(3), None),
+            "{clean:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_hang_is_killed_with_everything_it_started() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dunce::canonicalize(dir.path()).unwrap();
+        // A script file keeps cmd's own quoting rules out of the test.
+        let hang = home.join("hang.cmd");
+        std::fs::write(
+            &hang,
+            "@echo off\r\n\
+             start \"\" /b cmd /c \"ping.exe -n 4 127.0.0.1 >nul & echo alive>child-alive\"\r\n\
+             ping.exe -n 60 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let started = Instant::now();
+        let out = run(
+            &cmd(),
+            &home,
+            RunRequest {
+                argv: vec!["/c".into(), hang.to_string_lossy().into_owned()],
+                timeout: Duration::from_secs(1),
+                ..RunRequest::default()
+            },
+        )
+        .await;
+        assert!(out.timed_out, "{out:?}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{out:?}");
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(
+            !home.join("child-alive").exists(),
+            "a process the program started outlived the run"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_program_that_exits_leaves_nothing_running() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dunce::canonicalize(dir.path()).unwrap();
+        let leave = home.join("leave.cmd");
+        std::fs::write(
+            &leave,
+            "@echo off\r\n\
+             start \"\" /b cmd /c \"ping.exe -n 4 127.0.0.1 >nul & echo alive>child-alive\"\r\n\
+             echo done\r\n",
+        )
+        .unwrap();
+        let out = run(
+            &cmd(),
+            &home,
+            RunRequest {
+                argv: vec!["/c".into(), leave.to_string_lossy().into_owned()],
+                timeout: Duration::from_secs(30),
+                ..RunRequest::default()
+            },
+        )
+        .await;
+        assert!(!out.timed_out, "{out:?}");
+        assert_eq!(out.exit_code, Some(0), "{out:?}");
+        // The run ended with the program, not with the process it left behind.
+        assert!(out.duration_ms < 3_000, "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("done"));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(
+            !home.join("child-alive").exists(),
+            "a process the program left behind kept running"
+        );
     }
 }
