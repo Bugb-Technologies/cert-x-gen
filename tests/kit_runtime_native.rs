@@ -4853,3 +4853,123 @@ fn a_kit_declared_paired_control_refutes_an_input_guard_on_observed_traffic() {
     assert_ne!(execution("guard-lying")["status"], "refuted", "{report:#}");
     assert_ne!(execution("guard-bare")["status"], "refuted", "{report:#}");
 }
+
+/// A small MCP server with a `get_note` tool: note 1 is alice's, note 2 is bob's. `fixed`
+/// adds the owner check, which refuses the way MCP tools do: 200 with `isError: true`.
+fn serve_mcp_notes(fixed: bool) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut user, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let line = line.trim().to_ascii_lowercase();
+                if let Some(v) = line.strip_prefix("authorization: bearer ") {
+                    user = v.to_string();
+                }
+                if let Some(v) = line.strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+            let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let note = match call["params"]["arguments"]["id"].as_u64() {
+                Some(1) => Some(("alice", "alice-price-list")),
+                Some(2) => Some(("bob", "bob-dentist")),
+                _ => None,
+            };
+            let (text, refused) = match note {
+                Some((owner, text)) if !fixed || owner == user => (text, false),
+                _ => ("Note not found", true),
+            };
+            let answer = serde_json::json!({"jsonrpc": "2.0", "id": call["id"],
+                "result": {"content": [{"type": "text", "text": text}], "isError": refused}})
+            .to_string();
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                if user.is_empty() { "401 Unauthorized" } else { "200 OK" },
+                answer.len()
+            );
+        }
+    });
+    port
+}
+
+/// Bob asks for `note`, then alice asks for it too; `says` is the refusal the kit states.
+fn mcp_note_kit(id: &str, note: u64, says: &str) -> String {
+    format!(
+        r#"// @attach_scheme: path
+// @id: {id}
+// @vuln_class: idor
+// @requires_identities: {{"owner": "alice", "attacker": "bob"}}
+async function cxgProbe(cxg) {{
+  let n = 0;
+  const call = (who, id) => cxg.fetchAs(cxg.identities[who].index, '/mcp', {{method: 'POST',
+    headers: {{'content-type': 'application/json'}},
+    body: JSON.stringify({{jsonrpc: '2.0', id: ++n, method: 'tools/call', params: {{name: 'get_note', arguments: {{id}}}}}})}});
+  const own = await call('attacker', 2);
+  const attack = await call('attacker', {note});
+  const owner = await call('owner', 1);
+  const leaked = attack.body_text.includes('alice-price-list');
+  return [{{id: '{id}', confirmed: leaked, endpoint: 'POST /mcp', description: 'bob reads the note of alice',
+    evidence: {{outcome: leaked ? 'confirmed' : 'refuted', status: attack.status, assertions: [
+      {{role: 'control', request: own.request_id, status: 200, body_contains: 'bob-dentist'}},
+      {{role: 'attack', request: attack.request_id, status: 200, ...(leaked ? {{body_contains: 'alice-price-list'}} : {says})}},
+      {{role: 'control', request: owner.request_id, status: 200, body_contains: 'alice-price-list'}}]}}}}];
+}}
+"#
+    )
+}
+
+// @comment -- "Pins the retest of a fixed MCP tool end to end: the same kit confirms the flaw on the vulnerable server and is refuted, proven, on the fixed one, whose refusal is a 200; a kit that states no words, states words the tool did not say, or asks for a note nobody has is never recorded as a guard that held."
+#[test]
+fn a_fixed_mcp_tool_that_refuses_with_200_is_verified_and_a_broken_test_is_not() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let status = |fixed: bool| {
+        let target = format!("http://127.0.0.1:{}", serve_mcp_notes(fixed));
+        let home = TempDir::new().unwrap();
+        let auth = home.path().join("auth");
+        let kits = home.path().join("kits");
+        fs::create_dir_all(&auth).unwrap();
+        fs::create_dir_all(&kits).unwrap();
+        profile(&auth, "alice", &target);
+        profile(&auth, "bob", &target);
+        for (id, note, says) in [
+            ("mcp-held", 1, "{refusal_says: 'Note not found'}"),
+            ("mcp-unstated", 1, "{}"),
+            ("mcp-other-words", 1, "{refusal_says: 'Access denied'}"),
+            ("mcp-no-such-note", 9, "{refusal_says: 'Note not found'}"),
+        ] {
+            fs::write(kits.join(format!("{id}.js")), mcp_note_kit(id, note, says)).unwrap();
+        }
+        let report = two_identity_scan(home.path(), &target, &kits, &[]);
+        move |id: &str| {
+            report["probe_executions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["template"] == id)
+                .map(|r| r["status"].as_str().unwrap().to_string())
+                .unwrap_or_else(|| panic!("no execution for {id}: {report:#}"))
+        }
+    };
+    let vulnerable = status(false);
+    assert_eq!(vulnerable("mcp-held"), "confirmed");
+    assert_ne!(vulnerable("mcp-no-such-note"), "refuted");
+    let fixed = status(true);
+    assert_eq!(fixed("mcp-held"), "refuted");
+    for broken in ["mcp-unstated", "mcp-other-words", "mcp-no-such-note"] {
+        assert_ne!(fixed(broken), "refuted", "{broken}");
+    }
+}
