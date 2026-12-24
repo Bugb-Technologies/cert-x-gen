@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [bravos-cxg 2.3.0] - 2026-12-24
+
+The retest of a fixed MCP tool can now end in a verdict.
+
 ### Added (bravos-scan branch)
 
 - `refusal_says` on an attack in `evidence.assertions`: an MCP tool that refuses answers
