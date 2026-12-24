@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (bravos-scan branch)
+
+- `refusal_says` on an attack in `evidence.assertions`: an MCP tool that refuses answers
+  HTTP 200 with `isError: true`, so a fixed tool could never be recorded as held. A kit now
+  quotes the guard's words, and cxg counts them as a refusal only when it also saw the
+  identical call served to an entitled identity after the attack and the attacker's own
+  session served, so a broken call, a missing record or a dead session stays inconclusive.
+
+### Changed (bravos-scan branch)
+
+- A 2xx answer that carries a JSON-RPC error or an MCP tool error is no longer a served
+  control in `evidence.assertions`.
+
 ## [bravos-cxg 2.2.0] - 2026-12-23
 
 The round 5 pentest fixes: what a kit can say about its own guard, and what reaches Bravos

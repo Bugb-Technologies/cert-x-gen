@@ -79,7 +79,7 @@ pub const TEMPLATE_HEADERS: &[&str] = &[
 // @comment -- "Finding-evidence fields a JavaScript kit may state that the engine checks itself; Bravos reads this to know a paired-control kit will be adjudicated rather than ignored."
 /// Evidence fields a kit's finding may carry that the engine verifies
 /// (`kit_runtime::kit_assertions`).
-pub const KIT_EVIDENCE: &[&str] = &["assertions"];
+pub const KIT_EVIDENCE: &[&str] = &["assertions", "assertions.refusal_says"];
 
 /// Environment variables cxg sets for a template process.
 pub const TEMPLATE_ENV: &[&str] = &[

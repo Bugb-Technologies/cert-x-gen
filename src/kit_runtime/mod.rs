@@ -300,6 +300,40 @@ fn request_key(
     hex::encode(Sha256::digest(material.as_bytes()))
 }
 
+/// The call a request makes, whoever makes it: `request_key` without the parts a JSON-RPC
+/// client numbers per call (`id`) or a server hands out per session (`Mcp-Session-Id`).
+/// Two identities that ask a tool for the same thing share it.
+fn call_key(
+    transport: &str,
+    method: &str,
+    url: &str,
+    body: &Value,
+    headers: &Map<String, Value>,
+) -> String {
+    let mut body = match body {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| body.clone()),
+        other => other.clone(),
+    };
+    if let Some(o) = body.as_object_mut().filter(|o| o.contains_key("jsonrpc")) {
+        o.remove("id");
+    }
+    let headers: Map<String, Value> = headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("mcp-session-id"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    request_key(transport, method, url, &body, &headers)
+}
+
+/// The request text a kit sent, as the assertion check reads it.
+fn sent_text(url: &str, body: &Value) -> String {
+    match body {
+        Value::Null => url.to_string(),
+        Value::String(s) => format!("{url}\n{s}"),
+        other => format!("{url}\n{other}"),
+    }
+}
+
 /// `json.dumps(value, sort_keys=True)`: `", "` and `": "` separators, ASCII-escaped.
 pub(crate) fn py_json(value: &Value) -> String {
     let mut out = String::new();
@@ -576,8 +610,8 @@ struct Engine<'a> {
     /// The next id handed to a kit for one of its own requests (`request_id`), so a
     /// kit-declared assertion can name the exact request it is about.
     next_request_id: u64,
-    /// Response text by request id, read only to check a kit's body marker.
-    request_bodies: HashMap<u64, String>,
+    /// Request and response text by request id, read only to check a kit's assertions.
+    request_bodies: HashMap<u64, kit_assertions::Exchange>,
     actors: Vec<String>,
     /// `JsEngine._body_observations`, for every channel: each part a routed identity received.
     received: Vec<exchange::Received>,
@@ -826,13 +860,19 @@ impl Engine<'_> {
         let path_only = url.split('?').next().unwrap_or_default().to_string();
         let request_id = self.next_request_id;
         self.next_request_id += 1;
-        self.request_bodies
-            .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
+        self.request_bodies.insert(
+            request_id,
+            kit_assertions::Exchange {
+                sent: sent_text(&url, &body),
+                received: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+            },
+        );
         self.observations.push(json!({
             "request_id": request_id,
             "profile": profile, "url": url, "status": status, "transport": transport,
             "method": method.to_uppercase(),
             "request_key": request_key(transport, method, &url, &body, &headers),
+            "call_key": call_key(transport, method, &url, &body, &headers),
             "redirected": final_url != url,
             "response_class": class.response_class, "response_reason": class.response_reason,
             "rate_limited": class.rate_limited, "path": path_only, "bytes": text.len(),
@@ -2607,13 +2647,19 @@ impl Engine<'_> {
             };
             let request_id = self.next_request_id;
             self.next_request_id += 1;
-            self.request_bodies
-                .insert(request_id, text.chars().take(BODY_OBS_MAX_CHARS).collect());
+            self.request_bodies.insert(
+                request_id,
+                kit_assertions::Exchange {
+                    sent: sent_text(&url, &body_value),
+                    received: text.chars().take(BODY_OBS_MAX_CHARS).collect(),
+                },
+            );
             self.observations.push(json!({
                 "request_id": request_id,
                 "profile": profile, "url": url, "status": status, "transport": "raw",
                 "method": method,
                 "request_key": request_key("raw", &method, &url, &body_value, &key_headers),
+                "call_key": call_key("raw", &method, &url, &body_value, &key_headers),
                 "redirected": false,
                 "response_class": class.response_class, "response_reason": class.response_reason,
                 "rate_limited": class.rate_limited,
@@ -7091,6 +7137,45 @@ mod tests {
         );
         let key = request_key("fetch", "get", "http://h/x", &json!("{\"a\": 1}"), &headers);
         assert_eq!(key.len(), 64);
+    }
+
+    #[test]
+    fn a_call_key_ignores_only_the_json_rpc_id_and_the_session() {
+        let key = |body: Value, session: &str, version: &str| {
+            let mut headers = Map::new();
+            headers.insert("Mcp-Session-Id".into(), json!(session));
+            headers.insert("Mcp-Protocol-Version".into(), json!(version));
+            headers.insert("Authorization".into(), json!(session));
+            call_key("fetch", "POST", "http://h/mcp", &body, &headers)
+        };
+        let ana = key(
+            json!(r#"{"jsonrpc":"2.0","id":1,"params":{"id":1}}"#),
+            "a",
+            "v",
+        );
+        let ben = key(
+            json!(r#"{"jsonrpc":"2.0","id":7,"params":{"id":1}}"#),
+            "b",
+            "v",
+        );
+        assert_eq!(ana, ben);
+        let other_note = key(
+            json!(r#"{"jsonrpc":"2.0","id":1,"params":{"id":2}}"#),
+            "a",
+            "v",
+        );
+        assert_ne!(ana, other_note);
+        let other_header = key(
+            json!(r#"{"jsonrpc":"2.0","id":1,"params":{"id":1}}"#),
+            "a",
+            "w",
+        );
+        assert_ne!(ana, other_header);
+        // Outside JSON-RPC a top-level id is an argument.
+        assert_ne!(
+            key(json!({"id": 1}), "a", "v"),
+            key(json!({"id": 2}), "a", "v")
+        );
     }
 
     #[test]

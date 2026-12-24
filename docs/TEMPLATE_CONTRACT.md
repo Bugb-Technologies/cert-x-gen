@@ -54,7 +54,7 @@ comment syntax (`#`, `//`, `/* * */`). YAML uses top-level keys instead.
   own requests returned, and the engine checks every statement against the traffic it
   sent. Each `cxg.fetch`/`fetchAs`/`raw`/`rawAs` result carries a `request_id`; an
   assertion is `{role: "control" | "attack", request: <request_id>, status: <n or [n]>,
-  body_contains?, body_lacks?, proves_session?}`, and the finding's `evidence.outcome`
+  body_contains?, body_lacks?, refusal_says?, proves_session?}`, and the finding's `evidence.outcome`
   says what they prove. **Refuted** needs every attack refused (4xx or a declared
   `@refusal_statuses`) and paired with a control a credentialed identity was served (2xx)
   with the same method on the same origin — so an input guard reads as "the same user's
@@ -65,6 +65,27 @@ comment syntax (`#`, `//`, `/* * */`). YAML uses top-level keys instead.
   limited response leaves the finding inconclusive with the reason. A control served, or a
   refusal carrying a stated marker with `proves_session: true`, proves that session live.
   Bodies are read for the marker only and never copied into the report. Listed as
+  `kit_evidence` in `capabilities --json`.
+- **`refusal_says`** on an attack assertion (JavaScript kits, additive to v1). An MCP tool
+  that refuses answers HTTP 200 with `isError: true`, so no status says its guard held.
+  Quote the guard's own words instead, at least 4 characters of them, for example
+  `{role: "attack", request: other.request_id, status: 200, refusal_says: "Note not found"}`.
+  A broken test, a missing record and a dead session give the same answer, so a 2xx counts
+  as refused only when the engine saw all of this:
+  - The attack's body holds one JSON-RPC answer (JSON or an event stream), and it is an MCP
+    tool error or a JSON-RPC `error` other than -32700, -32600 and -32603, which say the
+    call or the server broke. The stated words are in that error and not in the request.
+  - After the attack, a different, at least as entitled, identity was served the identical
+    call, with a `body_contains` marker that is not in the request and not in the attack's
+    answer. The JSON-RPC `id` and the `Mcp-Session-Id` header may differ; nothing else may.
+    Send this control after the attack even when the kit also sent it before.
+  - The attacker was served a call of its own on the same URL, with a `body_contains`
+    marker. An `anonymous` attacker needs none.
+
+  Anything else is inconclusive with the reason. A guard on the arguments themselves (a
+  hostile path or query sent by one user) has no identical call that is served, so its
+  fix is still "could not test" when the tool answers 200. A 2xx answer that is a JSON-RPC
+  error never counts as a served control. Listed as `assertions.refusal_says` under
   `kit_evidence` in `capabilities --json`.
 
 ## What a template prints
