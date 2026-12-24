@@ -1,7 +1,7 @@
 [package]
 name = "cert-x-gen"
-# @comment -- "release bravos-cxg 2.2.0: kits declare @refusal_statuses and their own paired-control assertions, a Bravos claim key reaches findings, and auth add takes tier, label and liveness"
-version = "2.2.0"
+# @comment -- "release bravos-cxg 2.3.0: a kit quotes the words an MCP tool refuses with (refusal_says), so a fixed tool that answers HTTP 200 can be shown holding"
+version = "2.3.0"
 edition = "2021"
 authors = ["CERT-X-GEN Core Team"]
 description = "Advanced Multi-Language Security Scanning Engine"
