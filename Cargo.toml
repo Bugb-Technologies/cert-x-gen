@@ -4,7 +4,7 @@ name = "cert-x-gen"
 version = "1.9.2"
 edition = "2021"
 authors = ["CERT-X-GEN Core Team"]
-description = "Advanced Multi-Language Security Scanning Engine"
+description = "Run security checks written as real code, in Python, Go, Rust, C, shell or YAML, and get one report"
 license = "Apache-2.0"
 repository = "https://github.com/Bugb-Technologies/cert-x-gen"
 # @comment -- "crates.io Homepage link: the cxg product site (moved off www.bugb.io/cert-x-gen)"
@@ -13,7 +13,7 @@ homepage = "https://cxg.bugb.io"
 # declaring it keeps the front page from silently changing if the file is ever
 # renamed.
 readme = "README.md"
-keywords = ["security", "scanning", "vulnerability", "pentesting"]
+keywords = ["security", "scanning", "vulnerability", "pentesting", "security-tools"]
 categories = ["command-line-utilities", "network-programming"]
 # No `exclude` here on purpose. The internal working notes it used to keep out
 # of the published crate (docs/_analysis, docs/superpowers) are gone from the
