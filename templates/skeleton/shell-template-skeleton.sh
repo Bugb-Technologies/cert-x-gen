@@ -12,9 +12,10 @@
 # @confidence: 90
 # @references: https://cwe.mitre.org/data/definitions/1008.html
 #
-# Optional probe-contract annotations (omit them and nothing changes):
-#   @target_kinds: cli          Kinds this template accepts. ABSENT means it
-#                               runs against every kind, which is the default.
+# Probe-contract annotations:
+#   @target_kinds: cli          Kinds this template accepts. Local targets
+#                               require an explicit cli entry. Omitting the
+#                               declaration accepts network targets.
 #   @oracles: asan, signal      How this template decides something is wrong.
 #                               Vocabulary: asan ubsan msan tsan signal exit
 #                               exception assert timeout diff property detector.

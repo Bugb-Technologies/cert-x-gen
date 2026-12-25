@@ -985,11 +985,14 @@ const BUILD_DEPENDENT_ORACLES: &[(&str, &str)] = &[
 
 /// Does a template's `@target_kinds` declaration accept this target?
 ///
-/// **An empty declaration accepts everything.** That is deliberate and load
-/// bearing: every template written before this annotation existed has an empty
-/// declaration, and gating them would silently stop the whole public registry
-/// from running against new target kinds.
+/// A local CLI target requires a literal `cli` entry. An empty declaration or
+/// wildcard accepts network target kinds.
 pub fn target_kind_accepted(declared: &[String], kind: &str) -> bool {
+    if kind.eq_ignore_ascii_case("cli") {
+        return declared
+            .iter()
+            .any(|d| d.trim().eq_ignore_ascii_case("cli"));
+    }
     if declared.is_empty() {
         return true;
     }
@@ -1765,12 +1768,11 @@ mod tests {
         assert!(bare.target_kinds.is_empty());
     }
 
-    /// The load-bearing default: no declaration means every kind, so the
-    /// existing template registry keeps running against every target.
     #[test]
-    fn an_absent_target_kind_declaration_accepts_every_kind() {
-        assert!(target_kind_accepted(&[], "cli"));
+    fn an_absent_target_kind_declaration_accepts_network_targets() {
+        assert!(!target_kind_accepted(&[], "cli"));
         assert!(target_kind_accepted(&[], "https"));
+        assert!(target_kind_accepted(&[], "tcp"));
     }
 
     #[test]
@@ -1786,8 +1788,15 @@ mod tests {
         assert!(target_kind_accepted(&web, "http"));
         assert!(!target_kind_accepted(&web, "cli"));
 
-        assert!(target_kind_accepted(&["any".to_string()], "cli"));
+        for wildcard in ["any", "*"] {
+            assert!(target_kind_accepted(&[wildcard.to_string()], "https"));
+            assert!(!target_kind_accepted(&[wildcard.to_string()], "cli"));
+        }
         assert!(target_kind_accepted(&["CLI".to_string()], "cli"));
+        assert!(target_kind_accepted(
+            &["web".to_string(), "cli".to_string()],
+            "cli"
+        ));
     }
 
     #[test]

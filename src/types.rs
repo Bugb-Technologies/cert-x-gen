@@ -796,9 +796,8 @@ pub struct TemplateMetadata {
     pub oracles: Vec<String>,
 
     /// Target kinds the template accepts, from `@target_kinds` (e.g. `cli`,
-    /// `http`). **Empty means no declaration, and a template with no
-    /// declaration runs against every kind** -- which is every template
-    /// written before this annotation existed.
+    /// `http`). An empty declaration accepts network targets. Local targets
+    /// require an explicit `cli` entry.
     #[serde(default)]
     pub target_kinds: Vec<String>,
 }

@@ -252,9 +252,8 @@ fn refutes_on_the_corrected_twin() {
     );
 }
 
-/// A template that declines a target reports `skipped` with its own reason, so
-/// "zero findings" is never blind. `env-echo.sh` declares no `@target_kinds`,
-/// so cxg runs it and the skip is the template's own considered verdict.
+/// A template that declines a target reports `skipped` with its own reason.
+/// The fixture accepts web scopes, so its skip comes from the template.
 #[test]
 fn records_a_template_declared_skip_with_its_own_reason() {
     let dir = tempfile::tempdir().unwrap();

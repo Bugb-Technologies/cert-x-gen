@@ -36,6 +36,9 @@ The pack is published under
 [`templates/cli-baseline/`](https://github.com/Bugb-Technologies/cert-x-gen-templates/tree/main/templates/cli-baseline)
 in the detection-template repository. This repository's `templates/` holds only
 skeletons; `tests/fixtures/cli-baseline/pack/` is the vendored copy used by tests.
+A local probe needs an explicit `@target_kinds: cli` header. A scan records
+templates without CLI support as skipped and includes the reason in the
+execution ledger.
 The baseline checks CLI classes such as argument/command injection, path and archive
 traversal, credential handling, terminal escapes, memory safety and crashes/hangs.
 A template can skip when it cannot find a suitable operation or establish a working

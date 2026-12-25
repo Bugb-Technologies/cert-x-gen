@@ -5,6 +5,7 @@
 # @severity: info
 # @description: Reports the probe-contract environment cxg handed it, as the execution detail
 # @tags: cli, probe, diagnostic
+# @target_kinds: cli, web
 #
 # Emits one finding-free result whose metadata.detail lists each probe-contract
 # variable and its value, or <unset>. Used to assert the wire-level contract:

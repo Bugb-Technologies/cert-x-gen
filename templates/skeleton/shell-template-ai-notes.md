@@ -38,13 +38,14 @@ Templates MUST include metadata in the header using `@field:` annotations. The C
 | `@confidence` | 0-100 | `90` |
 | `@references` | Comma-separated URLs | `https://cve.org/...` |
 
-### Probe-Contract Fields (optional)
-Only needed by templates that drive a local binary (`cli://`) target. Omitting
-them keeps today's behaviour exactly.
+### Probe-Contract Fields
+
+A template that drives a local binary (`cli://`) must declare the `cli`
+target kind. The remaining fields are optional.
 
 | Field | Format | Example | Effect |
 |-------|--------|---------|--------|
-| `@target_kinds` | Comma-separated kinds | `cli` | Kinds this template accepts. **Absent means every kind** — never add it just for completeness, only when the template genuinely cannot handle other kinds. A declared mismatch is recorded as `skipped / target-kind-mismatch(...)` instead of being run |
+| `@target_kinds` | Comma-separated kinds | `cli` | Kinds this template accepts. An absent declaration or wildcard accepts network targets. A CLI scope requires an explicit `cli` entry. A mismatch is recorded as skipped with a scope reason |
 | `@oracles` | Comma-separated | `asan, signal, exit` | How this template decides something is wrong. Vocabulary: `asan` `ubsan` `msan` `tsan` `signal` `exit` `exception` `assert` `timeout` `diff` `property` `detector`. Under `--require-instrumentation`, a template whose only oracles are sanitizers the build does not carry is recorded as `skipped / oracle-unavailable(...)` rather than run; one declaring **only** build-independent oracles (`exit`, `signal`, `timeout`, `exception`) runs even against a target carrying no instrumentation, which is every interpreted CLI. `exception` is the one oracle cxg implements: report the target's output in `metadata.target_output` (with `metadata.target_exit_code`) and cxg matches the per-language shape of an escaped exception — a CPython traceback, a Node unhandled rejection, a JVM/Go/Rust panic — distinct from a plain non-zero exit |
 | `@allow_nonzero_exit` | true/false | `true` | Set this when the template exits non-zero on purpose. A probe that successfully provokes a crash naturally does; without this cxg discards its stdout and the finding is lost |
 
