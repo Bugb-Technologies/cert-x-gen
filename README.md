@@ -26,9 +26,11 @@ Write security checks as real code — Python, Rust, Go, C, Shell, or YAML — a
 
 ## What is CERT-X-GEN
 
-Modern security scanning has outgrown static templates. Today's vulnerability detection often requires real programming logic, protocol-level control, data processing, and reuse of existing scripts — yet most scanners force everything into YAML-only abstractions.
+You already have the script that proves the bug. It is in Python, or Go, or a shell file somebody wrote during an incident. Turning it into a check that runs every week usually means writing it again in a scanner's own format.
 
-CERT-X-GEN is a different kind of scanner. It is a **polyglot security execution engine** that treats vulnerability detection as code, not configuration. You write detection logic in the language that fits the problem — CERT-X-GEN handles orchestration, execution, and output.
+With CERT-X-GEN it stays in its own language. Give it a name, read the target from the environment, and print what it found as JSON. CERT-X-GEN takes the list of targets, runs the checks, and puts the results in one report.
+
+It is also the engine [Bravos](https://www.bugb.io/bravos) uses to test the code a coding agent writes, on an app you own, before a pull request merges.
 
 **What this means in practice:**
 
@@ -129,9 +131,9 @@ Run `cxg <command> --help` for the full reference on any of them.
 <tr>
 <td width="50%">
 
-**The Problem**
+**When a check needs a program**
 
-YAML DSLs hit a wall when you need:
+Some checks are awkward to write as a list of patterns:
 - Multi-step protocol conversations
 - Binary protocol parsing
 - Conditional branching logic
@@ -141,7 +143,7 @@ YAML DSLs hit a wall when you need:
 </td>
 <td width="50%">
 
-**The Solution**
+**Write it in the language that fits**
 
 CERT-X-GEN runs templates written in:
 - **Python** — stateful protocols, data analysis
@@ -156,7 +158,7 @@ CERT-X-GEN runs templates written in:
 
 ### Real-World Examples
 
-| Scenario | Template | Why It Can't Be YAML |
+| Scenario | Template | Why it is a program |
 |----------|----------|---------------------|
 | SMTP relay testing | [`smtp-open-relay.py`](https://github.com/Bugb-Technologies/cert-x-gen-templates/blob/main/templates/python/smtp-open-relay.py) | Multi-step conversation: EHLO → MAIL FROM → RCPT TO with branching |
 | PostgreSQL auth check | [`postgresql-default-credentials.go`](https://github.com/Bugb-Technologies/cert-x-gen-templates/blob/main/templates/go/postgresql-default-credentials.go) | PostgreSQL wire protocol + MD5 challenge-response |
