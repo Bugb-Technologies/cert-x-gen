@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub enum FailOnArg {
     Confirmed,
     Refuted,
+    Inconclusive,
     Errored,
     Skipped,
     TimedOut,
@@ -20,6 +21,7 @@ impl FailOnArg {
         match self {
             Self::Confirmed => ExecutionStatus::Confirmed,
             Self::Refuted => ExecutionStatus::Refuted,
+            Self::Inconclusive => ExecutionStatus::Inconclusive,
             Self::Errored => ExecutionStatus::Errored,
             Self::Skipped => ExecutionStatus::Skipped,
             Self::TimedOut => ExecutionStatus::TimedOut,
@@ -2047,7 +2049,8 @@ pub enum AuthSubcommand {
     cxg scan --scope cli:///absolute/path/to/my-tool --templates /path/to/probe.sh --arg --format --arg json --stdin-file ./case.bin --input ./corpus --target-env ASAN_OPTIONS=abort_on_error=1 --require-instrumentation
   cxg passes argv, stdin file, seed corpus and target environment to templates; it does
   not automatically adapt every template to the target's syntax or mutate the corpus.
-  Templates declare @oracles and report confirmed/refuted/skipped/errored/timed-out.
+  Templates declare @oracles and report confirmed/refuted/inconclusive/skipped/errored/timed-out.
+  No finding and no declared verdict is inconclusive, never refuted.
   A nonzero exit alone does not prove an unhandled exception.
   --require-instrumentation checks binary markers and oracle requirements; unsupported
   executions skip (no-instrumentation-detected, oracle-unavailable(...), target-not-found).

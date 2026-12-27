@@ -903,7 +903,7 @@ fn a_correct_nonzero_exit_is_not_confirmed_by_the_exception_oracle() {
     let out = scan(dir.path(), "cli-probe-exception.sh", &[], &cli_scope(&bin));
 
     let row = out.single();
-    assert_eq!(row.status, "refuted", "detail was {:?}", row.detail);
+    assert_eq!(row.status, "inconclusive", "detail was {:?}", row.detail);
     assert_eq!(row.findings, 0);
     assert_eq!(out.findings, 0);
 }

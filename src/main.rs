@@ -4777,11 +4777,13 @@ fn print_execution_ledger(results: &cert_x_gen::types::ScanResults) {
         }
         let label = format!("{}:", status.to_string().to_uppercase());
         let styled = match status {
-            ExecutionStatus::Confirmed => style(format!("{:<11}{}", label, value)).red(),
-            ExecutionStatus::Refuted => style(format!("{:<11}{}", label, value)).green(),
-            ExecutionStatus::Skipped => style(format!("{:<11}{}", label, value)).yellow(),
+            ExecutionStatus::Confirmed => style(format!("{:<14}{}", label, value)).red(),
+            ExecutionStatus::Refuted => style(format!("{:<14}{}", label, value)).green(),
+            ExecutionStatus::Inconclusive | ExecutionStatus::Skipped => {
+                style(format!("{:<14}{}", label, value)).yellow()
+            }
             ExecutionStatus::Errored | ExecutionStatus::TimedOut => {
-                style(format!("{:<11}{}", label, value)).magenta()
+                style(format!("{:<14}{}", label, value)).magenta()
             }
         };
         println!("  {}", styled);
@@ -4790,7 +4792,7 @@ fn print_execution_ledger(results: &cert_x_gen::types::ScanResults) {
 
     for e in results.executions.iter().take(LEDGER_ROW_LIMIT) {
         println!(
-            "  {:<10} {} → {}{}{}",
+            "  {:<12} {} → {}{}{}",
             style(e.status.to_string()).bold(),
             e.template_id,
             e.target,

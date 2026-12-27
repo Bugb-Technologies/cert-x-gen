@@ -462,7 +462,7 @@ integer class needs its own build-dependent oracle rather than borrowing one.
 
 Every (template, target) pair produces one row in `ScanResults.executions`.
 cxg infers the status from what it observed — findings > 0 is `confirmed`,
-0 is `refuted`, a timeout is `timed-out`, any other error is `errored` — and a
+0 is `inconclusive`, a timeout is `timed-out`, any other error is `errored` — and a
 template may override it in the JSON wrapper `parse_findings` already accepts:
 
 ```json
@@ -470,13 +470,15 @@ template may override it in the JSON wrapper `parse_findings` already accepts:
  "metadata": {"status": "refuted", "detail": "target handled probe input cleanly (exit=0)"}}
 ```
 
-`status` is one of `confirmed` `refuted` `errored` `skipped` `timed-out`. An
+`status` is one of `confirmed` `refuted` `inconclusive` `errored` `skipped`
+`timed-out`. An
 unrecognised value is reported as `unrecognised-status(<value>)`, never
 silently ignored.
 
 Declaring it is how a template says *"I ran, I exercised the target, and there
 is no defect"* rather than leaving that indistinguishable from a template that
-did nothing. Each row records `declared_by_template`, so an operator can
+did nothing. It is the only way a scanner template earns `refuted`: cxg never
+infers it from silence. Each row records `declared_by_template`, so an operator can
 always tell a template's considered verdict from cxg's default guess:
 
 ```json

@@ -47,10 +47,10 @@
 #
 # Execution status: a template may declare its own verdict in the JSON wrapper,
 #   {"findings": [], "metadata": {"status": "refuted", "detail": "exit=0"}}
-# with status one of confirmed | refuted | errored | skipped | timed-out.
-# Without it cxg infers confirmed when there are findings and refuted when
-# there are none. Declaring it is how a template says "I ran and found nothing"
-# rather than leaving cxg to guess.
+# with status one of confirmed | refuted | inconclusive | errored | skipped |
+# timed-out. Without it cxg infers confirmed when there are findings and
+# inconclusive when there are none. Declaring refuted is how a template says "I
+# exercised the target and the defect is absent"; cxg never infers that.
 ################################################################################
 
 set -euo pipefail
