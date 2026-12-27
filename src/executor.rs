@@ -541,10 +541,11 @@ impl Executor {
     /// Build a ledger row from a completed execution.
     ///
     /// cxg *infers* a status from what it observed -- findings > 0 means
-    /// confirmed, 0 means refuted -- and a template may *override* it with its
-    /// own declared verdict. `declared_by_template` records which happened, so
-    /// an operator can always tell a template's considered verdict from cxg's
-    /// default guess.
+    /// confirmed, 0 means inconclusive, because a run that found nothing has not
+    /// shown the target is safe -- and a template may *override* it with its
+    /// own declared verdict, which is the only way this path reaches refuted.
+    /// `declared_by_template` records which happened, so an operator can always
+    /// tell a template's considered verdict from cxg's default guess.
     fn record_from_report(
         target: &crate::types::Target,
         template_id: &str,
@@ -555,7 +556,7 @@ impl Executor {
         let inferred = if findings_count > 0 {
             ExecutionStatus::Confirmed
         } else {
-            ExecutionStatus::Refuted
+            ExecutionStatus::Inconclusive
         };
         let declared_by_template = report.status.is_some();
         let status = report.status.unwrap_or(inferred);
@@ -565,6 +566,9 @@ impl Executor {
         let detail = match (report.unrecognised_status, report.detail) {
             (Some(raw), Some(d)) => Some(format!("unrecognised-status({}): {}", raw, d)),
             (Some(raw), None) => Some(format!("unrecognised-status({})", raw)),
+            (None, None) if status == ExecutionStatus::Inconclusive => {
+                Some("no finding and no declared verdict; not a refutation".to_string())
+            }
             (None, d) => d,
         };
 
@@ -952,10 +956,10 @@ mod tests {
         assert_eq!(record.target_kind, "cli");
     }
 
-    /// Zero findings is only a refutation by cxg's default guess. The record
-    /// says so, so an operator can tell it from a considered verdict.
+    /// Zero findings and no verdict is silence. It must never be recorded as a
+    /// refutation, which a reader takes as "tested, and the defect is absent".
     #[test]
-    fn infers_refuted_from_no_findings_when_the_template_declares_nothing() {
+    fn infers_inconclusive_from_no_findings_when_the_template_declares_nothing() {
         let record = Executor::record_from_report(
             &cli_target(),
             "probe",
@@ -963,8 +967,12 @@ mod tests {
             TemplateReport::default(),
             Duration::from_millis(1),
         );
-        assert_eq!(record.status, ExecutionStatus::Refuted);
+        assert_eq!(record.status, ExecutionStatus::Inconclusive);
         assert!(!record.declared_by_template);
+        assert_eq!(
+            record.detail.as_deref(),
+            Some("no finding and no declared verdict; not a refutation")
+        );
     }
 
     fn report_with_target_output(output: &str, rc: i32) -> TemplateReport {
@@ -1127,8 +1135,9 @@ mod tests {
             report,
             Duration::from_millis(1),
         );
-        // cxg falls back to its own inference...
-        assert_eq!(record.status, ExecutionStatus::Refuted);
+        // cxg falls back to its own inference, which a misspelt "refuted" does
+        // not turn into a refutation...
+        assert_eq!(record.status, ExecutionStatus::Inconclusive);
         assert!(!record.declared_by_template);
         // ...but the typo is visible rather than swallowed.
         assert_eq!(

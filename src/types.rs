@@ -497,8 +497,12 @@ impl Finding {
 pub enum ExecutionStatus {
     /// Template ran and produced at least one finding.
     Confirmed,
-    /// Template ran, exercised the target, and concluded no defect.
+    /// Template ran, exercised the target, and concluded no defect. Only a
+    /// declared or engine-adjudicated verdict earns this; silence never does.
     Refuted,
+    /// Template ran and reported nothing: no finding and no verdict. That
+    /// proves neither a defect nor its absence.
+    Inconclusive,
     /// Template ran but could not reach a conclusion (setup failure, bad build).
     Errored,
     /// Template declined this target (wrong kind, missing precondition, a build
@@ -514,6 +518,7 @@ impl std::fmt::Display for ExecutionStatus {
         let s = match self {
             ExecutionStatus::Confirmed => "confirmed",
             ExecutionStatus::Refuted => "refuted",
+            ExecutionStatus::Inconclusive => "inconclusive",
             ExecutionStatus::Errored => "errored",
             ExecutionStatus::Skipped => "skipped",
             ExecutionStatus::TimedOut => "timed-out",
@@ -531,6 +536,7 @@ impl ExecutionStatus {
         match s.trim().to_lowercase().as_str() {
             "confirmed" | "confirm" => Some(ExecutionStatus::Confirmed),
             "refuted" | "refute" | "not-reproduced" => Some(ExecutionStatus::Refuted),
+            "inconclusive" => Some(ExecutionStatus::Inconclusive),
             "errored" | "error" => Some(ExecutionStatus::Errored),
             "skipped" | "skip" => Some(ExecutionStatus::Skipped),
             "timed-out" | "timedout" | "timeout" => Some(ExecutionStatus::TimedOut),
@@ -539,9 +545,10 @@ impl ExecutionStatus {
     }
 
     /// Every status, in report order. Used by the terminal summary.
-    pub const ALL: [ExecutionStatus; 5] = [
+    pub const ALL: [ExecutionStatus; 6] = [
         ExecutionStatus::Confirmed,
         ExecutionStatus::Refuted,
+        ExecutionStatus::Inconclusive,
         ExecutionStatus::Skipped,
         ExecutionStatus::Errored,
         ExecutionStatus::TimedOut,

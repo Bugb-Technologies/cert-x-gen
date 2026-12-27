@@ -79,11 +79,11 @@ A template may state its own verdict in the JSON wrapper:
 ```json
 {"findings": [], "metadata": {"status": "refuted", "detail": "target handled probe input cleanly (exit=0)"}}
 ```
-`status` is one of `confirmed` `refuted` `errored` `skipped` `timed-out`.
-Without it cxg infers `confirmed` when there are findings and `refuted` when
-there are none — so declaring it is how a template says "I ran, I exercised the
-target, and there is no defect" rather than leaving that indistinguishable from
-a template that did nothing. An unrecognised value is reported as
+`status` is one of `confirmed` `refuted` `inconclusive` `errored` `skipped`
+`timed-out`. Without it cxg infers `confirmed` when there are findings and
+`inconclusive` when there are none — so declaring `refuted` is how a template
+says "I ran, I exercised the target, and there is no defect" rather than leaving
+that indistinguishable from a template that did nothing. An unrecognised value is reported as
 `unrecognised-status(<value>)`, not silently ignored.
 
 ### Single Target Rule

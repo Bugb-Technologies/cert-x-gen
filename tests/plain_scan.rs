@@ -235,7 +235,14 @@ fn helpers_do_not_hide_an_unmatched_template_selector() {
 
 #[test]
 fn fail_on_matches_every_declared_status_and_can_be_repeated() {
-    for status in ["confirmed", "refuted", "errored", "skipped", "timed-out"] {
+    for status in [
+        "confirmed",
+        "refuted",
+        "inconclusive",
+        "errored",
+        "skipped",
+        "timed-out",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         pack(dir.path());
         python(
@@ -247,6 +254,34 @@ fn fail_on_matches_every_declared_status_and_can_be_repeated() {
         assert_eq!(out.status.code(), Some(2), "{status}: {doc}");
         assert_eq!(doc["executions"][0]["status"], status);
         assert_eq!(doc["executions"][0]["declared_by_template"], true);
+    }
+}
+
+/// Silence is not a refutation: only a verdict the template declares is one, so
+/// a gate on `refuted` must not match a run that merely found nothing.
+#[test]
+fn a_run_with_no_findings_is_refuted_only_when_the_template_says_so() {
+    for (body, status, declared) in [
+        ("printf '[]'", "inconclusive", false),
+        (r#"printf '{"findings":[]}'"#, "inconclusive", false),
+        (
+            r#"printf '{"findings":[],"metadata":{"status":"refuted"}}'"#,
+            "refuted",
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        pack(dir.path());
+        python(dir.path(), "check.sh", body);
+        let (out, doc) = scan(dir.path(), &["--fail-on", "refuted"]);
+        let row = &doc["executions"][0];
+        assert_eq!(row["status"], status, "{body}: {doc}");
+        assert_eq!(row["declared_by_template"], declared, "{body}: {doc}");
+        assert_eq!(
+            out.status.code(),
+            Some(if declared { 2 } else { 0 }),
+            "{body}: {doc}"
+        );
     }
 }
 
@@ -262,7 +297,7 @@ fn shell_launched_python_helpers_do_not_write_bytecode() {
     );
     let (_, doc) = scan(dir.path(), &[]);
     assert!(!dir.path().join("pack/__pycache__").exists());
-    assert_eq!(doc["executions"][0]["status"], "refuted");
+    assert_eq!(doc["executions"][0]["status"], "inconclusive");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -476,7 +511,7 @@ async fn yaml_preserves_http_fallback_and_real_negative_responses() {
     let (out, doc) = scan_at(dir.path(), &url, &["--fail-on", "errored"]);
     request.assert_async().await;
     assert!(out.status.success(), "{doc:#}");
-    assert_eq!(doc["executions"][0]["status"], "refuted");
+    assert_eq!(doc["executions"][0]["status"], "inconclusive");
     assert_eq!(doc["statistics"]["network_requests"], 2);
 }
 
@@ -520,7 +555,7 @@ fn explicit_file_selection_keeps_legacy_templates_without_headers() {
     let (out, doc) = scan(dir.path(), &["--templates", "pack/helper.py"]);
     assert!(out.status.success());
     assert_eq!(doc["statistics"]["templates_executed"], 1);
-    assert_eq!(doc["executions"][0]["status"], "refuted");
+    assert_eq!(doc["executions"][0]["status"], "inconclusive");
 }
 
 #[test]

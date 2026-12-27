@@ -519,7 +519,7 @@ cxg scan --scope target.com --template-dir ./checks \
   --fail-on confirmed,errored,timed-out --output-format json -o results
 ```
 
-The flag accepts `confirmed`, `refuted`, `errored`, `skipped`, and `timed-out`
+The flag accepts `confirmed`, `refuted`, `inconclusive`, `errored`, `skipped`, and `timed-out`
 (comma-separated or repeated). A matching execution status causes exit **2**, after
 all requested reports are written. **Without `--fail-on`, the default exit behavior
 is unchanged:** findings and template execution errors do not change a completed
@@ -528,9 +528,10 @@ If every candidate fails to load, the scan still exits **1** by default, now wit
 a written report; a matching `--fail-on` instead selects exit **2**.
 
 The terminal summary splits each status into template-declared and cxg-inferred
-counts. Templates without a declared verdict retain the existing inference:
-findings imply `confirmed`, and no findings imply `refuted`. An inferred refutation
-is not a template's explicit conclusion about the target.
+counts. For a template that declares no verdict, findings imply `confirmed` and no
+findings imply `inconclusive`: a run that finds nothing has not shown the target is
+safe. `refuted` appears only when a template declares it, or when the probe engine
+adjudicates it.
 Engine-adjudicated execution rows retain their separate label and summary count
 when a combined report includes them.
 

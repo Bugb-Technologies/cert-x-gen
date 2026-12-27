@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+**`--fail-on refuted` no longer matches a template that found nothing and declared no
+verdict.** Add `inconclusive` to the list to keep matching those runs. A consumer that reads
+`executions[].status` should expect the new value `inconclusive`.
+
+### Fixed
+
+- **A run that finds nothing is no longer recorded as `refuted`.** When a scanner template
+  returned no findings and declared no verdict, cxg inferred `refuted`, which reads as "tested,
+  and the defect is absent". It now records the new status `inconclusive`, with a detail that
+  says so. `refuted` needs a verdict the template declares or the probe engine adjudicates.
+  Templates may declare `inconclusive` too, and `--fail-on` accepts it.
+
 ## [1.9.2] - 2026-11-17
 
 ### Upgrading

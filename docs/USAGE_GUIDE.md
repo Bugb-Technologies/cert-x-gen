@@ -69,7 +69,7 @@ and `CERT_X_GEN_TARGET_PORT` has no meaning for this kind.
 ### Oracles and instrumentation
 
 Templates declare their decision mechanisms with `@oracles` and report probe
-verdicts (`confirmed`, `refuted`, `skipped`, `errored` or `timed-out`) in JSON
+verdicts (`confirmed`, `refuted`, `inconclusive`, `skipped`, `errored` or `timed-out`) in JSON
 metadata. An oracle can observe a signal, timeout, exit, exception, output property
 or sanitizer diagnostic. A nonzero exit alone does not establish an unhandled
 exception: the `exception` oracle recognises runtime exception output returned by
