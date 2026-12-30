@@ -1,4 +1,14 @@
-# @comment -- "Builds the five bravos-cxg release binaries the Bravos CLI installs (joseph's hooks/lib/proof-tool-pins.json names them; its pin-bump reads their SHA256SUMS). Publishes ONLY on a pushed bravos-cxg-v<version> tag whose commit is on bravos-scan and whose version is Cargo.toml's. A pull request or a manual run builds and checks the binaries and publishes nothing. No crates.io, Homebrew or container image: bravos-cxg reaches users through Bravos alone."
+# @comment -- "Builds the five bravos-cxg release binaries the Bravos CLI installs (joseph's hooks/lib/proof-tool-pins.json names them; its pin-bump reads their SHA256SUMS). Publishes ONLY on a pushed bravos-cxg-v<version> tag whose commit is on bravos-scan and whose version is Cargo.toml's. On that tag the Windows binary is Authenticode-signed by Bugb before SHA256SUMS is made, and the release refuses to publish without that signature. A pull request or a manual run on a branch builds and checks the binaries, leaves the Windows one unsigned, and publishes nothing. No crates.io, Homebrew or container image: bravos-cxg reaches users through Bravos alone."
+#
+# Signing needs a GitHub environment named windows-signing, which a repository admin sets up:
+#   - Deployment branches and tags: "Selected branches and tags", with ONE rule, a tag rule
+#     for bravos-cxg-v*, and no branch rule. A pull request never reaches it.
+#   - Environment secrets ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID and ES_TOTP_SECRET: the
+#     SSL.com eSigner login and credential of Bugb's code signing certificate. Set them on the
+#     environment only, never as repository or organization secrets, which a pull request
+#     from a branch of this repository could read.
+# Without the environment's secrets a release tag fails in "Sign the Windows binary" and
+# publishes nothing.
 name: bravos-cxg release
 
 on:
@@ -131,17 +141,98 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # @comment -- "Signs bravos-cxg-windows-amd64.exe with Bugb's certificate through SSL.com's CodeSignTool, pinned by its SHA-256, and replaces the build's artifact with the signed file. Runs no cargo and no code but this repository's own, the pinned tool and commit-pinned actions. Only a release tag gets the windows-signing environment and so the secrets; a pull request or a branch run gets no environment, fetches and checks the tool, and proves the signature check refuses the unsigned build."
+  sign-windows:
+    name: Sign the Windows binary
+    needs: [check, build]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: ${{ startsWith(github.ref, 'refs/tags/bravos-cxg-v') && 'windows-signing' || '' }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SIGN: ${{ startsWith(github.ref, 'refs/tags/bravos-cxg-v') }}
+      FILE: dist/bravos-cxg-windows-amd64.exe
+      VERSION: ${{ needs.check.outputs.version }}
+      # @comment -- "SSL.com's own signing tool, pinned by its sha256 so a changed download is never given the credentials."
+      CODE_SIGN_TOOL_URL: https://github.com/SSLcom/CodeSignTool/releases/download/v1.3.0/CodeSignTool-v1.3.0-windows.zip
+      CODE_SIGN_TOOL_SHA256: e22094505decbe622afe5b0c27abc618ed2ba179bd94f3450490352399d5ef2a
+    outputs:
+      signed: ${{ steps.checked.outputs.signed }}
+      sha256: ${{ steps.checked.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bravos-cxg-windows-amd64
+          path: dist
+      - name: Fetch CodeSignTool
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'CodeSignTool.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'CodeSignTool'
+          Invoke-WebRequest -Uri $env:CODE_SIGN_TOOL_URL -OutFile $zip -MaximumRetryCount 3
+          $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:CODE_SIGN_TOOL_SHA256) { Write-Host "::error::CodeSignTool.zip is $got, not the pinned $env:CODE_SIGN_TOOL_SHA256"; exit 1 }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          if (-not (Get-ChildItem "$dir\jar\code_sign_tool-*.jar") -or -not (Get-ChildItem "$dir\jdk*\bin\java.exe")) { Write-Host "::error::CodeSignTool has no jar or no java"; exit 1 }
+          "CODE_SIGN_TOOL=$dir" >> $env:GITHUB_ENV
+          Write-Host "CodeSignTool $got"
+      - name: Sign
+        if: env.SIGN == 'true'
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: ./.github/scripts/sign-windows.ps1 -File $env:FILE
+      # On a tag the file must be signed by Bugb. Anywhere else it is the unsigned build, and
+      # the check must refuse it, which proves the check on every pull request that edits this.
+      - name: Check the signature
+        id: checked
+        run: |
+          & ./.github/scripts/check-windows-signature.ps1 -File $env:FILE
+          $passed = $LASTEXITCODE -eq 0
+          if ($env:SIGN -eq 'true') {
+            if (-not $passed) { Write-Host "::error::$env:FILE is not signed by Bugb, so nothing is published"; exit 1 }
+          } elseif ($passed) {
+            Write-Host "::error::the signature check passed an unsigned build, so it would pass anything"; exit 1
+          } else {
+            Write-Host "::notice::not a release tag, so the Windows binary is unsigned and the check refused it, as it should"
+          }
+          "signed=$($passed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash -LiteralPath $env:FILE -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          exit 0
+      - name: The signed binary reports its name and version
+        if: env.SIGN == 'true'
+        run: |
+          $out = & $env:FILE --version
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or -not "$out".StartsWith("bravos-cxg $env:VERSION")) { Write-Host "::error::expected 'bravos-cxg $env:VERSION ...', got '$out'"; exit 1 }
+      - name: Replace the build's artifact with the signed file
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bravos-cxg-windows-amd64
+          path: dist/bravos-cxg-windows-amd64.exe
+          overwrite: true
+          if-no-files-found: error
+
   # Checksums are made for every run, so a pull request shows exactly the file
   # the Bravos pin-bump would read.
   sums:
     name: Checksums
-    needs: build
+    needs: [build, sign-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
       - name: SHA256SUMS
+        env:
+          WINDOWS_SHA256: ${{ needs.sign-windows.outputs.sha256 }}
         run: |
           set -euo pipefail
           mkdir -p release
@@ -150,6 +241,12 @@ jobs:
           test "$(ls | wc -l)" -eq 5
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
+          # The Windows file summed is the one the signing job checked, not the build's.
+          got=$(sha256sum bravos-cxg-windows-amd64.exe | cut -d' ' -f1)
+          if [ -z "$WINDOWS_SHA256" ] || [ "$got" != "$WINDOWS_SHA256" ]; then
+            echo "::error::bravos-cxg-windows-amd64.exe is $got, not the file the signing job checked (${WINDOWS_SHA256:-none})"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: bravos-cxg-release
@@ -158,7 +255,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [check, sums]
+    needs: [check, sign-windows, sums]
     if: startsWith(github.ref, 'refs/tags/bravos-cxg-v')
     runs-on: ubuntu-latest
     permissions:
@@ -166,6 +263,14 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: The Windows binary is signed by Bugb
+        env:
+          SIGNED: ${{ needs.sign-windows.outputs.signed }}
+        run: |
+          if [ "$SIGNED" != true ]; then
+            echo "::error::the Windows binary is not signed by Bugb, so nothing is published"
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: bravos-cxg-release
