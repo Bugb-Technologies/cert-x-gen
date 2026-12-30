@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [bravos-cxg 2.3.1] - 2026-12-30
+
+The Windows binary is signed.
+
+### Changed (bravos-scan branch)
+
+- `bravos-cxg-windows-amd64.exe` is Authenticode-signed with Bugb's code signing
+  certificate, and a release is not published unless it is.
+
 ## [bravos-cxg 2.3.0] - 2026-12-24
 
 The retest of a fixed MCP tool can now end in a verdict.
