@@ -196,7 +196,7 @@ jobs:
           & ./.github/scripts/check-windows-signature.ps1 -File $env:FILE
           $passed = $LASTEXITCODE -eq 0
           if ($env:SIGN -eq 'true') {
-            if (-not $passed) { exit 1 }
+            if (-not $passed) { Write-Host "::error::$env:FILE is not signed by Bugb, so nothing is published"; exit 1 }
           } elseif ($passed) {
             Write-Host "::error::the signature check passed an unsigned build, so it would pass anything"; exit 1
           } else {
