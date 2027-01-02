@@ -226,7 +226,6 @@ A web target ignores these; `probe_contract` covers them on a `cli://` target.
 - A command line that `scan` rejects exits 2, the same number as "confirmed findings". No
   report is written.
 - The Electron file-read template is labelled `idor` and drives one identity, so cxg holds its
-  result as inconclusive on both apps; its end-to-end test expects confirmed and fails. Judging
-  injection-class tests is separate work.
+  result as inconclusive on both apps; its end-to-end test expects confirmed and fails.
 - `--passive` leaves every kit out, with no verdict record.
 - An unknown `--output-format` name, and an unknown key in a scope file, are ignored.
