@@ -1712,7 +1712,8 @@ pub fn attach_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
     let mut record = Map::new();
     // What the injection refutation reads of each poll (docs/verdict-record.md): the canary
     // kind, how long the poll waited, what it read, the control cxg sent to the same canary,
-    // and the requests that delivered the planted URL before it.
+    // the requests that delivered the planted URL before it, and whether this run has seen
+    // this target call the listener back.
     let poll_checks: Vec<Value> = polls
         .iter()
         .map(|o| {
@@ -1722,7 +1723,8 @@ pub fn attach_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
                 "interactions": o.get("interactions").and_then(Value::as_array).map_or(0, Vec::len),
                 "error": o.get("error").cloned().unwrap_or(json!("")),
                 "control": o.get("control").cloned().unwrap_or(Value::Null),
-                "delivered": o.get("delivered").cloned().unwrap_or(json!([]))})
+                "delivered": o.get("delivered").cloned().unwrap_or(json!([])),
+                "reached": o.get("reached").cloned().unwrap_or(Value::Bool(false))})
         })
         .collect();
     record.insert("source".into(), json!("cxg-oast-poll"));

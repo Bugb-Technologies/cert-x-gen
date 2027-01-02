@@ -23,6 +23,7 @@ fn rust_triage_matches_python_on_every_vector() {
     let mut unported_proofs = 0;
     let mut ported_proven = 0;
     let mut refuted_proven = std::collections::BTreeSet::new();
+    let mut held = std::collections::BTreeSet::new();
     for v in vectors {
         let ix = |i: usize| v[i].as_u64().unwrap() as usize;
         let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
@@ -85,9 +86,16 @@ fn rust_triage_matches_python_on_every_vector() {
         }
         // A proven refutation gets no tolerance in any class: the injection refutation
         // (docs/verdict-record.md) is ported whole, reason text included.
-        let refutation = want[0] == "refuted" && want[3] == "proven";
+        let refutation = (want[0] == "refuted" && want[3] == "proven")
+            || want[1]
+                .as_str()
+                .is_some_and(|r| r.contains("refutation is inconclusive: the"));
         if refutation && have == want {
-            refuted_proven.insert(v[1].as_str().unwrap().to_string());
+            if want[0] == "refuted" {
+                refuted_proven.insert(v[1].as_str().unwrap().to_string());
+            } else {
+                held.insert(v[1].as_str().unwrap().to_string());
+            }
         }
         if unported && !ported && !refutation {
             unported_proofs += 1;
@@ -117,6 +125,14 @@ fn rust_triage_matches_python_on_every_vector() {
         assert!(
             refuted_proven.contains(class),
             "no vector exercises the {class} injection refutation"
+        );
+    }
+    // An echo-only command-injection check, and a silent poll of a listener the target was
+    // not shown to reach, are held back with their reason in both runtimes.
+    for class in ["command_injection", "ssrf"] {
+        assert!(
+            held.contains(class),
+            "no vector exercises a held {class} refutation"
         );
     }
     // Shrinks as proofs are ported; it must never cover most of the vectors.

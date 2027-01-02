@@ -46,7 +46,7 @@ use kit::{Kit, ANONYMOUS_IDENTITY, NATIVE_CAPABILITIES};
 use policy::{budget_path, ResponseClassifier};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -248,6 +248,45 @@ pub fn resolve_http_url(target: &str, value: &str) -> String {
     };
     url.set_fragment(None);
     url.to_string()
+}
+
+/// `scheme://host:port`, the port always written: the origin a delivery went to, as
+/// `js_engine._origin_label` writes it.
+fn origin_label(url: &str) -> Option<String> {
+    origin(url).map(|(scheme, host, port)| format!("{scheme}://{host}:{port}"))
+}
+
+/// Marks each OAST poll of one dispatch with whether this target was shown to reach the
+/// listener: an origin a planted URL was delivered to, whose callback some poll of this run
+/// has read, this dispatch's included. `js_engine._mark_oast_reach` is the twin.
+// @comment -- "A control call proves the listener is live, not that the target can reach it; a flawed target that cannot reach the listener is silent too. So a silent poll refutes only where this run has seen a callback from the same target, and `reached` is the engine's record of that."
+fn mark_oast_reach(polls: &mut [Value], reached: &mut BTreeSet<String>) {
+    let is_poll = |o: &Value| {
+        !matches!(
+            o.get("kind").and_then(Value::as_str),
+            Some("redirect" | "reply")
+        )
+    };
+    let origins = |o: &Value| -> Vec<String> {
+        o.get("delivered")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.get("origin").and_then(Value::as_str).map(String::from))
+            .collect()
+    };
+    for o in polls.iter().filter(|o| is_poll(o)) {
+        if o.get("interactions")
+            .and_then(Value::as_array)
+            .is_some_and(|i| !i.is_empty())
+        {
+            reached.extend(origins(o));
+        }
+    }
+    for o in polls.iter_mut().filter(|o| is_poll(o)) {
+        let hit = origins(o).iter().any(|x| reached.contains(x));
+        o["reached"] = json!(hit);
+    }
 }
 
 fn origin(url: &str) -> Option<(String, String, u16)> {
@@ -653,6 +692,8 @@ struct Engine<'a> {
     oast_host: String,
     /// `JsEngine._oast_observations`: every poll and staged redirect.
     oast_observations: Vec<Value>,
+    /// The origins this run has seen a planted URL delivered to and called back from.
+    oast_reached: BTreeSet<String>,
     /// `JsEngine.scope`: the operator's bounds, consulted before every request.
     scope: scope_guard::ScopeGuard,
     /// Set when the guard halts the run; every later request is refused.
@@ -1624,7 +1665,7 @@ impl Engine<'_> {
         let metadata_keys: Vec<String> = merged
             .iter()
             .map(|(k, _)| k.clone())
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
         let want_ms = args
@@ -2851,6 +2892,52 @@ impl Engine<'_> {
         lo + n % (hi - lo + 1)
     }
 
+    /// The timing oracle's three arms, sampled `TIMING_SAMPLES` times: baseline (the benign
+    /// request), control (`__CXG_DELAY__` = 0) and inject (the engine's delay), decided by
+    /// `sqli_oracle::evaluate_timing`. Shared by `cxg.sqli.timing` and `cxg.oracle.delay`;
+    /// `Err` is the reason an arm could not be sampled, in the words of the oracle `name`d.
+    async fn timing_arms(
+        &mut self,
+        template: &str,
+        idx: usize,
+        (baseline, inject): (&Value, &Value),
+        name: &str,
+        answers: &mut Vec<Value>,
+        proof_request: &mut Value,
+    ) -> std::result::Result<Value, String> {
+        use sqli_oracle as so;
+        let mut arms: Map<String, Value> = so::TIMING_ARMS
+            .iter()
+            .map(|a| (a.to_string(), json!([])))
+            .collect();
+        for _ in 0..so::TIMING_SAMPLES {
+            for arm in so::TIMING_ARMS {
+                let concrete = match arm {
+                    so::ARM_BASELINE => self.sqli_concrete(baseline, &[]),
+                    so::ARM_CONTROL => self.sqli_concrete(inject, &[(so::DELAY_TOKEN, "0".into())]),
+                    _ => self.sqli_concrete(
+                        inject,
+                        &[(so::DELAY_TOKEN, format!("{:?}", so::TIMING_DELAY_SECONDS))],
+                    ),
+                };
+                if arm == so::ARM_INJECT {
+                    *proof_request = self.sqli_request(inject, &concrete.0, &concrete.1);
+                }
+                let (ms, _, _, answer) =
+                    self.sqli_issue(template, idx, concrete)
+                        .await
+                        .map_err(|why| {
+                            format!("the {name} oracle could not sample the {arm} arm: {why}")
+                        })?;
+                answers.push(with_arm(answer, arm));
+                if let Some(Value::Array(a)) = arms.get_mut(arm) {
+                    a.push(json!(ms));
+                }
+            }
+        }
+        Ok(so::evaluate_timing(&arms))
+    }
+
     /// `JsEngine._build_sqli_router`: the three SQL-injection oracles. Every request is
     /// issued and timed here; the decision is `sqli_oracle`'s, and every record is kept.
     async fn sqli(&mut self, template: &str, idx: usize, op: &str, args: &Value) -> Value {
@@ -2870,44 +2957,19 @@ impl Engine<'_> {
         let record = match op {
             "timing" => {
                 let (baseline, inject) = (spec("baseline"), spec("inject"));
-                let mut arms: Map<String, Value> = so::TIMING_ARMS
-                    .iter()
-                    .map(|a| (a.to_string(), json!([])))
-                    .collect();
-                let mut failed = None;
-                'samples: for _ in 0..so::TIMING_SAMPLES {
-                    for arm in so::TIMING_ARMS {
-                        let concrete = match arm {
-                            so::ARM_BASELINE => self.sqli_concrete(&baseline, &[]),
-                            so::ARM_CONTROL => {
-                                self.sqli_concrete(&inject, &[(so::DELAY_TOKEN, "0".into())])
-                            }
-                            _ => self.sqli_concrete(
-                                &inject,
-                                &[(so::DELAY_TOKEN, format!("{:?}", so::TIMING_DELAY_SECONDS))],
-                            ),
-                        };
-                        if arm == so::ARM_INJECT {
-                            proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
-                        }
-                        match self.sqli_issue(template, idx, concrete).await {
-                            Ok((ms, _, _, answer)) => {
-                                answers.push(with_arm(answer, arm));
-                                if let Some(Value::Array(a)) = arms.get_mut(arm) {
-                                    a.push(json!(ms));
-                                }
-                            }
-                            Err(why) => {
-                                failed = Some(
-                                    json!({"oracle": "time_blind", "observed": false, "unsupported": true,
-                                    "reason": format!("the timing oracle could not sample the {arm} arm: {why}")}),
-                                );
-                                break 'samples;
-                            }
-                        }
-                    }
-                }
-                failed.unwrap_or_else(|| so::evaluate_timing(&arms))
+                self.timing_arms(
+                    template,
+                    idx,
+                    (&baseline, &inject),
+                    "timing",
+                    &mut answers,
+                    &mut proof_request,
+                )
+                .await
+                .unwrap_or_else(|why| {
+                    json!({"oracle": "time_blind", "observed": false, "unsupported": true,
+                        "reason": why})
+                })
             }
             "extract" => {
                 let (inject, control) = (spec("inject"), spec("control"));
@@ -3134,10 +3196,13 @@ impl Engine<'_> {
             })
             .map(|o| {
                 json!({"arm": "delivery", "status": o.get("status").cloned().unwrap_or(json!(0)),
-                    "redirected": o.get("redirected").cloned().unwrap_or(Value::Bool(true)),
-                    "response_class": o.get("response_class").cloned().unwrap_or(json!("")),
-                    "rate_limited": o.get("rate_limited").cloned().unwrap_or(Value::Bool(true)),
-                    "identity": o.get("profile").cloned().unwrap_or(Value::Null)})
+                "redirected": o.get("redirected").cloned().unwrap_or(Value::Bool(true)),
+                "response_class": o.get("response_class").cloned().unwrap_or(json!("")),
+                "rate_limited": o.get("rate_limited").cloned().unwrap_or(Value::Bool(true)),
+                "identity": o.get("profile").cloned().unwrap_or(Value::Null),
+                "origin": o.get("url").and_then(Value::as_str).map_or(Value::Null, |u| {
+                    origin_label(u).map_or(Value::Null, Value::from)
+                })})
             })
             .collect()
     }
@@ -4781,6 +4846,26 @@ impl Engine<'_> {
                 };
                 (co::MARKER_KEY, record)
             }
+            // Command injection read by time, not output: the timing arms under a key of their
+            // own, so a delay that fires never relabels the finding as SQL injection.
+            "delay" => {
+                let (baseline, inject) = (spec("baseline"), spec("inject"));
+                let mut record = self
+                    .timing_arms(
+                        template,
+                        idx,
+                        (&baseline, &inject),
+                        "delay",
+                        &mut answers,
+                        &mut proof_request,
+                    )
+                    .await
+                    .unwrap_or_else(
+                        |why| json!({"observed": false, "unsupported": true, "reason": why}),
+                    );
+                record["oracle"] = json!(co::DELAY_CHANNEL);
+                (co::DELAY_KEY, record)
+            }
             "content" => {
                 let concrete = self.sqli_concrete(&spec("control"), &[]);
                 let record = match self.oracle_issue(template, idx, concrete, -1).await {
@@ -5083,12 +5168,12 @@ impl Engine<'_> {
             }
             other => {
                 return Ok(
-                    json!({"error": format!("unknown oracle operation {} (expected marker, content, redirect, cors, massAssign, userEnum, ipHeader, bizLogic or excludedRecords)", triage::py_repr(other))}),
+                    json!({"error": format!("unknown oracle operation {} (expected marker, delay, content, redirect, cors, massAssign, userEnum, ipHeader, bizLogic or excludedRecords)", triage::py_repr(other))}),
                 )
             }
         };
         let mut record = record;
-        if key == co::MARKER_KEY || key == co::CONTENT_KEY {
+        if key == co::MARKER_KEY || key == co::CONTENT_KEY || key == co::DELAY_KEY {
             record["answers"] = json!(answers);
         }
         self.class_oracle_observations
@@ -5676,6 +5761,7 @@ pub async fn run(run: &NativeRun) -> Result<(i32, String)> {
         oast: None,
         oast_host: String::new(),
         oast_observations: Vec::new(),
+        oast_reached: BTreeSet::new(),
         scope: guard,
         hard_kill: None,
         program_home: None,
@@ -6370,7 +6456,8 @@ async fn dispatch(
             let race_seen: Vec<Value> = engine.race_observations[race_mark..].to_vec();
             let race_readback_seen: Vec<Value> =
                 engine.race_readbacks[race_readback_mark..].to_vec();
-            let oast_seen: Vec<Value> = engine.oast_observations[oast_mark..].to_vec();
+            let mut oast_seen: Vec<Value> = engine.oast_observations[oast_mark..].to_vec();
+            mark_oast_reach(&mut oast_seen, &mut engine.oast_reached);
             let process_seen: Vec<Value> = engine.process_observations[process_mark..].to_vec();
             let file_seen: Vec<Value> = engine.file_observations[file_mark..].to_vec();
             let stored_secret =
@@ -6638,7 +6725,9 @@ async fn dispatch(
                 f.insert("model_vuln_class".into(), model_vuln_class.clone());
                 f.insert("vuln_class".into(), json!(vuln_class));
                 // @comment -- "An injection refutation rests on the sessions that sent the check's requests. Each signed-in one must be proven live again after the test, so an app that signed the tester out (even one whose sign-in page answers 200) cannot read as fixed."
-                if let Some(found) = triage::injection_refutation(&f, &refusal_statuses) {
+                if let Some(found) = triage::injection_refutation(&f, &refusal_statuses)
+                    .filter(|found| found.held.is_none())
+                {
                     for name in &found.identities {
                         if !engine.live_after_test(name).await && !liveness.contains(name) {
                             liveness.push(name.clone());

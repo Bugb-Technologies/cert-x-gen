@@ -210,22 +210,31 @@ the input from a filter in front of the app. Such a test stays `inconclusive` (`
 Each record of the check keeps what the engine saw of every request it sent, under
 `answers` (`arm`, `status`, `redirected`, `response_class`, `rate_limited`, `identity`).
 Each OAST poll is kept under `oast.poll_checks`: its label, the canary kind, how long it
-waited, how many callbacks it read, the control call and the requests that delivered the
-planted URL.
+waited, how many callbacks it read, the control call, the requests that delivered the
+planted URL (each with the origin it went to), and `reached`.
+
+**`reached`: the target was shown to reach the listener.** A control call proves cxg's
+listener is live, not that this target can reach it. A flawed target whose outbound traffic
+is blocked is silent too. So a silent poll counts only when `reached` is true: earlier in
+this run, or in this same test, cxg read a callback for a planted URL it had delivered to
+the same origin. The callback may come from any test in the run, such as an open SSRF
+elsewhere or a feature that fetches URLs on purpose. Tests run in file-name order, so that
+test must sort before the retest. cxg does not yet take this proof from a
+record outside the run. Without it, the poll is inconclusive with that reason.
 
 | Class | The check | Silent means | Also needed |
 |---|---|---|---|
 | SQL injection | At least one engine SQL-injection oracle (`cxg.sqli` timing, extract or boolean). Every one the test ran counts. | Timing: no separation, and the injected arm's median is less than the required margin above the baseline. Extract: the database-computed marker is absent. Boolean: each arm is stable across at least 2 samples and the two arms do not differ. | |
-| Command injection | At least one engine marker-echo oracle (`cxg.oracle.marker`) that is not the SSTI channel. | The engine's arithmetic product is absent from the injection response. | |
-| SSRF | At least one poll of cxg's own listener for the planted label. A content-readback oracle (`cxg.oracle.content`) alone never refutes SSRF, because a fetcher may not read files or reach cloud metadata even when it is open to SSRF. | No callback for the label in a wait of at least 2 seconds. | The planted URL reached the app in a request the engine saw answered normally before the poll. In the same poll, cxg called a control label on the same listener and read it back, so the listener was proven live. The canary must be cxg's own listener (automatic or `--oast-listener`). An interactsh or external canary cannot show cxg's own control, so it never refutes. Any content-readback record must be silent too. |
+| Command injection | At least one engine marker-echo oracle (`cxg.oracle.marker`) that is not the SSTI channel, and beside it a check that does not depend on output: the delay oracle (`cxg.oracle.delay`), or a poll of cxg's listener with `reached`. | Echo: the engine's arithmetic product is absent from the injection response. Delay: as SQL-injection timing, with `__CXG_DELAY__` in the command (for example `;sleep __CXG_DELAY__`). Poll: as for SSRF. | The echo reads only what the command printed, so code that runs the command and hides its output is silent to it. With the echo alone the test is `inconclusive` (`unproven`) and says so. A delay that fires stops the refutation. It does not, on its own, confirm the flaw. |
+| SSRF | At least one poll of cxg's own listener for the planted label. A content-readback oracle (`cxg.oracle.content`) alone never refutes SSRF, because a fetcher may not read files or reach cloud metadata even when it is open to SSRF. | No callback for the label in a wait of at least 2 seconds. | The planted URL reached the app in a request the engine saw answered normally before the poll. In the same poll, cxg called a control label on the same listener and read it back, so the listener was proven live. The poll has `reached`: this target was shown to reach the listener. Otherwise the test is `inconclusive` (`unproven`) and says so. The canary must be cxg's own listener (automatic or `--oast-listener`). An interactsh or external canary cannot show cxg's own control, so it never refutes. Any content-readback record must be silent too. |
 | XSS | At least one `cxg.page.probeXss` GET whose URL carries `__CXG_XSS__`, where the engine puts its own marker. The Python engine runs it, in a browser. When cxg chooses the engine, a kit that uses `cxg.page` goes to the Python engine. | No dialog, sentinel call or console line carrying the marker while the page was watched. The marker came back in the page, but no query value that carried it came back as sent. | A POST probe, or a kit that chose its own marker, never refutes. |
 
 Across all classes:
 
 - Every record of the check must be silent and answered normally. One record that fired,
   could not run or was refused stops the refutation.
-- If the test also polled an OAST canary, every poll must meet the SSRF rule. A callback
-  would have proven the flaw.
+- If the test also polled an OAST canary, every poll must meet the SSRF rule, `reached`
+  included. A callback would have proven the flaw.
 - **Sessions.** Each signed-in identity that sent the check's requests must be proven live
   by its liveness check. It is checked at the start of the run and again after the test.
   An app that signs the tester out therefore never gives `refuted`, even when its sign-in
@@ -236,13 +245,28 @@ Across all classes:
 The `triage` reason names the class and the statuses the app answered with. The
 `exchange_ref` lines hold every request the check sent and its control.
 
-**What `refuted` does not claim.** It says that the payload this test sends, at the place
-the test names, was answered and handled as data on this commit. It does not say that the
-parameter is safe from every payload. It also does not check, by itself, that the same
-test showed the flaw on an earlier commit. A reader pairs the two results by
-`kit_sha256` and `finding_id`. A test whose payload never fit the sink (a wrong quote
-style, a database dialect whose delay function differs) is silent on flawed code too. Only
-that pairing shows the check fires where the flaw is.
+**`refuted` means "this test did not show the flaw", never "fixed".** It says that the
+payload this test sends, at the place the test names, was answered and handled as data on
+this commit. It does not say that the code is fixed or that the parameter is safe from every
+payload. It also does not check, by itself, that the same test showed the flaw on an earlier
+commit. A reader pairs the two results by `kit_sha256` and `finding_id`. A test whose
+payload never fit the sink (a wrong quote style, a database dialect whose delay function
+differs) is silent on flawed code too. Only that pairing shows the check fires where the
+flaw is.
+
+**What this costs in practice.**
+
+- A **command-injection** test refutes only if its kit also runs `cxg.oracle.delay`, or a
+  callback check the SSRF rule accepts.
+- An **SSRF** retest refutes only in a run that shows this target reaching cxg's listener.
+  A run that holds only the retest of a fixed endpoint never shows that, because the fix
+  stops the one callback the run would have seen. Such a retest refutes only when the same
+  run also has one of these:
+  - a test whose planted URL this target does fetch, such as a feature that fetches URLs by
+    design;
+  - another SSRF that is still open.
+
+  Otherwise the retest stays `inconclusive`, with the reason.
 
 ## Evidence
 

@@ -2057,6 +2057,9 @@ pub struct InjectionRefutation {
     pub reason: String,
     /// Identities that sent the check's requests, for the engine to prove live.
     pub identities: Vec<String>,
+    /// Set when the check was armed, answered normally and silent, yet cannot refute: why,
+    /// and the reason kind. Triage then gives an unproven result with it, never `refuted`.
+    pub held: Option<(String, &'static str)>,
 }
 
 fn stamp_records(ev: &Map<String, Value>, key: &str) -> Vec<Value> {
@@ -2172,6 +2175,7 @@ fn poll_silent(check: &Value) -> bool {
         && o.get("control")
             .and_then(Value::as_object)
             .is_some_and(|c| is_true(c, "received"))
+        && o.get("reached").is_some_and(Value::is_boolean)
 }
 
 /// `_oast_polls`: the silent polls cxg stamped, `Some([])` when none, `None` when one was
@@ -2252,15 +2256,25 @@ pub fn injection_refutation(
             )
         }
         "command_injection" => {
-            let records = stamp_records(ev, super::class_oracle::MARKER_KEY);
-            if records.is_empty() || !records.iter().all(marker_silent) {
+            let echoes = stamp_records(ev, super::class_oracle::MARKER_KEY);
+            let delays = stamp_records(ev, super::class_oracle::DELAY_KEY);
+            if echoes.is_empty() || !echoes.iter().all(marker_silent) {
                 return None;
             }
-            (
-                records,
-                "the command sink did not compute the engine's arithmetic marker".to_string(),
-                "command-injection",
-            )
+            if !delays.iter().all(|r| sqli_silent("_cxg_sqli_timing", r)) {
+                return None;
+            }
+            let mut detail =
+                "the command sink did not compute the engine's arithmetic marker".to_string();
+            if !delays.is_empty() {
+                detail += ", and the delay oracle saw no injected delay against its control";
+            }
+            if !polls.is_empty() {
+                detail += ", and no callback reached cxg's listener";
+            }
+            let mut records = echoes;
+            records.extend(delays);
+            (records, detail, "command-injection")
         }
         "ssrf" => {
             let records = stamp_records(ev, super::class_oracle::CONTENT_KEY);
@@ -2303,11 +2317,39 @@ pub fn injection_refutation(
         .collect();
     identities.sort();
     identities.dedup();
+    let held = |reason: String, kind: &'static str| {
+        Some(InjectionRefutation {
+            reason: String::new(),
+            identities: identities.clone(),
+            held: Some((reason, kind)),
+        })
+    };
+    // @comment -- "A control call proves cxg's listener is live, not that this target can reach it, and a flawed target that cannot reach it is silent too: a silent poll counts only where this run saw this target call the listener back."
+    if polls
+        .iter()
+        .any(|c| c.get("reached") != Some(&Value::Bool(true)))
+    {
+        return held(
+            format!("{label} refutation is inconclusive: the check was armed, answered normally and silent, but this run never saw this target call cxg's listener back, so a flawed target that cannot reach the listener would be silent too"),
+            "environment",
+        );
+    }
+    // @comment -- "The echo reads only what the command printed. Code that still runs the command and hides its output is silent to it, so command injection refutes only beside a check that does not depend on output: a time delay against a control, or a callback to a listener this target reaches."
+    if vc == "command_injection"
+        && stamp_records(ev, super::class_oracle::DELAY_KEY).is_empty()
+        && polls.is_empty()
+    {
+        return held(
+            "command-injection refutation is inconclusive: the echo check was armed, answered normally and silent, but no check that does not depend on output was armed (cxg.oracle.delay, or a callback to a listener this target was shown to reach), so code that runs the command and hides its output is not ruled out".into(),
+            "payload",
+        );
+    }
     Some(InjectionRefutation {
         reason: format!(
             "engine observed the {label} check armed and silent: {detail}; every request of the check was answered {status} with no redirect, so the payload was handled as data"
         ),
         identities,
+        held: None,
     })
 }
 
@@ -2385,9 +2427,21 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
         && !filtered
         && !(verdict.kind == "confirmed" && verdict.proof_status == ProofStatus::Proven)
     {
-        if let Some(found) = injection_refutation(finding, &ctx.refusal_statuses) {
-            verdict = Verdict::new("refuted", found.reason, "payload").proven();
-            injected = true;
+        // A held result is unproven and, like a refutation, is not overridden by a kit's
+        // assertions: they could otherwise refute what this rule holds back.
+        match injection_refutation(finding, &ctx.refusal_statuses) {
+            Some(InjectionRefutation {
+                held: Some((reason, kind)),
+                ..
+            }) => {
+                verdict = Verdict::new("ambiguous", reason, kind);
+                injected = true;
+            }
+            Some(found) => {
+                verdict = Verdict::new("refuted", found.reason, "payload").proven();
+                injected = true;
+            }
+            None => {}
         }
     }
     // @comment -- "A kit's assertions decide only where no engine oracle already did (no anonymous-read verdict, no routed proof, no filtered-list verdict). Their verdict rests on engine-observed traffic, so it is proven; an assertion that did not hold leaves the finding ambiguous with the reason."

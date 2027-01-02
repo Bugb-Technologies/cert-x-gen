@@ -457,7 +457,7 @@ const cxg = {
     extract: function (args) { return sendSqli('extract', args, arguments.length); },
     boolean: function (args) { return sendSqli('boolean', args, arguments.length); },
   },
-  oracle: Object.fromEntries(['marker', 'content', 'redirect', 'cors', 'massAssign',
+  oracle: Object.fromEntries(['marker', 'delay', 'content', 'redirect', 'cors', 'massAssign',
     'userEnum', 'ipHeader', 'bizLogic', 'excludedRecords'].map((op) => [op, sendOracle(op)])),
   race: (requests, opts) => sendRace(null, requests, opts),
   raceAs: (idx, requests, opts) => sendRace(idx, requests, opts),

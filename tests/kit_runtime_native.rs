@@ -1526,7 +1526,8 @@ fn verdicts(report: &Value) -> std::collections::BTreeMap<String, String> {
 /// D15's flip gate: with `CXG_DIFF_PYTHON` naming a Python that has the pentest
 /// requirements (and Chromium for playwright), the same kits run under the Python engine
 /// and every verdict must match the native run's. `expected` names the entries where the
-/// two runtimes deliberately differ, each with the reason. Skipped when unset.
+/// two runtimes deliberately differ, each with the reason. Skipped when unset. Returns the
+/// Python engine's session directory when it ran.
 #[allow(clippy::too_many_arguments)]
 fn agrees_with_python(
     home: &std::path::Path,
@@ -1537,10 +1538,10 @@ fn agrees_with_python(
     extra: &[&str],
     native: &Value,
     expected: &[(&str, &str)],
-) {
+) -> Option<std::path::PathBuf> {
     let Ok(python) = std::env::var("CXG_DIFF_PYTHON") else {
         eprintln!("differential skipped: CXG_DIFF_PYTHON is not set");
-        return;
+        return None;
     };
     let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
         .current_dir(home)
@@ -1622,6 +1623,7 @@ fn agrees_with_python(
         disagreements.join("\n"),
         session.display()
     );
+    Some(session)
 }
 
 /// Run the native engine once over `kits` with `extra` arguments; returns the process
@@ -5319,14 +5321,25 @@ fn serve_fix(signs_out: bool) -> u16 {
                         out.store(true, std::sync::atomic::Ordering::SeqCst);
                         (200, "rows: 0".into())
                     }
-                    // Command injection: the flawed route hands the host to a shell; the
-                    // fixed one passes it as one argument and names it back unresolved.
-                    "/ping" => {
+                    // Command injection: the flawed route hands the host to a shell, which
+                    // runs `sleep` and prints what `echo` computes; the hidden one runs the
+                    // same shell and prints none of its output; the fixed one passes the host
+                    // as one argument and names it back unresolved.
+                    "/ping" | "/ping-hidden" => {
+                        if let Some(secs) = value
+                            .split_once(";sleep ")
+                            .and_then(|(_, s)| s.trim().parse::<f64>().ok())
+                        {
+                            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+                        }
                         let product = value.split_once(";echo ").and_then(|(_, e)| {
                             let (a, b) = e.split_once('*')?;
                             Some(a.trim().parse::<u128>().ok()? * b.trim().parse::<u128>().ok()?)
                         });
-                        let tail = product.map(|p| format!("\n{p}")).unwrap_or_default();
+                        let tail = product
+                            .filter(|_| route == "/ping")
+                            .map(|p| format!("\n{p}"))
+                            .unwrap_or_default();
                         (200, format!("PING ok{tail}"))
                     }
                     "/ping-fixed" => (200, format!("ping: {value}: Name or service not known")),
@@ -5345,6 +5358,9 @@ fn serve_fix(signs_out: bool) -> u16 {
                         (200, "{\"fetched\":true}".into())
                     }
                     "/fetch-fixed" => (200, "{\"error\":\"destination not allowed\"}".into()),
+                    // Flawed, but its egress is blocked: it would fetch any URL, and nothing
+                    // it is given ever leaves.
+                    "/fetch-noegress" => (200, "{\"fetched\":true}".into()),
                     "/fetch-reject" => (400, "{\"error\":\"destination not allowed\"}".into()),
                     _ => (404, "{}".into()),
                 };
@@ -5379,11 +5395,22 @@ fn sql_check(route: &str) -> String {
     format!("return (await cxg.sqli.boolean({{inject: {{path: '{route}?f=__CXG_COND__'}}}})).observed === true;")
 }
 
-fn command_check(route: &str) -> String {
+/// The echo check, and with `delay` the time-delay check beside it, which reads no output.
+fn command_check(route: &str, delay: bool) -> String {
+    let timed = if delay {
+        format!(
+            "const slow = encodeURIComponent('127.0.0.1;sleep __CXG_DELAY__'); \
+             const delay = await cxg.oracle.delay({{baseline: {{path: '{route}?host=127.0.0.1'}}, \
+             inject: {{path: '{route}?host=' + slow}}}}); "
+        )
+    } else {
+        "const delay = {observed: false}; ".into()
+    };
     format!(
         "const host = encodeURIComponent('127.0.0.1;echo __CXG_A__*__CXG_B__'); \
-         return (await cxg.oracle.marker({{inject: {{path: '{route}?host=' + host}}, \
-         control: {{path: '{route}?host=127.0.0.1'}}, channel: 'command_echo'}})).observed === true;"
+         const echo = await cxg.oracle.marker({{inject: {{path: '{route}?host=' + host}}, \
+         control: {{path: '{route}?host=127.0.0.1'}}, channel: 'command_echo'}}); \
+         {timed}return echo.observed === true || delay.observed === true;"
     )
 }
 
@@ -5456,20 +5483,34 @@ fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
             "cmd-flawed",
             "command_injection",
             "/ping",
-            command_check("/ping"),
+            command_check("/ping", true),
         ),
         (
             "cmd-fixed",
             "command_injection",
             "/ping-fixed",
-            command_check("/ping-fixed"),
+            command_check("/ping-fixed", true),
+        ),
+        (
+            "cmd-hidden",
+            "command_injection",
+            "/ping-hidden",
+            command_check("/ping-hidden", true),
+        ),
+        (
+            "cmd-echo-only",
+            "command_injection",
+            "/ping-fixed",
+            command_check("/ping-fixed", false),
         ),
         (
             "cmd-waf",
             "command_injection",
             "/items-waf",
-            command_check("/items-waf"),
+            command_check("/items-waf", true),
         ),
+        // Kits run in file-name order, so the flawed route's callback, which shows this
+        // target reaches cxg's listener, is read before the fixed route's retest polls.
         (
             "ssrf-flawed",
             "ssrf",
@@ -5477,7 +5518,7 @@ fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
             ssrf_check("/fetch", "ssrf-1", true),
         ),
         (
-            "ssrf-fixed",
+            "ssrf-retest",
             "ssrf",
             "/fetch-fixed",
             ssrf_check("/fetch-fixed", "ssrf-2", true),
@@ -5522,7 +5563,7 @@ fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
     for (id, label) in [
         ("sql-fixed", "SQL-injection"),
         ("cmd-fixed", "command-injection"),
-        ("ssrf-fixed", "SSRF"),
+        ("ssrf-retest", "SSRF"),
     ] {
         let (v, r) = verdict(id);
         assert_eq!(v, "refuted", "{id}: {r:#}");
@@ -5540,6 +5581,8 @@ fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
         "sql-busy",
         "sql-down",
         "sql-unarmed",
+        "cmd-hidden",
+        "cmd-echo-only",
         "cmd-waf",
         "ssrf-reject",
         "ssrf-unarmed",
@@ -5547,11 +5590,106 @@ fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
         let (v, r) = verdict(id);
         assert_ne!(v, "refuted", "{id}: {r:#}");
     }
+    // Code that runs the command and hides its output: the echo is silent, the delay fires.
+    let hidden = finding(&report, "cmd-hidden");
+    assert_eq!(
+        hidden["evidence"]["_cxg_delay_oracle"][0]["observed"], true,
+        "{hidden:#}"
+    );
+    assert_eq!(
+        hidden["evidence"]["_cxg_marker_oracle"][0]["observed"], false,
+        "{hidden:#}"
+    );
+    // The echo alone is silent on the fixed route, and says why it cannot refute.
+    let (v, echo) = verdict("cmd-echo-only");
+    assert_eq!(
+        (v.as_str(), &echo["cause"]),
+        ("inconclusive", &"unproven".into())
+    );
+    assert!(echo["reason"]
+        .as_str()
+        .unwrap()
+        .contains("no check that does not depend on output was armed"));
     // The SSRF refutation rests on a control call cxg made to its own listener.
     let audit = audit_rows(&session);
+    runs_in_file_order(&audit);
     assert!(audit
         .iter()
-        .any(|row| row["method"] == "OAST_CONTROL" && row["template_id"] == "ssrf-fixed"));
+        .any(|row| row["method"] == "OAST_CONTROL" && row["template_id"] == "ssrf-retest"));
+    if let Some(python) = agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &listener,
+        &report,
+        &[],
+    ) {
+        runs_in_file_order(&audit_rows(&python));
+    }
+}
+
+/// Scan hands a pack over in file-name order and each engine runs it in that order, past
+/// the tenth test too: what ran earlier decides whether a silent callback check can refute.
+fn runs_in_file_order(audit: &[Value]) {
+    let mut ran: Vec<&str> = Vec::new();
+    for id in audit.iter().filter_map(|row| row["template_id"].as_str()) {
+        if !id.is_empty() && !ran.contains(&id) {
+            ran.push(id);
+        }
+    }
+    let mut sorted = ran.clone();
+    sorted.sort();
+    assert!(ran.len() > 10, "{ran:?}");
+    assert_eq!(ran, sorted);
+}
+
+/// A target this run never saw call cxg's listener back: the flawed route whose egress is
+/// blocked and the fixed route are equally silent, so neither is refuted. This is also why
+/// an SSRF retest refutes only in a run that shows the target reaching the listener.
+#[test]
+fn a_target_not_shown_to_reach_the_listener_is_not_refuted() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let target = format!("http://127.0.0.1:{}", serve_fix(false));
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    for (id, route, label) in [
+        ("ssrf-noegress", "/fetch-noegress", "ssrf-5"),
+        ("ssrf-fixed-alone", "/fetch-fixed", "ssrf-6"),
+    ] {
+        fs::write(
+            kits.join(format!("{id}.js")),
+            fix_kit(id, "ssrf", route, &ssrf_check(route, label, true)),
+        )
+        .unwrap();
+    }
+    stamp(&kits);
+    let listener = ["--oast-listener", "127.0.0.1"];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &listener);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    for id in ["ssrf-noegress", "ssrf-fixed-alone"] {
+        let r = &records[id];
+        assert_eq!(
+            (&r["verdict"], &r["cause"]),
+            (&"inconclusive".into(), &"unproven".into()),
+            "{id}: {r:#}"
+        );
+        assert!(r["reason"]
+            .as_str()
+            .unwrap()
+            .contains("never saw this target call cxg's listener back"));
+    }
     agrees_with_python(
         home.path(),
         &target,

@@ -102,7 +102,7 @@ CONTENT_SILENT = dict(co.evaluate_content_readback("no", "no", signature=r"root:
                                                    request_fingerprint=""), answers=OK2)
 POLL = {"label": "ssrf-1", "canary": "listener", "waited_s": 3.0, "interactions": 0, "error": "",
         "control": {"label": "cxgctl-1", "sent": True, "received": True},
-        "delivered": [ans(arm="delivery")]}
+        "delivered": [ans(arm="delivery")], "reached": True}
 
 
 def oast(*checks, **kw):
@@ -111,6 +111,12 @@ def oast(*checks, **kw):
             "poll_checks": list(checks), **kw}
 
 
+# The command-injection delay oracle: the SQL timing decision under its own key.
+DELAY_SILENT = dict(TIMING_NO, oracle="command_delay",
+                    answers=[ans(arm=a) for a in ("baseline", "control", "inject")])
+DELAY_FIRED = dict(so.evaluate_timing({"baseline": FAST, "control": FAST, "inject": SLOW}),
+                   oracle="command_delay",
+                   answers=[ans(arm=a) for a in ("baseline", "control", "inject")])
 XSS_SILENT = {"executed": False, "via": "", "marker": "cxgx1234567890", "engine_marker": True,
               "marker_in_response": True, "verbatim_in_response": False, "carriers": 1,
               "answers": [ans()], "request": {"url": "http://t/x?q=y", "method": "GET"}}
@@ -128,6 +134,14 @@ evidences += [
     {"outcome": "refuted", "status": 403, "_cxg_sqli_boolean": [BOOL_SILENT]},
     {"outcome": "unevaluated", "_cxg_sqli_boolean": [BOOL_SILENT]},
     {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT]},
+    {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT], "_cxg_delay_oracle": [DELAY_SILENT]},
+    {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT], "_cxg_delay_oracle": [DELAY_FIRED]},
+    {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT],
+     "_cxg_delay_oracle": [dict(DELAY_SILENT, answers=[ans(), ans(403)])]},
+    {"outcome": "refuted", "_cxg_delay_oracle": [DELAY_SILENT]},
+    {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT], "oast": oast(POLL)},
+    {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT],
+     "oast": oast(dict(POLL, reached=False))},
     {"outcome": "refuted", "_cxg_marker_oracle": [dict(MARKER_SILENT, oracle="ssti_eval")]},
     {"outcome": "refuted", "_cxg_marker_oracle": [dict(MARKER_SILENT, present_under_injection=True)]},
     {"outcome": "refuted", "_cxg_marker_oracle": [MARKER_SILENT],
@@ -137,6 +151,9 @@ evidences += [
     {"outcome": "refuted", "oast": oast(dict(POLL, control={"received": False}))},
     {"outcome": "refuted", "oast": oast(dict(POLL, waited_s=1.0))},
     {"outcome": "refuted", "oast": oast(dict(POLL, delivered=[]))},
+    {"outcome": "refuted", "oast": oast(dict(POLL, reached=False))},
+    {"outcome": "refuted", "oast": oast({k: v for k, v in POLL.items() if k != "reached"})},
+    {"outcome": "refuted", "_cxg_sqli_boolean": [BOOL_SILENT], "oast": oast(dict(POLL, reached=False))},
     {"outcome": "refuted", "oast": oast(POLL, interaction_count=1)},
     {"outcome": "refuted", "oast": oast(POLL, polls=2)},
     {"outcome": "refuted", "_cxg_content_oracle": [CONTENT_SILENT]},
