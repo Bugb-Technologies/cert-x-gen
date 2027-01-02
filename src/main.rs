@@ -1245,7 +1245,9 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         .map(str::to_string)
         .collect();
     job.context.auth_dir = args.probe_inputs.auth_dir.clone();
-    job.context.egress_proxy = scope_route.as_ref().map(|route| route.url());
+    // The route's address, or else the operator's own --proxy: the route is off when one is
+    // set, and a code template given no proxy variables would connect to the target directly.
+    job.context.egress_proxy = config.network.proxy.clone();
 
     tracing::info!(
         "Scan job created: {} targets × {} templates = {} total checks",

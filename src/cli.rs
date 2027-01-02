@@ -2774,6 +2774,7 @@ pub enum LanguageArg {
     /// Shell/Bash script templates
     Shell,
     /// JavaScript/Node.js templates
+    #[value(alias = "javascript")]
     JavaScript,
     /// C compiled templates
     C,

@@ -2373,7 +2373,8 @@ fn a_program_target_is_proven_by_what_cxg_saw_it_do() {
     assert!(audit
         .iter()
         .filter(|r| r["_event"] == "cli_run")
-        .all(|r| r["program"] == json_path(&app)));
+        // cxg runs the resolved file, which on macOS is under /private.
+        .all(|r| r["program"] == json_path(&app.canonicalize().unwrap())));
 }
 
 fn json_path(p: &std::path::Path) -> Value {

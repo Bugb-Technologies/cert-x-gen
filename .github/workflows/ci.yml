@@ -108,6 +108,14 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest -v
         working-directory: pentest
+      # The scan table's Python-engine rows need Chromium, which the Rust job's
+      # runner image cannot install, so they run here.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --test scan_matrix
+        env:
+          CXG_TEST_REQUIRE_PYTHON_ENGINE: "1"
+          CXG_PYTHON: python
 
   # Python 3.13 covers pull requests; 3.12 remains a merge-only compatibility
   # check. Keep it standalone so the skipped coverage is visible on each PR.

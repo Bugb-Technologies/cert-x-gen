@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [docs/scan-matrix.md](docs/scan-matrix.md): what every `scan` flag and target kind does on a
+  flawed and a fixed target, and the test that runs it.
+
+### Fixed
+
+- `--ci` and `CXG_CI=1` now refuse an auth store other users can read when the native kit
+  runtime, the default, runs the kits.
+- `--proxy` reaches code detection templates too; they connected to the target directly.
+- `--exclude-templates` reads `*` and `?`, and an empty entry no longer excludes everything.
+- `--template-language javascript` is accepted.
+- Host and configuration findings carry their check's name instead of `probe`.
+- The Python engine refuses with a reason, not a traceback, on an unreadable `--creds-file` or
+  a missing Chromium, and a refused option's reason reaches the scan report.
+
 ## [bravos-cxg 2.3.1] - 2026-12-30
 
 The Windows binary is signed.

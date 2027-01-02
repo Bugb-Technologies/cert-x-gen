@@ -47,6 +47,7 @@ pub async fn execute(
         }
     }
     let duplicated = |id: &str| sources.iter().filter(|(other, _)| other == id).count() > 1;
+    let shared_store = shared_auth_store(args);
     if let Err(error) = fs::create_dir_all(&inputs) {
         for (id, path) in &sources {
             refused.push(json!({"template": id, "path": path, "reason": error.to_string()}));
@@ -174,6 +175,15 @@ pub async fn execute(
                 }
             };
             if mappings.is_empty() {
+                continue;
+            }
+            if let Some(reason) = &shared_store {
+                for (id, path) in &sources {
+                    refused.push(
+                        json!({"template": id, "path": path, "target": target, "reason": reason}),
+                    );
+                }
+                exit = 4;
                 continue;
             }
             let session = root.join(format!("engine-{}-{index}", results.scan_id));
@@ -586,6 +596,38 @@ pub async fn execute(
     Ok(exit)
 }
 
+// @comment -- "--ci (or CXG_CI=1) refuses an auth store other users can reach before either engine reads a saved session: the Python engine has this check and the native runtime, the default, never passed through it. Same rule as pentest/auth.py; Windows keeps access in ACLs and is not checked."
+fn shared_auth_store(args: &cli::ScanArgs) -> Option<String> {
+    let run = args.probe_run.as_deref();
+    let ci = run.is_some_and(|r| r.ci)
+        || std::env::var("CXG_CI").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+    let reads_credentials = !args.probe_inputs.auth.trim().is_empty()
+        || run.is_some_and(|r| r.interactive_auth > 0 || r.creds_file.is_some());
+    if !(ci && reads_credentials) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let store = cert_x_gen::auth::AuthStore::new(args.probe_inputs.auth_dir.clone());
+        let mode = fs::metadata(store.dir()).ok()?.permissions().mode();
+        (mode & 0o007 != 0).then(|| {
+            let dir = store.dir().display();
+            format!(
+                "auth dir {dir} is world-accessible (mode {:o}); a saved session is a credential. Run `chmod 700 {dir}` and retry, or run without CI mode to override.",
+                mode & 0o777
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 fn audited_http_requests(path: &std::path::Path) -> usize {
     fs::read_to_string(path)
         .unwrap_or_default()
@@ -787,11 +829,10 @@ fn engine_finding(target: &str, finding: &Value) -> Finding {
     };
     let mut converted = Finding::new(
         target.to_string(),
-        finding
-            .get("template_id")
-            .or_else(|| finding.get("hypothesis_id"))
-            .or_else(|| finding.get("id"))
-            .and_then(Value::as_str)
+        // A configuration or host check has no template, so its keys are null.
+        ["template_id", "hypothesis_id", "id"]
+            .iter()
+            .find_map(|key| finding.get(key).and_then(Value::as_str))
             .unwrap_or("probe")
             .to_string(),
         severity,
@@ -823,6 +864,18 @@ fn engine_finding(target: &str, finding: &Value) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_that_has_no_template_is_named_by_its_own_id() {
+        let check = json!({"template_id": null, "hypothesis_id": null,
+            "id": "electron-config-sandbox", "vuln_class": "misconfiguration"});
+        assert_eq!(
+            engine_finding("t", &check).template_id,
+            "electron-config-sandbox"
+        );
+        let kit = json!({"template_id": "orders-idor", "id": "finding-1"});
+        assert_eq!(engine_finding("t", &kit).template_id, "orders-idor");
+    }
     // @comment -- "Pins the stamp guardlink's --from-scan joins on: a confirmed engine finding's claim key appears at the top level of the serialized scan finding, and a finding the engine stamped nothing on serializes no key at all."
     #[test]
     fn a_confirmed_engine_finding_carries_its_claim_key_at_the_top_level() {
