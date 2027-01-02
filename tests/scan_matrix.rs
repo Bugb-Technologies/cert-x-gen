@@ -133,6 +133,8 @@ enum Expect {
     Exits(i32, i32),
     /// The kit is filtered out: no record is due. The detection template still runs.
     NoKit,
+    /// `--passive` leaves the kit out and says so (`inconclusive`, `not_run`).
+    LeftOut,
     /// The detection template is filtered out. The kit still runs.
     NoDetection,
     /// Both are filtered out.
@@ -157,23 +159,28 @@ impl Expect {
             Expect::Same => seen(exit, kit, flawed),
             Expect::Exits(a, b) => seen(if flawed { a } else { b }, kit, flawed),
             Expect::NoKit => seen(0, None, flawed),
+            Expect::LeftOut => seen(0, Some(("inconclusive", "not_run")), flawed),
             Expect::NoDetection => seen(exit, kit, false),
             Expect::Nothing => seen(0, None, false),
             Expect::Refused => seen(4, Some(("inconclusive", "not_run")), flawed),
             Expect::Unreached => seen(5, Some(("inconclusive", "errored")), false),
-            Expect::Usage => seen(2, None, false),
+            Expect::Usage => seen(4, None, false),
         }
     }
 }
 
 use Engine::{Native, Python};
-use Expect::{Exits, NoDetection, NoKit, Nothing, Refused, Same, Unreached, Usage};
+use Expect::{Exits, LeftOut, NoDetection, NoKit, Nothing, Refused, Same, Unreached, Usage};
 
 /// `{dir}` is the scan's own directory, `{port}` the target's port.
 const FLAGS: &[(&[&str], Engine, Expect)] = &[
     (&[], Native, Same),
     // Targets
     (&["--scope", "@{dir}/targets.txt"], Native, Same),
+    // Ports widen what detection templates try; a kit keeps to the scope as written
+    (&["--ports", "1"], Native, Same),
+    (&["--top-ports", "1"], Native, Same),
+    (&["--override-ports", "1"], Native, Same),
     // Templates
     (&["--templates", "orders-idor"], Native, NoDetection),
     (&["--templates", "debug-page"], Native, NoKit),
@@ -200,6 +207,7 @@ const FLAGS: &[(&[&str], Engine, Expect)] = &[
     (&["--codebase", "{dir}"], Native, Same),
     (&["--scope-file", "{dir}/scope.yaml"], Native, Same),
     (&["--scope-file", "{dir}/absent.yaml"], Native, Refused),
+    (&["--scope-file", "{dir}/typo.yaml"], Native, Refused),
     (&["--session-dir", "{dir}/again"], Native, Same),
     // Command-line program targets; a web target ignores them
     (&["--arg", "x"], Native, Same),
@@ -216,13 +224,15 @@ const FLAGS: &[(&[&str], Engine, Expect)] = &[
     (&["--aggressive"], Native, Same),
     (&["--stealth"], Native, Same),
     (&["--safe"], Native, Same),
-    (&["--passive"], Native, NoKit),
+    (&["--passive"], Native, LeftOut),
     // Output
     (
         &["--output-format", "json,csv,sarif,html,markdown"],
         Native,
         Same,
     ),
+    (&["--output-format", "json,yaml"], Native, Usage),
+    (&["--no-such-flag"], Native, Usage),
     (&["--quiet"], Native, Same),
     (&["--verbose"], Native, Same),
     (&["--no-color"], Native, Same),
@@ -301,6 +311,7 @@ const FLAGS: &[(&[&str], Engine, Expect)] = &[
     (&["--creds-file", "{dir}/absent"], Python, Refused),
     (&["--interactive-auth", "1"], Python, Refused),
     (&["--mitigation-mode", "any"], Python, Same),
+    (&["--mitigation-mode", "most"], Native, Usage),
     (&["--me-path", "/me"], Python, Same),
     (&["--skip-health-check"], Python, Same),
     (&["--insecure-tls"], Python, Same),
@@ -336,9 +347,6 @@ const ELSEWHERE: &[&str] = &[
     "--output",                // every row
     "--template-dir",          // every row
     "--headed",                // opens a window: needs a display
-    "--ports",                 // see docs/scan-matrix.md, "Open"
-    "--top-ports",             // see docs/scan-matrix.md, "Open"
-    "--override-ports",        // see docs/scan-matrix.md, "Open"
     "--instrumented-manifest", // tests/build_instrument.rs
 ];
 
@@ -387,6 +395,7 @@ fn workspace(target: &str) -> tempfile::TempDir {
     }
     std::fs::write(at("targets.txt"), format!("{target}\n")).unwrap();
     std::fs::write(at("scope.yaml"), "url_allowlist:\n  - http://127.0.0.1\n").unwrap();
+    std::fs::write(at("typo.yaml"), "url_allow_list:\n  - http://127.0.0.1\n").unwrap();
     std::fs::write(at("inputs.json"), "{}").unwrap();
     std::fs::write(at("creds"), "# no profile to refresh\n").unwrap();
     std::fs::write(at("stdin.txt"), "x").unwrap();
@@ -686,5 +695,109 @@ fn every_output_format_carries_both_results_and_a_session_directory_is_reusable(
         for id in ["orders-idor", "debug-page"] {
             assert!(text.contains(id), "{extension} does not name {id}");
         }
+    }
+}
+
+#[test]
+fn a_refused_command_line_exits_4_and_says_why_while_help_and_version_exit_0() {
+    let dir = workspace("http://127.0.0.1:1");
+    for (args, word) in [
+        (vec!["--no-such-flag"], "--no-such-flag"),
+        (vec!["--output-format", "json,yaml"], "\"yaml\""),
+        (vec!["--scope-file", ""], "--scope-file"),
+    ] {
+        let out = command(dir.path()).args(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{args:?}: {said}");
+        assert!(said.contains(word), "{args:?}: {said}");
+    }
+    // A top-level flag before `scan` is still a scan command line.
+    for (args, code) in [
+        (vec!["--verbose", "scan", "--no-such-flag"], 4),
+        (vec!["--config", "scan.yaml", "scan", "--no-such-flag"], 4),
+        (vec!["scan", "--help"], 0),
+        (vec!["--version"], 0),
+        (vec!["template", "--no-such-flag"], 2),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+            .env("CERT_X_GEN_HOME", dir.path())
+            .env("HOME", dir.path())
+            .env("CXG_NO_BANNER", "1")
+            .arg("--disable-update-check")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn port_flags_send_a_kit_nowhere_new_and_the_run_says_so() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let target = format!("http://127.0.0.1:{}", serve(true));
+    let dir = workspace(&target);
+    // Anything that reaches this port was not named by --scope.
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let port = other.local_addr().unwrap().port().to_string();
+    let args: Vec<String> = [
+        "--templates",
+        "orders-idor",
+        "--ports",
+        &port,
+        "--override-ports",
+        &port,
+    ]
+    .map(String::from)
+    .to_vec();
+    let (seen, detail) = scan(dir.path(), &target, &args, &[]);
+    assert_eq!(seen.exit, 2, "{detail}");
+    let line = "--ports, --override-ports not applied to kits: \
+                each kit tests the address in --scope as written";
+    assert!(
+        detail.contains(&format!("[NOT APPLIED] {line}")),
+        "{detail}"
+    );
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("out.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["probe_results"]["not_applied"][0], line);
+    assert_eq!(
+        other.accept().map(|_| ()).map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a connection reached a port --scope does not name"
+    );
+}
+
+#[test]
+fn a_kit_left_out_by_passive_or_safe_has_a_record_with_the_reason() {
+    let target = "http://127.0.0.1:1";
+    let dir = workspace(target);
+    let intrusive = KIT
+        .replace("@id: orders-idor", "@id: orders-wipe")
+        .replacen("// @id:", "// @tags: intrusive\n// @id:", 1);
+    assert_ne!(intrusive, KIT);
+    std::fs::write(dir.path().join("pack/orders-wipe.js"), intrusive).unwrap();
+    for (mode, kit) in [("--passive", "orders-idor"), ("--safe", "orders-wipe")] {
+        let args = [mode, "--templates", kit, "--fail-on", "skipped"]
+            .map(String::from)
+            .to_vec();
+        let (seen, detail) = scan(dir.path(), target, &args, &[]);
+        assert_eq!(seen.exit, 2, "{mode} --fail-on skipped: {detail}");
+        let report: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("out.json")).unwrap())
+                .unwrap();
+        let record = &report["verdicts"][0];
+        assert_eq!(record["template_id"], kit, "{report:#}");
+        assert_eq!(record["cause"], "not_run", "{report:#}");
+        assert!(
+            record["reason"].as_str().unwrap().contains(mode),
+            "{record:#}"
+        );
+        assert_eq!(record["evidence"]["requests"], 0);
+        assert_eq!(report["executions"][0]["status"], "skipped");
     }
 }

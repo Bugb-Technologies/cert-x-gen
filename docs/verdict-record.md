@@ -26,8 +26,8 @@ Pass `--commit <sha>` (40 hex digits) to name the commit under test.
 
 Each security test case the probe engine runs (a kit run by `scan --templates`, on the
 native runtime or the Python engine) gets **one record per target**, whatever its outcome.
-That includes a test cxg refused to run. Within one document, `template_id` and `target`
-identify a record.
+That includes a test cxg refused to run, and one `--passive` or `--safe`
+left out. Within one document, `template_id` and `target` identify a record.
 
 A detection template that runs outside the probe engine gets no record. Its result is the
 template's own claim, and nothing checks it independently (see "When `confirmed` is

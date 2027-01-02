@@ -14,6 +14,10 @@ In the tables: **confirmed** and **refuted** are the verdict record's words
 cargo test --test scan_matrix
 ```
 
+A command line `scan` cannot read (an unknown flag, value or output format) is refused with
+exit 4 and the reason on stderr, and nothing is written. Exit 2 means a confirmed finding or a
+`--fail-on` status. A bare `host` or `host:port` in `--scope` is read as `https://`.
+
 ## Target kinds
 
 A kit runs in the native kit runtime unless an option or a capability it needs sends it to the
@@ -58,6 +62,7 @@ run only when the scan also selects a kit.
 | Finding id, from the SARIF file or `@bravos_finding_id` | record carries it | as expected | `kit_runtime_native` |
 | Both engines, same scan | same records | as expected | `kit_runtime_native` |
 | Refused kit | `inconclusive`, not run, exit 4 | as expected | `scan_matrix` |
+| Kit left out by `--passive` or `--safe` | `inconclusive`, not run, with the reason | as expected | `scan_matrix` |
 | Sign-in profiles (`--auth`, `--auth-dir`) | each identity used | as expected | `scan_matrix`, `auth_identities` |
 | Session directory, used twice | same result | as expected | `scan_matrix` |
 | JSON, CSV, SARIF, HTML, Markdown | written, naming both results | as expected | `scan_matrix` |
@@ -99,11 +104,11 @@ Chromium; the `Rust` CI job skips them and the `Pentest (Python)` job runs them.
 | `--exclude-templates` | the named templates are left out; `*` and `?` work |
 | `--batch-group` | only that group: nothing for a group neither is in |
 | `--context` | same |
-| `--safe` | same |
-| `--passive` | the kit is left out (it is an active test) and gets no record |
-| `--ports` | detection templates only (see "Open") |
-| `--top-ports` | detection templates only (see "Open") |
-| `--override-ports` | detection templates only (see "Open") |
+| `--safe` | same; a kit tagged intrusive or destructive is left out, not run |
+| `--passive` | the kit is left out (it is an active test): not run |
+| `--ports` | same; the kit keeps to `--scope` as written and the run says so |
+| `--top-ports` | same; the kit keeps to `--scope` as written and the run says so |
+| `--override-ports` | same; the kit keeps to `--scope` as written and the run says so |
 
 ### Probe inputs and identities
 
@@ -114,7 +119,7 @@ Chromium; the `Rust` CI job skips them and the `Pentest (Python)` job runs them.
 | `--codebase` | same |
 | `--auth` | same (every row) |
 | `--auth-dir` | same (every row) |
-| `--scope-file` | same; an unreadable file refuses the kit |
+| `--scope-file` | same; an unreadable file, or a key cxg does not know, refuses the kit |
 | `--session-dir` | same |
 | `--ci` | same with an owner-only auth store |
 | `--auth-inputs` (Python) | same |
@@ -163,7 +168,7 @@ These shape a detection template's requests. A kit signs in with `--auth`.
 | `--template-timeout` | same |
 | `--stall-timeout` (Python) | same |
 | `--no-restart` (Python) | same |
-| `--mitigation-mode` (Python) | same |
+| `--mitigation-mode` (Python) | same; an unknown value is refused, exit 4 |
 | `--attacker-origin` (Python) | same |
 | `--enable-chaining` (Python) | same |
 | `--discover-routes` (Python) | same |
@@ -187,7 +192,7 @@ A web target ignores these; `probe_contract` covers them on a `cli://` target.
 
 | Flag | Expected and seen |
 |---|---|
-| `--target-type` (Python) | `web`: same; `electron` with no app: a usage error, nothing written |
+| `--target-type` (Python) | `web`: same; `electron` with no app: refused, exit 4 |
 | `--app-cmd` (Python) | same on a web target; the Electron rows above use it |
 | `--app-binary` (Python) | same on a web target |
 | `--host-scan-path` (Python) | on a web target the kit is refused |
@@ -204,13 +209,13 @@ A web target ignores these; `probe_contract` covers them on a `cli://` target.
 | `--aggressive` | same |
 | `--stealth` | same |
 | `--output` | the reports are written there (every row) |
-| `--output-format` | each format written |
+| `--output-format` | each format written; an unknown name is refused, exit 4 |
 | `--quiet` | same |
 | `--fail-on` | same results; also exit 2 when a named status occurred |
 | `--config` | same |
 | `--verbose` | same |
 | `--no-color` | same |
-| `--help` | prints the help |
+| `--help` | prints the help, exit 0 |
 
 ### Accepted, not implemented
 
@@ -220,12 +225,5 @@ A web target ignores these; `probe_contract` covers them on a `cli://` target.
 
 ## Open
 
-- `--ports`, `--top-ports` and `--override-ports` apply to detection templates and are ignored
-  for kits: a kit tests the address in `--scope` as written. A bare `host:port` or `host` is
-  read as `https://`.
-- A command line that `scan` rejects exits 2, the same number as "confirmed findings". No
-  report is written.
 - The Electron file-read template is labelled `idor` and drives one identity, so cxg holds its
   result as inconclusive on both apps; its end-to-end test expects confirmed and fails.
-- `--passive` leaves every kit out, with no verdict record.
-- An unknown `--output-format` name, and an unknown key in a scope file, are ignored.

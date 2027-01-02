@@ -148,9 +148,55 @@ pub struct Cli {
     pub update_templates_on_startup: bool,
 }
 
+/// `--output-format`, refused when it names a format cxg cannot write: the report the
+/// caller asked for would be missing and the run would still look complete.
+fn output_formats(value: &str) -> std::result::Result<String, String> {
+    const KNOWN: [&str; 5] = ["json", "csv", "sarif", "html", "markdown"];
+    match value
+        .split(',')
+        .map(str::trim)
+        .find(|word| !KNOWN.contains(word))
+    {
+        Some(word) => Err(format!(
+            "unknown output format \"{word}\"; use {}",
+            KNOWN.join(", ")
+        )),
+        None => Ok(value.to_string()),
+    }
+}
+
+/// Whether `argv` names the `scan` subcommand: its first word that is neither a
+/// top-level flag nor that flag's value.
+fn names_scan(argv: &[OsString]) -> bool {
+    let command = <Cli as clap::CommandFactory>::command();
+    let mut words = argv.iter().skip(1).filter_map(|word| word.to_str());
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') {
+            return word == "scan";
+        }
+        let takes_value = command.get_arguments().any(|arg| {
+            arg.get_action().takes_values()
+                && (arg.get_long().is_some_and(|l| word == format!("--{l}"))
+                    || arg.get_short().is_some_and(|s| word == format!("-{s}")))
+        });
+        if takes_value {
+            words.next();
+        }
+    }
+    false
+}
+
 impl Cli {
+    // @comment -- "a command line scan rejects exits 4, the code of every refusal: clap's own 2 is scan's code for confirmed findings, so a mistyped flag read as a vulnerability. Help and version still exit 0, and other subcommands keep clap's codes."
     pub fn parse() -> Self {
-        Self::try_parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit())
+        let argv: Vec<OsString> = std::env::args_os().collect();
+        Self::try_parse_from(argv.clone()).unwrap_or_else(|error| {
+            if error.use_stderr() && names_scan(&argv) {
+                let _ = error.print();
+                std::process::exit(4);
+            }
+            error.exit()
+        })
     }
 
     /// Build the pentest scan front door from the existing argument definitions.
@@ -962,6 +1008,7 @@ pub struct PentestRunArgs {
     #[arg(
         long,
         default_value = "any",
+        value_parser = ["any", "unmitigated", "mitigated"],
         help_heading = "Probes",
         display_order = 29,
         help = "Hypothesis filter: any|unmitigated|mitigated"
@@ -1447,7 +1494,7 @@ pub struct ProbeInputs {
     ///
     /// An empty value never reaches that check and is not ignored either:
     /// `--scope-file "$SCOPE"` with `SCOPE` unset is rejected by the CLI parser
-    /// as a usage error (exit 2, `a value is required for '--scope-file
+    /// as a usage error (exit 4, `a value is required for '--scope-file
     /// <SCOPE_FILE>' but none was supplied`) before the scan starts.
     ///
     /// Refused with exit 4 on `--template-lang py` as well: the legacy Python probe
@@ -2382,6 +2429,7 @@ pub struct ScanArgs {
         default_value = "json",
         help_heading = "Output",
         display_order = 42,
+        value_parser = output_formats,
         help = "Output formats: json,csv,sarif,html,markdown",
         long_help = "Output formats (comma-separated); several can be generated at once. \
                      Available: json (automation), csv (spreadsheet), sarif (CI/CD), \

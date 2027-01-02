@@ -901,6 +901,29 @@ fn find_pentest_source() -> Result<PathBuf> {
     ))
 }
 
+const SAFE_REASON: &str = "left out by --safe: the kit is tagged dos, resource-exhaustion, \
+                           intrusive, destructive, brute-force or exploit";
+const PASSIVE_REASON: &str =
+    "left out by --passive: the kit is tagged active, probe, intrusive or exploit";
+
+/// A JS kit, or a template in another language that calls the kit endpoint: both run on
+/// the kit runtime and are judged by what cxg did for them.
+fn is_kit(template: &dyn Template) -> bool {
+    template.is_js_probe()
+        || cert_x_gen::kit_runtime::kit::is_endpoint_kit(&template.metadata().file_path)
+}
+
+/// The kits among the templates a mode left out, each with the reason its record gives.
+fn kits_left_out(
+    templates: Vec<Box<dyn Template>>,
+    reason: &'static str,
+) -> impl Iterator<Item = (Box<dyn Template>, &'static str)> {
+    templates
+        .into_iter()
+        .filter(|t| is_kit(t.as_ref()))
+        .map(move |t| (t, reason))
+}
+
 /// Run a security scan
 async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<bool> {
     // Load configuration
@@ -1100,7 +1123,8 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
     let templates_before = job.templates.len();
     job.filter_templates(&filter);
 
-    // Apply mode-based template filtering
+    // Apply mode-based template filtering. A kit a mode leaves out still owes its record.
+    let mut left_out_kits: Vec<(Box<dyn Template>, &'static str)> = Vec::new();
     if args.safe {
         // Safe mode: Exclude dangerous templates
         let dangerous_tags = [
@@ -1112,12 +1136,16 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
             "exploit",
         ];
         let before_safe = job.templates.len();
-        job.templates.retain(|template| {
-            let metadata = template.metadata();
-            !dangerous_tags
-                .iter()
-                .any(|tag| metadata.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
-        });
+        let (kept, left_out): (Vec<_>, Vec<_>) = std::mem::take(&mut job.templates)
+            .into_iter()
+            .partition(|template| {
+                let metadata = template.metadata();
+                !dangerous_tags
+                    .iter()
+                    .any(|tag| metadata.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+            });
+        job.templates = kept;
+        left_out_kits.extend(kits_left_out(left_out, SAFE_REASON));
         let after_safe = job.templates.len();
         if before_safe != after_safe {
             tracing::info!(
@@ -1131,18 +1159,22 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         // Passive mode: Only include passive templates or exclude active ones
         let active_tags = ["active", "probe", "intrusive", "exploit"];
         let before_passive = job.templates.len();
-        job.templates.retain(|template| {
-            let metadata = template.metadata();
-            // Include if tagged as passive, exclude if tagged as active
-            let has_passive_tag = metadata
-                .tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("passive"));
-            let has_active_tag = active_tags
-                .iter()
-                .any(|tag| metadata.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
-            has_passive_tag || !has_active_tag
-        });
+        let (kept, left_out): (Vec<_>, Vec<_>) = std::mem::take(&mut job.templates)
+            .into_iter()
+            .partition(|template| {
+                let metadata = template.metadata();
+                // Include if tagged as passive, exclude if tagged as active
+                let has_passive_tag = metadata
+                    .tags
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case("passive"));
+                let has_active_tag = active_tags
+                    .iter()
+                    .any(|tag| metadata.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                has_passive_tag || !has_active_tag
+            });
+        job.templates = kept;
+        left_out_kits.extend(kits_left_out(left_out, PASSIVE_REASON));
         let after_passive = job.templates.len();
         if before_passive != after_passive {
             tracing::info!(
@@ -1219,14 +1251,9 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
 
     let (probe_templates, scanner_templates): (Vec<_>, Vec<_>) = std::mem::take(&mut job.templates)
         .into_iter()
-        .partition(|template| {
-            // A JS kit, or a template in another language that calls the kit endpoint:
-            // both run on the kit runtime and are judged by what cxg did for them.
-            template.is_js_probe()
-                || cert_x_gen::kit_runtime::kit::is_endpoint_kit(&template.metadata().file_path)
-        });
+        .partition(|template| is_kit(template.as_ref()));
     job.templates = scanner_templates;
-    let has_probes = !probe_templates.is_empty();
+    let has_probes = !probe_templates.is_empty() || !left_out_kits.is_empty();
     if !has_probes
         && (args.probe_inputs.scope_file.is_some() || args.probe_inputs.auth_inputs.is_some())
     {
@@ -1280,6 +1307,7 @@ async fn run_scan(args: cli::ScanArgs, config_path: Option<PathBuf>) -> Result<b
         let code = scan_probes::execute(
             &args,
             probe_templates,
+            left_out_kits,
             &mut results,
             scope_route.as_ref().map(|route| route.url()),
         )
