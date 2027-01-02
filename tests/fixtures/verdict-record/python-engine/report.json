@@ -1,0 +1,82 @@
+{
+ "templates_executed": 3,
+ "hard_killed": false,
+ "confirmed_findings": [
+  {
+   "template_id": "order-idor",
+   "severity": "medium",
+   "claim_key": "033054ec09734a263e1e9b76c4168f19d05ed395f5cce0339b748a57fcae4a0a:0",
+   "vuln_class": "idor",
+   "description": "bob reads alice order",
+   "triage": "confirmed",
+   "triage_reason": "template reported an explicit confirmed outcome",
+   "reason_kind": "payload",
+   "proof_status": "proven",
+   "oracle_routed_from": null
+  }
+ ],
+ "mitigation_verifications": [
+  {
+   "template_id": "doc-idor",
+   "severity": "medium",
+   "claim_key": null,
+   "vuln_class": "idor",
+   "description": "bob reads alice doc",
+   "triage": "refuted",
+   "triage_reason": "engine observed the same request succeed as alice and be refused as bob",
+   "reason_kind": "payload",
+   "proof_status": "proven",
+   "oracle_routed_from": null
+  }
+ ],
+ "inconclusive_refusal": [
+  {
+   "template_id": "blind-refusal",
+   "severity": "medium",
+   "claim_key": null,
+   "vuln_class": "idor",
+   "description": "bob is refused",
+   "triage": "inconclusive_refusal",
+   "triage_reason": "refusal without an engine-observed successful entitled control for the same request in this template; the control was not verified",
+   "reason_kind": "unknown",
+   "proof_status": "unverified",
+   "oracle_routed_from": null
+  }
+ ],
+ "ambiguous": [],
+ "probe_executions": [
+  {
+   "template": "blind-refusal",
+   "status": "errored",
+   "reason": "refusal without an engine-observed successful entitled control for the same request in this template; the control was not verified",
+   "findings": 0,
+   "path": "__STAGED__/blind.js"
+  },
+  {
+   "template": "doc-idor",
+   "status": "refuted",
+   "reason": "engine verified mitigation/control",
+   "findings": 0,
+   "path": "__STAGED__/doc.js"
+  },
+  {
+   "template": "order-idor",
+   "status": "confirmed",
+   "reason": "engine-confirmed finding",
+   "findings": 1,
+   "path": "__STAGED__/order.js"
+  }
+ ],
+ "auth_skipped": [],
+ "not_run": [],
+ "probe_refusals": [
+  {
+   "template": "needs-three",
+   "status": "refused",
+   "reason": "requires 3 captured authenticated identities; 2 usable identities were supplied with --auth",
+   "path": "__STAGED__/three.js"
+  }
+ ],
+ "template_errors": [],
+ "request_failures": []
+}

@@ -5,7 +5,7 @@
 //! `docs/verdict-record.md` is the contract. `pentest/verdicts.py` is the Python twin;
 //! `tests/fixtures/verdict-record/generate.py` writes vectors from it that
 //! `tests/verdict_record.rs` replays here, so the two engines cannot disagree about a
-//! verdict. Nothing emits the record yet.
+//! verdict. [`crate::verdict_emit`] emits the records.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -310,7 +310,7 @@ fn hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn claim_key(s: &str) -> bool {
+pub(crate) fn is_claim_key(s: &str) -> bool {
     s.split_once(':')
         .is_some_and(|(h, n)| hex(h, 64) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -360,11 +360,11 @@ impl VerdictRecord {
             format!("kit_sha256 is malformed: {:?}", self.kit_sha256),
         );
         check(
-            shaped(&self.claim_key, claim_key),
+            shaped(&self.claim_key, is_claim_key),
             format!("claim_key is malformed: {:?}", self.claim_key),
         );
         check(
-            shaped(&self.boundary_claim_key, claim_key),
+            shaped(&self.boundary_claim_key, is_claim_key),
             format!(
                 "boundary_claim_key is malformed: {:?}",
                 self.boundary_claim_key

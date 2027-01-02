@@ -40,6 +40,7 @@ pub mod session;
 pub mod template;
 pub mod types;
 pub mod utils;
+pub mod verdict_emit;
 pub mod verdict_record;
 
 // Re-exports for convenience

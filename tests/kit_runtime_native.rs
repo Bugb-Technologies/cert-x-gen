@@ -362,6 +362,27 @@ async function cxgProbe(cxg) {{
             .find(|r| r["template"] == id)
             .map(|r| r["status"].as_str().unwrap().to_string())
     };
+    // Every test of the scan has one record, and each keeps the record's contract.
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    assert_eq!(records.len(), fs::read_dir(&kits).unwrap().count());
+    let verdict = |id: &str| {
+        let r = &records[id];
+        (r["verdict"].as_str().unwrap(), r["cause"].as_str())
+    };
+    assert_eq!(verdict("doc-idor"), ("refuted", None));
+    assert_eq!(verdict("order-idor"), ("confirmed", None));
+    assert_eq!(
+        verdict("order-invented"),
+        ("inconclusive", Some("unproven"))
+    );
+    assert_eq!(verdict("private-closed"), ("refuted", None));
+    assert_eq!(verdict("sql-routed"), ("inconclusive", Some("unproven")));
+    assert_eq!(verdict("needs-dom"), ("inconclusive", Some("not_run")));
+    assert_eq!(verdict("direct-fetch"), ("inconclusive", Some("not_run")));
+    assert!(records["direct-fetch"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("native network access (fetch) is forbidden"));
     // The kit said refuted; cxg saw alice succeed and bob refused on the same request,
     // with both sessions proven live, so the refutation stands.
     assert_eq!(status("doc-idor").as_deref(), Some("refuted"), "{report:#}");
@@ -1573,6 +1594,28 @@ fn agrees_with_python(
         let _ = fs::remove_dir_all(&keep);
         let _ = Command::new("cp").arg("-r").arg(home).arg(&keep).status();
     }
+    let records = |file: &str| -> std::collections::BTreeMap<String, String> {
+        records_of(&scan_output(&home.join(file)))
+            .into_iter()
+            .map(|(id, r)| (id, format!("{} {}", r["verdict"], r["cause"])))
+            .collect()
+    };
+    // A caller that scanned into its own output file compares reports only.
+    let (ours_records, theirs_records) = if home.join("out.json").is_file() {
+        (records("out.json"), records("out-py.json"))
+    } else {
+        Default::default()
+    };
+    for (id, ours) in &ours_records {
+        let theirs = theirs_records.get(id);
+        if theirs != Some(ours) && !expected.iter().any(|(k, _)| *k == format!("template {id}")) {
+            disagreements.push(format!("verdict {id}: native {ours}, python {theirs:?}"));
+        }
+    }
+    assert_eq!(
+        ours_records.keys().collect::<Vec<_>>(),
+        theirs_records.keys().collect::<Vec<_>>()
+    );
     assert!(
         disagreements.is_empty(),
         "native and Python disagree:\n{}\n(Python session {})",
@@ -1775,6 +1818,12 @@ fn a_five_xx_streak_cuts_the_native_run_short() {
         assert_eq!(end["status"], "truncated", "{engine}: {end}");
     };
     check(&session, "native");
+    // Neither the test the guard stopped nor the one after it gave a result.
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    for id in ["boom", "after"] {
+        assert_eq!(records[id]["verdict"], "inconclusive", "{records:#?}");
+        assert_eq!(records[id]["cause"], "errored", "{records:#?}");
+    }
     if let Ok(python) = std::env::var("CXG_DIFF_PYTHON") {
         let py = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
             .current_dir(home.path())
@@ -2252,6 +2301,8 @@ fn a_program_target_is_proven_by_what_cxg_saw_it_do() {
         .arg(&kits)
         .arg("--session-dir")
         .arg(home.path().join("sess"))
+        .arg("--output")
+        .arg(home.path().join("out.json"))
         .output()
         .unwrap();
     let session = fs::read_dir(home.path().join("sess"))
@@ -2307,6 +2358,13 @@ fn a_program_target_is_proven_by_what_cxg_saw_it_do() {
         "{hang:#}"
     );
     assert!(!proven("no-hang"), "{:#}", find("no-hang"));
+
+    // A program's runs are the test's exchanges, so a proven flaw keeps them in its record.
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    let crashed = &records["crash-segv"];
+    assert_eq!(crashed["verdict"], "confirmed", "{crashed:#}");
+    assert_eq!(crashed["evidence"]["requests"], 2);
+    assert!(crashed["evidence"]["exchange_ref"].is_string());
 
     // Every run and read-back is in the audit log, against the program cxg was given.
     let audit = audit_rows(&session);
@@ -4972,4 +5030,234 @@ fn a_fixed_mcp_tool_that_refuses_with_200_is_verified_and_a_broken_test_is_not()
     for broken in ["mcp-unstated", "mcp-other-words", "mcp-no-such-note"] {
         assert_ne!(fixed(broken), "refuted", "{broken}");
     }
+}
+
+fn scan_output(path: &std::path::Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The scan output's verdict records by template id, each held to the record's validator.
+fn records_of(output: &Value) -> std::collections::BTreeMap<String, Value> {
+    let mut out = std::collections::BTreeMap::new();
+    for record in output["verdicts"].as_array().expect("verdicts[]") {
+        let typed: cert_x_gen::verdict_record::VerdictRecord =
+            serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(typed.validate(), Vec::<String>::new(), "{record:#}");
+        assert_eq!(typed.scan_id, output["scan_id"].as_str().unwrap());
+        // The record says what `executions[]` says about the same test.
+        assert!(output["executions"].as_array().unwrap().iter().any(|e| {
+            e["template_id"] == typed.template_id.as_str()
+                && e["target"] == typed.target.as_str()
+                && e["status"] == typed.execution_status.as_str()
+        }));
+        assert!(
+            out.insert(typed.template_id.clone(), record.clone())
+                .is_none(),
+            "two records for {}",
+            typed.template_id
+        );
+    }
+    out
+}
+
+/// The app the verdict tests run against, as `verdict-record/python-engine` was captured.
+fn verdict_kits(kits: &std::path::Path) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/verdict-record/python-engine/kits");
+    for entry in fs::read_dir(source).unwrap().flatten() {
+        fs::copy(entry.path(), kits.join(entry.file_name())).unwrap();
+    }
+}
+
+/// A scan of the verdict kits under one engine, and its output.
+fn verdict_scan(
+    home: &std::path::Path,
+    target: &str,
+    runtime: &str,
+    python: &std::path::Path,
+    extra: &[&str],
+) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .current_dir(home)
+        .env("CERT_X_GEN_HOME", home)
+        .env("HOME", home)
+        .env("CXG_NO_BANNER", "1")
+        .env("CXG_KIT_RUNTIME", runtime)
+        .env("CXG_PYTHON", python)
+        .env_remove("CXG_SOURCE")
+        .args(["--disable-update-check", "scan", "--scope", target])
+        .arg("--template-dir")
+        .arg(home.join("kits"))
+        .args(["--auth", "alice,bob", "--auth-dir"])
+        .arg(home.join("auth"))
+        .arg("--codebase")
+        .arg(home)
+        .args(extra)
+        .arg("--session-dir")
+        .arg(home.join(format!("sess-{runtime}")))
+        .arg("--output")
+        .arg(home.join(format!("out-{runtime}.json")))
+        .output()
+        .unwrap();
+    let path = home.join(format!("out-{runtime}.json"));
+    assert!(path.is_file(), "no scan output: {output:?}");
+    scan_output(&path)
+}
+
+const CLAIM: &str = "033054ec09734a263e1e9b76c4168f19d05ed395f5cce0339b748a57fcae4a0a:0";
+const COMMIT: &str = "4b342e6a1c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f";
+
+/// A record without what differs from run to run.
+fn steady(record: &Value) -> Value {
+    let mut r = record.clone();
+    for key in ["at", "scan_id", "target"] {
+        r.as_object_mut().unwrap().remove(key);
+    }
+    r["evidence"]
+        .as_object_mut()
+        .unwrap()
+        .remove("exchange_ref");
+    r["evidence"].as_object_mut().unwrap().remove("requests");
+    r
+}
+
+#[test]
+fn both_engines_give_the_same_verdict_records() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let port = serve();
+    let target = format!("http://127.0.0.1:{port}");
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    fs::create_dir_all(home.path().join("whitebox")).unwrap();
+    profile(&auth, "alice", &target);
+    profile(&auth, "bob", &target);
+    verdict_kits(&kits);
+    // The threat model binds one kit to an exposure with a finding id, and names a commit.
+    fs::write(
+        home.path().join("whitebox/findings.sarif"),
+        serde_json::json!({"version": "2.1.0", "runs": [{
+            "versionControlProvenance": [{"revisionId": "0".repeat(40)}],
+            "results": [{"ruleId": "guardlink/unmitigated",
+                "properties": {"claimKey": CLAIM, "asset": "orders", "threat": "#idor"},
+                "partialFingerprints": {"bravosFinding/v1": "bfid1:sast:0123456789abcdef01234567"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": "orders.py"},
+                    "region": {"startLine": 3}}}]}]}]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let native = verdict_scan(
+        home.path(),
+        &target,
+        "native",
+        std::path::Path::new("/nonexistent/python"),
+        &["--commit", COMMIT],
+    );
+    let records = records_of(&native);
+    assert_eq!(records.len(), 4, "{native:#}");
+
+    let refuted = &records["doc-idor"];
+    assert_eq!(refuted["verdict"], "refuted");
+    assert_eq!(refuted["triage"]["proof_status"], "proven");
+    assert_eq!(refuted["commit"], COMMIT);
+    let confirmed = &records["order-idor"];
+    assert_eq!(confirmed["verdict"], "confirmed");
+    assert_eq!(confirmed["claim_key"], CLAIM);
+    assert_eq!(
+        confirmed["finding_id"],
+        "bfid1:sast:0123456789abcdef01234567"
+    );
+    for record in [refuted, confirmed] {
+        assert!(record["evidence"]["requests"].as_u64().unwrap() >= 2);
+        // The lines named are this test's own.
+        let named = record["evidence"]["exchange_ref"].as_str().unwrap();
+        let (first, last) = named
+            .strip_prefix("audit.jsonl#L")
+            .unwrap()
+            .split_once("-L")
+            .unwrap();
+        let session = native["probe_results"]["sessions"][0]["session_dir"]
+            .as_str()
+            .unwrap();
+        let audit = audit_rows(std::path::Path::new(session));
+        let range = first.parse::<usize>().unwrap() - 1..last.parse::<usize>().unwrap();
+        assert!(audit[range]
+            .iter()
+            .all(|row| row["template_id"] == record["template_id"]));
+    }
+    let refusal = &records["needs-three"];
+    assert_eq!(
+        (&refusal["verdict"], &refusal["cause"]),
+        (&"inconclusive".into(), &"not_run".into())
+    );
+    assert!(refusal["reason"]
+        .as_str()
+        .unwrap()
+        .contains("requires 3 captured authenticated identities"));
+    assert_eq!(refusal["execution_status"], "skipped");
+    assert_eq!(refusal["evidence"]["requests"], 0);
+    assert_eq!(refusal["finding_id"], "bfid1:sast:from-the-header");
+    // The target refused bob, and nothing showed the same request succeeding for anyone.
+    let unshown = &records["blind-refusal"];
+    assert_eq!(
+        (&unshown["verdict"], &unshown["cause"]),
+        (&"inconclusive".into(), &"refusal".into())
+    );
+
+    // A stand-in interpreter leaves what the Python engine left when it ran these kits
+    // (pentest/tests/test_verdict_reporting.py holds the capture to the real engine).
+    let capture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/verdict-record/python-engine");
+    let stand_in = home.path().join("python");
+    fs::write(
+        &stand_in,
+        format!(
+            r#"#!/bin/sh
+[ "$1" = -c ] && exit 0
+while [ $# -gt 0 ]; do
+  case "$1" in --output) out=$2;; --template-dir) packs=$2;; esac
+  shift
+done
+script=''
+for f in "$packs"/*/*.js; do script="$script;s|__STAGED__/$(basename "$f")|$f|g"; done
+sed "$script" '{capture}/report.json' > "$out"
+cp '{capture}/audit.jsonl' "$(dirname "$out")/audit.jsonl"
+exit 2
+"#,
+            capture = capture.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+    // No --commit: the SARIF's revisionId names it.
+    let python = verdict_scan(home.path(), &target, "python", &stand_in, &[]);
+    let theirs = records_of(&python);
+    assert_eq!(
+        records.keys().collect::<Vec<_>>(),
+        theirs.keys().collect::<Vec<_>>()
+    );
+    for (id, ours) in &records {
+        let mut expected = steady(ours);
+        expected["commit"] = "0".repeat(40).into();
+        assert_eq!(steady(&theirs[id]), expected, "{id}");
+    }
+    for id in ["doc-idor", "order-idor"] {
+        assert!(theirs[id]["evidence"]["exchange_ref"].is_string());
+        assert!(theirs[id]["evidence"]["requests"].as_u64().unwrap() >= 2);
+    }
+
+    // A commit that is not a full SHA is refused before anything runs.
+    let bad = Command::new(env!("CARGO_BIN_EXE_bravos-cxg"))
+        .args(["scan", "--scope", &target, "--commit", "4b342e6"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("40 hex digits"));
 }

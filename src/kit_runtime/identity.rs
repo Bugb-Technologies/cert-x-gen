@@ -51,6 +51,7 @@ pub struct Exposure {
     threat: Value,
     threat_id: Option<String>,
     claim_key: Option<String>,
+    finding_id: Option<String>,
 }
 
 fn truthy(v: Option<&Value>) -> Option<&Value> {
@@ -162,6 +163,11 @@ pub fn exposures(data: &Value) -> Vec<Exposure> {
                 threat: pick("guardlink_threat", "threat"),
                 threat_id,
                 claim_key: truthy(props.get("claimKey")).map(py_str),
+                finding_id: pf
+                    .get("bravosFinding/v1")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
             });
         }
     }
@@ -259,6 +265,40 @@ pub fn withdraw(
         meta.remove(key);
     }
     Some(record)
+}
+
+/// The finding id of the SARIF result a kit is bound to: by its claim key, else by a stamp
+/// naming a file and line. `None` unless every result it is bound to carries the same id,
+/// so a kit bound to two findings names neither. `meta` is the kit's headers after
+/// [`withdraw`] and [`adopt_bound_claim`].
+pub fn bound_finding_id(meta: &HashMap<String, String>, model: &[Exposure]) -> Option<String> {
+    let stamp: HashMap<&str, String> = EXPOSURE_HEADER_KEYS
+        .into_iter()
+        .filter_map(|k| {
+            let v = meta.get(k)?.trim();
+            (!v.is_empty()).then(|| (k, v.to_string()))
+        })
+        .collect();
+    let one = |bound: Vec<&Exposure>| {
+        let id = bound.first()?.finding_id.clone()?;
+        bound
+            .iter()
+            .all(|h| h.finding_id.as_ref() == Some(&id))
+            .then_some(id)
+    };
+    if let Some(claim) = meta.get("exposure_claim_key").map(|v| v.trim()) {
+        let claimed: Vec<&Exposure> = model
+            .iter()
+            .filter(|h| !claim.is_empty() && h.claim_key.as_deref() == Some(claim))
+            .collect();
+        if !claimed.is_empty() {
+            return one(claimed);
+        }
+    }
+    if stamp.contains_key("exposure_file") && stamp.contains_key("exposure_line") {
+        return one(model.iter().filter(|h| corroborates(&stamp, h)).collect());
+    }
+    None
 }
 
 /// The cause recorded when a Bravos-bound claim key names no exposure in this run's model.
@@ -364,5 +404,29 @@ mod tests {
         ]);
         assert!(adopt_bound_claim(&mut m, "k", "k.js", &model_with(&key)).is_none());
         assert_eq!(m.get("exposure_claim_key"), Some(&stamped));
+    }
+
+    #[test]
+    fn a_finding_id_is_named_only_when_the_bound_results_agree() {
+        let result = |line: u64, id: Option<&str>| {
+            let mut r = json!({
+                "ruleId": "sqli", "properties": {"asset": "a", "threat": "#t"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": "x.py"},
+                    "region": {"startLine": line}}}]
+            });
+            if let Some(id) = id {
+                r["partialFingerprints"] = json!({"bravosFinding/v1": id});
+            }
+            r
+        };
+        let model = |results: Vec<Value>| exposures(&json!({"runs": [{"results": results}]}));
+        let stamp = meta(&[("exposure_file", "x.py"), ("exposure_line", "3")]);
+        let one = model(vec![result(3, Some("bfid1:a")), result(9, Some("bfid1:b"))]);
+        assert_eq!(bound_finding_id(&stamp, &one), Some("bfid1:a".into()));
+        for unsure in [Some("bfid1:b"), None] {
+            let two = model(vec![result(3, Some("bfid1:a")), result(3, unsure)]);
+            assert_eq!(bound_finding_id(&stamp, &two), None, "{unsure:?}");
+        }
+        assert_eq!(bound_finding_id(&meta(&[]), &one), None);
     }
 }

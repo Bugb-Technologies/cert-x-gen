@@ -15,8 +15,12 @@ means, needs a new schema (`cxg.verdict/v2`) written beside this one.
 
 The types are `src/verdict_record.rs` (Rust) and `pentest/verdicts.py` (Python). Both
 implement the mapping below as `decide`, and both check a record against this page as
-`validate` / `validate_record`. Nothing emits the record yet. A later change adds a
-top-level `verdicts[]` array to the JSON output and fills it from the functions here.
+`validate` / `validate_record`.
+
+`bravos-cxg scan` writes the records as the top-level `verdicts[]` array of its JSON output,
+for both engines. One assembler (`src/verdict_emit.rs`) reads what either engine left in
+`report.json` and `audit.jsonl`. The csv, markdown, sarif and html outputs do not carry them.
+Pass `--commit <sha>` (40 hex digits) to name the commit under test.
 
 ## Which tests get a record
 
@@ -74,8 +78,8 @@ allowed"). It keeps its `executions[]` row and its `findings[]`.
 | `kit_sha256` | SHA-256 of the kit file as it ran, 64 lowercase hex digits. `null` only when cxg could not read the file. |
 | `claim_key` | The threat-model exposure the test is bound to (`<64 hex>:<n>`), after cxg's identity check (`identity_withdrawn` in `report.json`). `null` when the test carries none or cxg withdrew it. It is the test's own key, so a routed finding (below) never changes it. |
 | `boundary_claim_key` | The same for a threat-model boundary the test was written from. GuardLink's scan ingest joins on `claim_key` only. |
-| `finding_id` | The stable id of the code-scan finding the test was written for, from the kit's finding-id header or the SARIF result the kit is bound to. cxg copies it verbatim and never parses it. `null` when there is none. |
-| `commit` | The commit the target was built from, 40 lowercase hex digits. `null` when cxg was not told. A verdict is about this commit only and says nothing about any other. |
+| `finding_id` | The stable id of the code-scan finding the test was written for, from the kit's finding-id header (`@bravos_finding_id`) or the SARIF result the kit is bound to (its `partialFingerprints["bravosFinding/v1"]`). cxg copies it verbatim and never parses it. `null` when there is none. |
+| `commit` | The commit the target was built from, 40 lowercase hex digits: `--commit`, else the `revisionId` of `<codebase>/whitebox/findings.sarif`. `null` when cxg was not told. A verdict is about this commit only and says nothing about any other. |
 | `target` | The target the test ran against, as given to cxg. |
 | `target_digest` | `sha256:<64 hex>` of what served the target, for example an image digest. `null` means unknown, never "none": cxg has no source for it yet. |
 | `execution_status` | The same test's `executions[].status`, so the two can be read side by side. They can differ; see the mapping. |
@@ -181,7 +185,8 @@ Every record keeps:
 - `evidence.summary`: what the engine saw, in words. For `confirmed` and `refuted` it is the
   deciding row's reason. For `inconclusive` it is `reason`.
 - `evidence.requests`: how many requests cxg's audit log recorded for this test on this
-  target, or `null` when the count is unknown.
+  target, or `null` when the count is unknown. For a program or an app target, each run or
+  call cxg made counts as a request.
 - `evidence.exchange_ref`: `<audit log>#L<first>-L<last>`, the lines of this test's
   requests and findings in the audit log. The path is relative to the target's probe session
   directory, which the JSON output lists under `probe_results.sessions[]`. It is `null`
