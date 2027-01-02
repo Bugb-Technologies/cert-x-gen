@@ -5261,3 +5261,361 @@ exit 2
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("40 hex digits"));
 }
+
+/// One app with a flawed and a fixed route per injection class, plus routes that fail in
+/// the ways that must never read as a fix (docs/verdict-record.md, "Refuting an injection
+/// test"). The fixed routes answer 200 and handle the payload as data. With `signs_out`,
+/// the first request to `/items-out` ends the session: `/me` then redirects to a sign-in
+/// page that answers 200.
+fn serve_fix(signs_out: bool) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let out = out.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut auth = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    auth |= line.to_ascii_lowercase().starts_with("authorization:");
+                }
+                let (route, query) = path.split_once('?').unwrap_or((&path, ""));
+                let value = unescape(query.split_once('=').map(|(_, v)| v).unwrap_or(""));
+                let gone = out.load(std::sync::atomic::Ordering::SeqCst);
+                let mut extra = String::new();
+                let (code, body) = match route {
+                    "/me" if gone => {
+                        extra = "Location: /login\r\n".into();
+                        (302, String::new())
+                    }
+                    "/me" if auth => (200, "{}".into()),
+                    "/me" => (401, "{}".into()),
+                    "/login" => (200, "<form>Sign in</form>".into()),
+                    // SQL: the flawed query runs the condition; the fixed one binds it as
+                    // a value, so no item has that name.
+                    "/items" => {
+                        let holds = value
+                            .split_once('=')
+                            .is_some_and(|(a, b)| a.trim() == b.trim());
+                        (200, format!("rows: {}", if holds { 3 } else { 0 }))
+                    }
+                    "/items-fixed" => (200, "rows: 0".into()),
+                    "/items-waf" => (403, "{\"error\":\"blocked\"}".into()),
+                    "/items-edge" => {
+                        extra = "cf-mitigated: challenge\r\n".into();
+                        (200, "Just a moment...".into())
+                    }
+                    "/items-busy" => (503, "{}".into()),
+                    "/items-down" => return,
+                    "/items-out" if signs_out => {
+                        out.store(true, std::sync::atomic::Ordering::SeqCst);
+                        (200, "rows: 0".into())
+                    }
+                    // Command injection: the flawed route hands the host to a shell; the
+                    // fixed one passes it as one argument and names it back unresolved.
+                    "/ping" => {
+                        let product = value.split_once(";echo ").and_then(|(_, e)| {
+                            let (a, b) = e.split_once('*')?;
+                            Some(a.trim().parse::<u128>().ok()? * b.trim().parse::<u128>().ok()?)
+                        });
+                        let tail = product.map(|p| format!("\n{p}")).unwrap_or_default();
+                        (200, format!("PING ok{tail}"))
+                    }
+                    "/ping-fixed" => (200, format!("ping: {value}: Name or service not known")),
+                    // SSRF: the flawed route fetches what it is given; the fixed one checks
+                    // the destination against an allow-list and answers 200 either way.
+                    "/fetch" => {
+                        let rest = value.strip_prefix("http://").unwrap_or("");
+                        let (host, tail) = rest.split_once('/').unwrap_or((rest, ""));
+                        if let Ok(mut out) = std::net::TcpStream::connect(host) {
+                            let _ = write!(
+                                out,
+                                "GET /{tail} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = std::io::Read::read_to_end(&mut out, &mut Vec::new());
+                        }
+                        (200, "{\"fetched\":true}".into())
+                    }
+                    "/fetch-fixed" => (200, "{\"error\":\"destination not allowed\"}".into()),
+                    "/fetch-reject" => (400, "{\"error\":\"destination not allowed\"}".into()),
+                    _ => (404, "{}".into()),
+                };
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Type: text/plain\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+/// A kit that runs one engine check and reports what it saw, as a real retest would.
+fn fix_kit(id: &str, class: &str, route: &str, check: &str) -> String {
+    format!(
+        r#"// @id: {id}
+// @vuln_class: {class}
+// @requires_auth_count: 1
+async function cxgProbe(cxg) {{
+  const seen = await (async () => {{ {check} }})();
+  return [{{id: '{id}', vuln_class: '{class}', confirmed: seen, endpoint: 'GET {route}',
+    description: 'retest', evidence: {{outcome: seen ? 'confirmed' : 'refuted'}}}}];
+}}
+"#
+    )
+}
+
+fn sql_check(route: &str) -> String {
+    format!("return (await cxg.sqli.boolean({{inject: {{path: '{route}?f=__CXG_COND__'}}}})).observed === true;")
+}
+
+fn command_check(route: &str) -> String {
+    format!(
+        "const host = encodeURIComponent('127.0.0.1;echo __CXG_A__*__CXG_B__'); \
+         return (await cxg.oracle.marker({{inject: {{path: '{route}?host=' + host}}, \
+         control: {{path: '{route}?host=127.0.0.1'}}, channel: 'command_echo'}})).observed === true;"
+    )
+}
+
+fn ssrf_check(route: &str, label: &str, plant: bool) -> String {
+    let sent = if plant {
+        "encodeURIComponent(planted)"
+    } else {
+        "'none'"
+    };
+    format!(
+        "const planted = cxg.oast.url('{label}'); \
+         await cxg.fetch('{route}?u=' + {sent}); \
+         return (await cxg.oast.poll('{label}', {{timeoutMs: 3000}})).length > 0;"
+    )
+}
+
+// @comment -- "Pins the retest of a fixed injection end to end: for SQL injection, command injection and SSRF the same retest confirms on the flawed route and refutes, proven, on the fixed one, and the scan output's verdict record says so; a route that is down, busy, blocked by the app or an edge, rejects with a 4xx, or where cxg's check was never armed, never refutes. XSS runs only in the Python engine and is pinned in pentest/tests/test_injection_refutation_live.py."
+#[test]
+fn a_fixed_injection_is_refuted_and_a_failed_retest_is_not() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let target = format!("http://127.0.0.1:{}", serve_fix(false));
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    let cases: &[(&str, &str, &str, String)] = &[
+        ("sql-flawed", "sql_injection", "/items", sql_check("/items")),
+        (
+            "sql-fixed",
+            "sql_injection",
+            "/items-fixed",
+            sql_check("/items-fixed"),
+        ),
+        (
+            "sql-waf",
+            "sql_injection",
+            "/items-waf",
+            sql_check("/items-waf"),
+        ),
+        (
+            "sql-edge",
+            "sql_injection",
+            "/items-edge",
+            sql_check("/items-edge"),
+        ),
+        (
+            "sql-busy",
+            "sql_injection",
+            "/items-busy",
+            sql_check("/items-busy"),
+        ),
+        (
+            "sql-down",
+            "sql_injection",
+            "/items-down",
+            sql_check("/items-down"),
+        ),
+        (
+            "sql-unarmed",
+            "sql_injection",
+            "/items-fixed",
+            "await cxg.fetch('/items-fixed?f=1'); return false;".into(),
+        ),
+        (
+            "cmd-flawed",
+            "command_injection",
+            "/ping",
+            command_check("/ping"),
+        ),
+        (
+            "cmd-fixed",
+            "command_injection",
+            "/ping-fixed",
+            command_check("/ping-fixed"),
+        ),
+        (
+            "cmd-waf",
+            "command_injection",
+            "/items-waf",
+            command_check("/items-waf"),
+        ),
+        (
+            "ssrf-flawed",
+            "ssrf",
+            "/fetch",
+            ssrf_check("/fetch", "ssrf-1", true),
+        ),
+        (
+            "ssrf-fixed",
+            "ssrf",
+            "/fetch-fixed",
+            ssrf_check("/fetch-fixed", "ssrf-2", true),
+        ),
+        (
+            "ssrf-reject",
+            "ssrf",
+            "/fetch-reject",
+            ssrf_check("/fetch-reject", "ssrf-3", true),
+        ),
+        (
+            "ssrf-unarmed",
+            "ssrf",
+            "/fetch-fixed",
+            ssrf_check("/fetch-fixed", "ssrf-4", false),
+        ),
+    ];
+    for (id, class, route, check) in cases {
+        fs::write(
+            kits.join(format!("{id}.js")),
+            fix_kit(id, class, route, check),
+        )
+        .unwrap();
+    }
+    stamp(&kits);
+    let listener = ["--oast-listener", "127.0.0.1"];
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &listener);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    let verdict = |id: &str| {
+        let r = records
+            .get(id)
+            .unwrap_or_else(|| panic!("no record for {id}: {report:#}"));
+        (r["verdict"].as_str().unwrap().to_string(), r.clone())
+    };
+    for id in ["sql-flawed", "cmd-flawed", "ssrf-flawed"] {
+        let (v, r) = verdict(id);
+        assert_eq!(v, "confirmed", "{id}: {r:#}");
+    }
+    for (id, label) in [
+        ("sql-fixed", "SQL-injection"),
+        ("cmd-fixed", "command-injection"),
+        ("ssrf-fixed", "SSRF"),
+    ] {
+        let (v, r) = verdict(id);
+        assert_eq!(v, "refuted", "{id}: {r:#}");
+        assert_eq!(r["triage"]["proof_status"], "proven", "{id}");
+        let reason = r["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!("the {label} check armed and silent"))
+                && reason.contains("handled as data"),
+            "{id}: {reason}"
+        );
+    }
+    for id in [
+        "sql-waf",
+        "sql-edge",
+        "sql-busy",
+        "sql-down",
+        "sql-unarmed",
+        "cmd-waf",
+        "ssrf-reject",
+        "ssrf-unarmed",
+    ] {
+        let (v, r) = verdict(id);
+        assert_ne!(v, "refuted", "{id}: {r:#}");
+    }
+    // The SSRF refutation rests on a control call cxg made to its own listener.
+    let audit = audit_rows(&session);
+    assert!(audit
+        .iter()
+        .any(|row| row["method"] == "OAST_CONTROL" && row["template_id"] == "ssrf-fixed"));
+    agrees_with_python(
+        home.path(),
+        &target,
+        &kits,
+        &auth,
+        "alice",
+        &listener,
+        &report,
+        &[],
+    );
+}
+
+/// A fixed route that ends the tester's session: the check is answered normally and stays
+/// silent, yet the session is found dead after the test, so the retest is not a refutation.
+#[test]
+fn a_retest_that_signs_the_tester_out_is_not_a_refutation() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let target = format!("http://127.0.0.1:{}", serve_fix(true));
+    let home = TempDir::new().unwrap();
+    let auth = home.path().join("auth");
+    let kits = home.path().join("kits");
+    fs::create_dir_all(&auth).unwrap();
+    fs::create_dir_all(&kits).unwrap();
+    profile(&auth, "alice", &target);
+    fs::write(
+        kits.join("sql-out.js"),
+        fix_kit(
+            "sql-out",
+            "sql_injection",
+            "/items-out",
+            &sql_check("/items-out"),
+        ),
+    )
+    .unwrap();
+    stamp(&kits);
+    let (output, session) = native_scan(home.path(), &target, &kits, &auth, &[]);
+    let session = session.unwrap_or_else(|| panic!("no engine session: {output:?}"));
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("report.json")).unwrap()).unwrap();
+    let records = records_of(&scan_output(&home.path().join("out.json")));
+    let record = &records["sql-out"];
+    assert_eq!(
+        (&record["verdict"], &record["cause"]),
+        (&"inconclusive".into(), &"refusal".into()),
+        "{record:#}"
+    );
+    assert!(record["reason"]
+        .as_str()
+        .unwrap()
+        .contains("injection refutation is inconclusive: session liveness was not proven"));
+    // The native run ended this app's session: the Python run gets an app of its own.
+    let again = format!("http://127.0.0.1:{}", serve_fix(true));
+    profile(&auth, "alice", &again);
+    agrees_with_python(
+        home.path(),
+        &again,
+        &kits,
+        &auth,
+        "alice",
+        &[],
+        &report,
+        &[],
+    );
+}

@@ -517,6 +517,23 @@ struct RawRequest<'a> {
     operation: Option<String>,
 }
 
+/// What the app answered to one request an engine check sent: the facts the injection
+/// refutation reads (docs/verdict-record.md, "Refuting an injection test"). A request that
+/// got no answer has status 0.
+fn answer_of(result: &Value, arm: &str, identity: &str) -> Value {
+    json!({"arm": arm, "status": result.get("status").and_then(Value::as_u64).unwrap_or(0),
+        "redirected": result.get("redirected").cloned().unwrap_or(Value::Bool(true)),
+        "response_class": result.get("response_class").cloned().unwrap_or(json!("")),
+        "rate_limited": result.get("rate_limited").cloned().unwrap_or(Value::Bool(true)),
+        "identity": identity})
+}
+
+/// The same answer, named for the arm that sent it.
+fn with_arm(mut answer: Value, arm: &str) -> Value {
+    answer["arm"] = json!(arm);
+    answer
+}
+
 /// `js_engine._normalise_multipart` plus the framing Playwright does: a string is a form
 /// field, `{name, mimeType, buffer}` is a file whose buffer is base64.
 fn multipart_body(multipart: &Value) -> std::result::Result<(String, Vec<u8>), String> {
@@ -2677,6 +2694,8 @@ impl Engine<'_> {
             let body_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let result = json!({"request_id": request_id, "status": status, "headers": response_headers,
                 "body_text": text, "body_json": body_json, "url": url,
+                "redirected": hop > 0, "response_class": class.response_class,
+                "rate_limited": class.rate_limited,
                 "body_b64": base64::engine::general_purpose::STANDARD.encode(bytes),
                 "body_sha256": sha, "content_length": bytes.len()});
             let location = response_headers
@@ -2795,7 +2814,7 @@ impl Engine<'_> {
         template: &str,
         idx: usize,
         concrete: (String, String, Option<String>, Map<String, Value>),
-    ) -> std::result::Result<(f64, String, String), String> {
+    ) -> std::result::Result<(f64, String, String, Value), String> {
         let (method, full, body, headers) = concrete;
         let fingerprint = format!(
             "{method} {full} {} {}",
@@ -2821,7 +2840,8 @@ impl Engine<'_> {
             return Err(py_str(e));
         }
         let text = result["body_text"].as_str().unwrap_or_default().to_string();
-        Ok((ms, text, fingerprint))
+        let identity = self.roster[idx].name.clone();
+        Ok((ms, text, fingerprint, answer_of(&result, "", &identity)))
     }
 
     /// `random.randint(lo, hi)` from the system's random source.
@@ -2844,6 +2864,9 @@ impl Engine<'_> {
                 .unwrap_or(json!({}))
         };
         let mut proof_request = json!({});
+        // What the app answered to every request the oracle sent (docs/verdict-record.md,
+        // "Refuting an injection test").
+        let mut answers: Vec<Value> = Vec::new();
         let record = match op {
             "timing" => {
                 let (baseline, inject) = (spec("baseline"), spec("inject"));
@@ -2868,7 +2891,8 @@ impl Engine<'_> {
                             proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
                         }
                         match self.sqli_issue(template, idx, concrete).await {
-                            Ok((ms, _, _)) => {
+                            Ok((ms, _, _, answer)) => {
+                                answers.push(with_arm(answer, arm));
                                 if let Some(Value::Array(a)) = arms.get_mut(arm) {
                                     a.push(json!(ms));
                                 }
@@ -2903,19 +2927,23 @@ impl Engine<'_> {
                         json!({"oracle": "error_based_extraction", "observed": false, "unsupported": true,
                         "reason": format!("the extraction oracle could not send the injection request: {why}")})
                     }
-                    Ok((_, inject_body, fingerprint)) => {
+                    Ok((_, inject_body, fingerprint, answer)) => {
+                        answers.push(with_arm(answer, "inject"));
                         let concrete = self.sqli_concrete(&control, &[]);
                         match self.sqli_issue(template, idx, concrete).await {
                             Err(why) => {
                                 json!({"oracle": "error_based_extraction", "observed": false, "unsupported": true,
                                 "reason": format!("the extraction oracle could not send the control request: {why}")})
                             }
-                            Ok((_, control_body, _)) => so::evaluate_extraction(
-                                &inject_body,
-                                &control_body,
-                                &marker,
-                                &fingerprint,
-                            ),
+                            Ok((_, control_body, _, answer)) => {
+                                answers.push(with_arm(answer, "control"));
+                                so::evaluate_extraction(
+                                    &inject_body,
+                                    &control_body,
+                                    &marker,
+                                    &fingerprint,
+                                )
+                            }
                         }
                     }
                 }
@@ -2941,7 +2969,8 @@ impl Engine<'_> {
                             proof_request = self.sqli_request(&inject, &concrete.0, &concrete.1);
                         }
                         match self.sqli_issue(template, idx, concrete).await {
-                            Ok((_, body, _)) => {
+                            Ok((_, body, _, answer)) => {
+                                answers.push(with_arm(answer, arm));
                                 if arm == so::BOOLEAN_ARM_TRUE {
                                     bodies.0.push(body);
                                 } else {
@@ -2972,6 +3001,8 @@ impl Engine<'_> {
                 return json!({"error": format!("unknown sqli operation {} (expected timing, extract or boolean)", triage::py_repr(other))})
             }
         };
+        let mut record = record;
+        record["answers"] = json!(answers);
         let mut kept = record.clone();
         kept["request"] = proof_request;
         self.sqli_observations.push(kept);
@@ -3054,6 +3085,13 @@ impl Engine<'_> {
             let ms = (started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
             record["interactions"] = json!(interactions);
             record["duration_ms"] = json!(ms);
+            record["waited_s"] = json!(ms / 1000.0);
+            let canary = self.oast.as_ref().map_or("external", |s| s.kind());
+            record["canary"] = json!(canary);
+            record["delivered"] = json!(self.canary_deliveries(&safe));
+            if interactions.is_empty() && canary == "listener" {
+                record["control"] = self.oast_control(template, &identity).await;
+            }
             self.actors.push(identity.clone());
             let url = format!(
                 "oast://{safe}.{}",
@@ -3078,6 +3116,73 @@ impl Engine<'_> {
         }
         self.oast_observations.push(record);
         Value::Array(interactions)
+    }
+
+    /// The requests this kit sent so far whose URL or body carries the URL planted for
+    /// `label`, as the app answered them.
+    fn canary_deliveries(&self, label: &str) -> Vec<Value> {
+        let Some(session) = self.oast.as_ref() else {
+            return Vec::new();
+        };
+        self.observations
+            .iter()
+            .filter(|o| {
+                o.get("request_id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.request_bodies.get(&id))
+                    .is_some_and(|x| session.carries(&x.sent, label))
+            })
+            .map(|o| {
+                json!({"arm": "delivery", "status": o.get("status").cloned().unwrap_or(json!(0)),
+                    "redirected": o.get("redirected").cloned().unwrap_or(Value::Bool(true)),
+                    "response_class": o.get("response_class").cloned().unwrap_or(json!("")),
+                    "rate_limited": o.get("rate_limited").cloned().unwrap_or(Value::Bool(true)),
+                    "identity": o.get("profile").cloned().unwrap_or(Value::Null)})
+            })
+            .collect()
+    }
+
+    /// After a poll that read nothing, cxg calls its own listener under a fresh label and
+    /// reads that call back, so a silent poll is known to have had a live listener behind it.
+    // @comment -- "The control request goes from cxg to its own listener, never to the target, so it is not held to the target's scope; it carries a label only cxg knows, and its answer is read back through the same poll the kit's label was."
+    async fn oast_control(&mut self, template: &str, identity: &str) -> Value {
+        let label = oast::normalize_label(&format!(
+            "cxgctl-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        ));
+        let Some(url) = self.oast.as_ref().map(|s| s.planted_url(&label)) else {
+            return Value::Null;
+        };
+        let started = Instant::now();
+        let sent = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+        {
+            Ok(client) => client.get(&url).send().await.is_ok(),
+            Err(_) => false,
+        };
+        let mut received = false;
+        if let Some(session) = self.oast.as_mut() {
+            received = !session
+                .poll(&label, Duration::from_secs(3))
+                .await
+                .is_empty();
+        }
+        let ms = (started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        self.audit.request(
+            identity,
+            template,
+            "OAST_CONTROL",
+            &url,
+            if received { 200 } else { 204 },
+            ms,
+            "",
+            if sent { "" } else { "control request failed" },
+            "engine",
+            "oast_control",
+        );
+        json!({"label": label, "sent": sent, "received": received})
     }
 
     /// `bridge._oast_redirect`: stage a redirect on the listener and return its URL.
@@ -4631,6 +4736,8 @@ impl Engine<'_> {
                 .unwrap_or_default()
         };
         let mut proof_request = json!({});
+        // What the app answered to every request the marker and content oracles sent.
+        let mut answers: Vec<Value> = Vec::new();
         let (key, record) = match op {
             "marker" => {
                 let channel = Some(text("channel"))
@@ -4652,19 +4759,23 @@ impl Engine<'_> {
                     Err(why) => json!({"oracle": channel, "observed": false, "unsupported": true,
                         "reason": format!("the marker-echo oracle could not send the injection request: {why}")}),
                     Ok(rinj) => {
+                        answers.push(answer_of(&rinj, "inject", &self.roster[idx].name));
                         let concrete = self.sqli_concrete(&spec("control"), &[]);
                         match self.oracle_issue(template, idx, concrete, -1).await {
                             Err(why) => {
                                 json!({"oracle": channel, "observed": false, "unsupported": true,
                                 "reason": format!("the marker-echo oracle could not send the control request: {why}")})
                             }
-                            Ok(rctl) => co::evaluate_marker_echo(
-                                rinj["body_text"].as_str().unwrap_or_default(),
-                                rctl["body_text"].as_str().unwrap_or_default(),
-                                &marker,
-                                &channel,
-                                rinj["fingerprint"].as_str().unwrap_or_default(),
-                            ),
+                            Ok(rctl) => {
+                                answers.push(answer_of(&rctl, "control", &self.roster[idx].name));
+                                co::evaluate_marker_echo(
+                                    rinj["body_text"].as_str().unwrap_or_default(),
+                                    rctl["body_text"].as_str().unwrap_or_default(),
+                                    &marker,
+                                    &channel,
+                                    rinj["fingerprint"].as_str().unwrap_or_default(),
+                                )
+                            }
                         }
                     }
                 };
@@ -4678,6 +4789,7 @@ impl Engine<'_> {
                         "reason": format!("the content-readback oracle could not send the control request: {why}")})
                     }
                     Ok(rctl) => {
+                        answers.push(answer_of(&rctl, "control", &self.roster[idx].name));
                         let control_body =
                             rctl["body_text"].as_str().unwrap_or_default().to_string();
                         let inject = spec("inject");
@@ -4695,6 +4807,11 @@ impl Engine<'_> {
                                     );
                                 }
                                 Ok(rinj) => {
+                                    answers.push(answer_of(
+                                        &rinj,
+                                        "inject",
+                                        &self.roster[idx].name,
+                                    ));
                                     let obs = co::evaluate_content_readback(
                                         rinj["body_text"].as_str().unwrap_or_default(),
                                         &control_body,
@@ -4970,6 +5087,10 @@ impl Engine<'_> {
                 )
             }
         };
+        let mut record = record;
+        if key == co::MARKER_KEY || key == co::CONTENT_KEY {
+            record["answers"] = json!(answers);
+        }
         self.class_oracle_observations
             .push(json!({"reserved_key": key, "record": record.clone(), "request": proof_request}));
         Ok(record)
@@ -5082,6 +5203,57 @@ impl Engine<'_> {
         obs["attacker"] = json!(self.roster[attacker].name);
         obs["reference_profile"] = json!(self.roster[reference].name);
         obs
+    }
+
+    /// Whether `name`'s session is still live after a test: anonymous, or proven live at the
+    /// start of the run and again now by its liveness check.
+    async fn live_after_test(&mut self, name: &str) -> bool {
+        let Some(i) = self.index_of(name) else {
+            return false;
+        };
+        if self.roster[i].anonymous {
+            return true;
+        }
+        if !self.liveness.get(name).is_some_and(|s| s["alive"] == true) {
+            return false;
+        }
+        let member = &self.roster[i];
+        let Some(path) = member.store.as_ref().and_then(|p| p.liveness_path.clone()) else {
+            return false;
+        };
+        let expected = member
+            .store
+            .as_ref()
+            .and_then(|p| p.liveness_expected_status.clone());
+        let url = resolve_http_url(&self.run.target, &path);
+        // No redirect is followed: a session the app ended answers with a redirect to its
+        // sign-in page, and that page's own 200 must not read as a live session.
+        let mut request = self.oracle_client.get(&url);
+        for (k, v) in member.headers(&url) {
+            request = request.header(k, v);
+        }
+        let started = Instant::now();
+        self.total_requests += 1;
+        let (status, failure) = match request.send().await {
+            Ok(r) => (r.status().as_u16(), String::new()),
+            Err(e) => (0, format!("request failed: {e}")),
+        };
+        self.audit.request(
+            name,
+            "",
+            "GET",
+            &url,
+            status,
+            started.elapsed().as_secs_f64() * 1000.0,
+            "",
+            &failure,
+            "engine",
+            "liveness",
+        );
+        match &expected {
+            Some(codes) if !codes.is_empty() => codes.contains(&status),
+            _ => (200..300).contains(&status),
+        }
     }
 
     async fn check_liveness(&mut self) {
@@ -6465,6 +6637,15 @@ async fn dispatch(
                 };
                 f.insert("model_vuln_class".into(), model_vuln_class.clone());
                 f.insert("vuln_class".into(), json!(vuln_class));
+                // @comment -- "An injection refutation rests on the sessions that sent the check's requests. Each signed-in one must be proven live again after the test, so an app that signed the tester out (even one whose sign-in page answers 200) cannot read as fixed."
+                if let Some(found) = triage::injection_refutation(&f, &refusal_statuses) {
+                    for name in &found.identities {
+                        if !engine.live_after_test(name).await && !liveness.contains(name) {
+                            liveness.push(name.clone());
+                        }
+                    }
+                    liveness.sort();
+                }
                 let ctx = triage::Context {
                     route_access: kit.route_access(),
                     refusal_control: Some(control).filter(|c| !c.is_null()),

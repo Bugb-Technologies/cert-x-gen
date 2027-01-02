@@ -169,14 +169,80 @@ verdict does not rest on one field alone.
 
 ### What cxg can refute today
 
-Each way the engine observes a protection is an access-control observation: a paired
-control, an anonymous read, a filtered list or a kit's stated control. So today only an
-access-control test (a cross-identity read, missing authentication, a filtered list) can be
-`refuted`. An injection-class test (SQL injection, XSS, SSRF, command injection and the rest)
-on a fixed target gives `inconclusive`, with cause `refusal` or `unproven`. Not seeing the
-flaw is not the same as the engine seeing a protection. A program-target class (a crash, a
-hang, memory safety) is never refuted by its kit either. If triage gains a new way to prove a
-protection, it reaches the record through `proof_status`, and this contract does not change.
+cxg refutes a test only where the engine itself observed the protection. It has two kinds
+of observation:
+
+- **Access control.** A paired control, an anonymous read, a filtered list or a kit's stated
+  control. These refute a cross-identity read, missing authentication and a filtered list.
+- **Payload handled as data.** This refutes four injection classes: SQL injection,
+  command injection, SSRF and XSS. The rules are in the next section.
+
+Every other class on a fixed target gives `inconclusive`, with cause `refusal` or
+`unproven`. That includes SSTI, XXE, path traversal and the other response-observable
+classes. Not seeing the flaw is not the same as the engine seeing a protection. A
+program-target class (a crash, a hang, memory safety) is never refuted by its kit either. A
+new way to prove a protection reaches the record through `proof_status`, and this contract
+does not change.
+
+### Refuting an injection test: the payload was handled as data
+
+Silence is never a refutation. A quiet check refutes only when the engine shows three things
+from its own traffic:
+
+1. **Its check was armed.** It chose the payload and sent it, and the check could run.
+2. **The app answered normally.** It answered the payload and the check's control.
+3. **The check stayed silent.** The signal it fires on was absent.
+
+The kit's own word only ever blocks a refutation. If the kit claims the flaw, or says it
+could not evaluate, the finding is not refuted.
+
+A request is **answered normally** when all of these hold:
+
+- its status is 2xx, the same status as every other request of the same check;
+- no redirect was followed;
+- the response was not classed as an edge or challenge response, and not as a rate limit.
+
+So a refusal never refutes, whether it comes from a firewall, a rate limit, a sign-in
+redirect, a 401 or 403, or a 400 from input validation. cxg cannot tell a fix that rejects
+the input from a filter in front of the app. Such a test stays `inconclusive` (`refusal` or
+`unproven`) and keeps its earlier `confirmed`.
+
+Each record of the check keeps what the engine saw of every request it sent, under
+`answers` (`arm`, `status`, `redirected`, `response_class`, `rate_limited`, `identity`).
+Each OAST poll is kept under `oast.poll_checks`: its label, the canary kind, how long it
+waited, how many callbacks it read, the control call and the requests that delivered the
+planted URL.
+
+| Class | The check | Silent means | Also needed |
+|---|---|---|---|
+| SQL injection | At least one engine SQL-injection oracle (`cxg.sqli` timing, extract or boolean). Every one the test ran counts. | Timing: no separation, and the injected arm's median is less than the required margin above the baseline. Extract: the database-computed marker is absent. Boolean: each arm is stable across at least 2 samples and the two arms do not differ. | |
+| Command injection | At least one engine marker-echo oracle (`cxg.oracle.marker`) that is not the SSTI channel. | The engine's arithmetic product is absent from the injection response. | |
+| SSRF | At least one poll of cxg's own listener for the planted label. A content-readback oracle (`cxg.oracle.content`) alone never refutes SSRF, because a fetcher may not read files or reach cloud metadata even when it is open to SSRF. | No callback for the label in a wait of at least 2 seconds. | The planted URL reached the app in a request the engine saw answered normally before the poll. In the same poll, cxg called a control label on the same listener and read it back, so the listener was proven live. The canary must be cxg's own listener (automatic or `--oast-listener`). An interactsh or external canary cannot show cxg's own control, so it never refutes. Any content-readback record must be silent too. |
+| XSS | At least one `cxg.page.probeXss` GET whose URL carries `__CXG_XSS__`, where the engine puts its own marker. The Python engine runs it, in a browser. When cxg chooses the engine, a kit that uses `cxg.page` goes to the Python engine. | No dialog, sentinel call or console line carrying the marker while the page was watched. The marker came back in the page, but no query value that carried it came back as sent. | A POST probe, or a kit that chose its own marker, never refutes. |
+
+Across all classes:
+
+- Every record of the check must be silent and answered normally. One record that fired,
+  could not run or was refused stops the refutation.
+- If the test also polled an OAST canary, every poll must meet the SSRF rule. A callback
+  would have proven the flaw.
+- **Sessions.** Each signed-in identity that sent the check's requests must be proven live
+  by its liveness check. It is checked at the start of the run and again after the test.
+  An app that signs the tester out therefore never gives `refuted`, even when its sign-in
+  page answers 200 to every request. An identity with no liveness check cannot back a
+  refutation. An anonymous identity needs none.
+- HTTP interference anywhere on the probed endpoint stops it, as for every test.
+
+The `triage` reason names the class and the statuses the app answered with. The
+`exchange_ref` lines hold every request the check sent and its control.
+
+**What `refuted` does not claim.** It says that the payload this test sends, at the place
+the test names, was answered and handled as data on this commit. It does not say that the
+parameter is safe from every payload. It also does not check, by itself, that the same
+test showed the flaw on an earlier commit. A reader pairs the two results by
+`kit_sha256` and `finding_id`. A test whose payload never fit the sink (a wrong quote
+style, a database dialect whose delay function differs) is silent on flawed code too. Only
+that pairing shows the check fires where the flaw is.
 
 ## Evidence
 

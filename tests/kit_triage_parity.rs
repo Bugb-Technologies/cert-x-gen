@@ -22,6 +22,7 @@ fn rust_triage_matches_python_on_every_vector() {
     let mut mismatches = Vec::new();
     let mut unported_proofs = 0;
     let mut ported_proven = 0;
+    let mut refuted_proven = std::collections::BTreeSet::new();
     for v in vectors {
         let ix = |i: usize| v[i].as_u64().unwrap() as usize;
         let mut finding: Map<String, Value> = fx["finding"].as_object().unwrap().clone();
@@ -82,7 +83,13 @@ fn rust_triage_matches_python_on_every_vector() {
         if want[0] == "confirmed" && want[3] == "proven" && ported {
             ported_proven += 1;
         }
-        if unported && !ported {
+        // A proven refutation gets no tolerance in any class: the injection refutation
+        // (docs/verdict-record.md) is ported whole, reason text included.
+        let refutation = want[0] == "refuted" && want[3] == "proven";
+        if refutation && have == want {
+            refuted_proven.insert(v[1].as_str().unwrap().to_string());
+        }
+        if unported && !ported && !refutation {
             unported_proofs += 1;
         } else if have != want {
             mismatches.push(format!(
@@ -106,6 +113,12 @@ fn rust_triage_matches_python_on_every_vector() {
         ported_proven > 0,
         "no vector exercises a proof the native runtime has ported"
     );
+    for class in ["sql_injection", "command_injection", "ssrf", "xss"] {
+        assert!(
+            refuted_proven.contains(class),
+            "no vector exercises the {class} injection refutation"
+        );
+    }
     // Shrinks as proofs are ported; it must never cover most of the vectors.
     assert!(
         unported_proofs * 4 < vectors.len(),

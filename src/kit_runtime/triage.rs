@@ -2022,6 +2022,295 @@ fn apply_route_access(
     verdict
 }
 
+// ── Refuting an injection test: the payload was handled as data ─────────────
+// docs/verdict-record.md, "Refuting an injection test", is the contract;
+// `mutator.injection_refutation` is the reference this port is held to by the vectors.
+
+/// The classes cxg refutes from the engine's observation that the payload was handled as data.
+pub const INJECTION_REFUTABLE_CLASSES: &[&str] =
+    &["sql_injection", "command_injection", "ssrf", "xss"];
+/// `OAST_REFUTE_MIN_WAIT_S`: the shortest silent poll after delivery that may refute.
+pub const OAST_REFUTE_MIN_WAIT_S: f64 = 2.0;
+/// `OAST_REFUTE_CANARY`: the one canary kind whose control cxg sends and reads back itself.
+pub const OAST_REFUTE_CANARY: &str = "listener";
+/// Each SQL-injection record key, and what its oracle did not see when it is silent.
+const SQLI_RECORD_KEYS: &[(&str, &str)] = &[
+    (
+        "_cxg_sqli_timing",
+        "the timing oracle saw no injected delay",
+    ),
+    (
+        "_cxg_sqli_extract",
+        "the extraction oracle saw no database-computed marker",
+    ),
+    (
+        "_cxg_sqli_boolean",
+        "the boolean oracle saw no true/false differential",
+    ),
+];
+
+/// What `injection_refutation` found: the reason, and the signed-in identities whose
+/// sessions it rests on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InjectionRefutation {
+    /// The triage reason.
+    pub reason: String,
+    /// Identities that sent the check's requests, for the engine to prove live.
+    pub identities: Vec<String>,
+}
+
+fn stamp_records(ev: &Map<String, Value>, key: &str) -> Vec<Value> {
+    match ev.get(key) {
+        Some(Value::Object(o)) => vec![Value::Object(o.clone())],
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// `_number`: a JSON number that is not a bool.
+fn number(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64)
+}
+
+/// `_is_int` over JSON: an integer number.
+fn json_int(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => n.as_i64(),
+        _ => None,
+    }
+}
+
+fn record_answers(record: &Value) -> Option<Vec<Value>> {
+    match record.get("answers") {
+        Some(Value::Array(a)) if !a.is_empty() => Some(a.clone()),
+        _ => None,
+    }
+}
+
+/// `_normal_statuses`: the one status every answer shares, when each is normal.
+fn normal_status(answers: &[Value]) -> Option<i64> {
+    let mut seen: Option<i64> = None;
+    for answer in answers {
+        let o = answer.as_object()?;
+        let status = json_int(o.get("status")).filter(|s| (200..300).contains(s))?;
+        if o.get("redirected") != Some(&Value::Bool(false))
+            || o.get("response_class").and_then(Value::as_str) != Some("app")
+            || o.get("rate_limited") != Some(&Value::Bool(false))
+        {
+            return None;
+        }
+        match seen {
+            Some(s) if s != status => return None,
+            _ => seen = Some(status),
+        }
+    }
+    seen
+}
+
+fn sqli_silent(key: &str, record: &Value) -> bool {
+    let Some(o) = record.as_object() else {
+        return false;
+    };
+    if is_true(o, "unsupported") {
+        return false;
+    }
+    match key {
+        "_cxg_sqli_timing" => {
+            let (b, i, m) = (
+                number(o.get("baseline_median_ms")),
+                number(o.get("inject_median_ms")),
+                number(o.get("required_margin_ms")),
+            );
+            o.get("distributions_separated") == Some(&Value::Bool(false))
+                && matches!((b, i, m), (Some(b), Some(i), Some(m)) if i - b < m)
+        }
+        "_cxg_sqli_extract" => {
+            o.get("marker").is_some_and(truthy)
+                && o.get("present_under_injection") == Some(&Value::Bool(false))
+        }
+        _ => {
+            is_true(o, "within_arm_stable")
+                && o.get("arms_differ") == Some(&Value::Bool(false))
+                && json_int(o.get("samples")).is_some_and(|s| s >= 2)
+        }
+    }
+}
+
+fn marker_silent(record: &Value) -> bool {
+    record.as_object().is_some_and(|o| {
+        !is_true(o, "unsupported")
+            && o.get("marker").is_some_and(truthy)
+            && o.get("present_under_injection") == Some(&Value::Bool(false))
+            && o.get("oracle").and_then(Value::as_str) != Some("ssti_eval")
+    })
+}
+
+fn content_silent(record: &Value) -> bool {
+    record.as_object().is_some_and(|o| {
+        !is_true(o, "unsupported") && o.get("present_under_injection") == Some(&Value::Bool(false))
+    })
+}
+
+fn xss_silent(record: &Value) -> bool {
+    record.as_object().is_some_and(|o| {
+        o.get("executed") == Some(&Value::Bool(false))
+            && is_true(o, "engine_marker")
+            && o.get("marker").is_some_and(truthy)
+            && is_true(o, "marker_in_response")
+            && o.get("verbatim_in_response") == Some(&Value::Bool(false))
+    })
+}
+
+fn poll_silent(check: &Value) -> bool {
+    let Some(o) = check.as_object() else {
+        return false;
+    };
+    o.get("canary").and_then(Value::as_str) == Some(OAST_REFUTE_CANARY)
+        && !o.get("error").is_some_and(truthy)
+        && json_int(o.get("interactions")) == Some(0)
+        && number(o.get("waited_s")).is_some_and(|w| w >= OAST_REFUTE_MIN_WAIT_S)
+        && o.get("control")
+            .and_then(Value::as_object)
+            .is_some_and(|c| is_true(c, "received"))
+}
+
+/// `_oast_polls`: the silent polls cxg stamped, `Some([])` when none, `None` when one was
+/// not silent.
+fn oast_polls(ev: &Map<String, Value>) -> Option<Vec<Value>> {
+    let Some(oast) = ev
+        .get("oast")
+        .and_then(Value::as_object)
+        .filter(|o| o.get("source").and_then(Value::as_str) == Some("cxg-oast-poll"))
+    else {
+        return Some(Vec::new());
+    };
+    let polls = match json_int(oast.get("polls")) {
+        Some(n) if n != 0 => n,
+        _ => return Some(Vec::new()),
+    };
+    if json_int(oast.get("interaction_count")) != Some(0)
+        || oast.get("interactions").is_some_and(truthy)
+        || oast.get("errors").is_some_and(truthy)
+        || oast.get("pollable") != Some(&Value::Bool(true))
+    {
+        return None;
+    }
+    let checks = oast.get("poll_checks").and_then(Value::as_array)?;
+    if i64::try_from(checks.len()).ok() != Some(polls) || !checks.iter().all(poll_silent) {
+        return None;
+    }
+    Some(checks.clone())
+}
+
+/// `mutator.injection_refutation`: the engine's observation that an injection test's payload
+/// was handled as data, or `None` when it does not hold.
+pub fn injection_refutation(
+    finding: &Map<String, Value>,
+    declared: &[u64],
+) -> Option<InjectionRefutation> {
+    let vc = canonical(
+        finding
+            .get("vuln_class")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    if !INJECTION_REFUTABLE_CLASSES.contains(&vc.as_str()) {
+        return None;
+    }
+    let ev = finding.get("evidence").and_then(Value::as_object)?;
+    if finding.get("confirmed") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    if normalised_outcome(ev).is_some_and(|o| o == "confirmed" || o == "unevaluated") {
+        return None;
+    }
+    if ["unreachable", "dispatch_failed", "blocked"]
+        .iter()
+        .any(|f| evidence_flag(ev, f))
+    {
+        return None;
+    }
+    if refusal_status(finding, true, declared).is_some() {
+        return None;
+    }
+    let polls = oast_polls(ev)?;
+    let (records, detail, label) = match vc.as_str() {
+        "sql_injection" => {
+            let keyed: Vec<(&str, &str, Value)> = SQLI_RECORD_KEYS
+                .iter()
+                .flat_map(|(k, n)| stamp_records(ev, k).into_iter().map(move |r| (*k, *n, r)))
+                .collect();
+            if keyed.is_empty() || !keyed.iter().all(|(k, _, r)| sqli_silent(k, r)) {
+                return None;
+            }
+            let mut silences: Vec<&str> = keyed.iter().map(|(_, n, _)| *n).collect();
+            silences.dedup();
+            (
+                keyed.into_iter().map(|(_, _, r)| r).collect::<Vec<_>>(),
+                silences.join(", "),
+                "SQL-injection",
+            )
+        }
+        "command_injection" => {
+            let records = stamp_records(ev, super::class_oracle::MARKER_KEY);
+            if records.is_empty() || !records.iter().all(marker_silent) {
+                return None;
+            }
+            (
+                records,
+                "the command sink did not compute the engine's arithmetic marker".to_string(),
+                "command-injection",
+            )
+        }
+        "ssrf" => {
+            let records = stamp_records(ev, super::class_oracle::CONTENT_KEY);
+            if polls.is_empty() || !records.iter().all(content_silent) {
+                return None;
+            }
+            let waited = polls
+                .iter()
+                .filter_map(|c| number(c.get("waited_s")))
+                .fold(f64::INFINITY, f64::min);
+            (
+                records,
+                format!("the target made no call to cxg's own listener in {waited:.1}s after the planted URL reached it, and a control call cxg made to the same listener was read back"),
+                "SSRF",
+            )
+        }
+        _ => {
+            let records = stamp_records(ev, "_cxg_xss_oracle");
+            if records.is_empty() || !records.iter().all(xss_silent) {
+                return None;
+            }
+            (
+                records,
+                "the engine's marker came back in the page with the payload around it changed, and no script carrying it ran while the page was watched".to_string(),
+                "XSS",
+            )
+        }
+    };
+    let mut answers = Vec::new();
+    for record in &records {
+        answers.extend(record_answers(record)?);
+    }
+    for check in &polls {
+        answers.extend(record_answers(&json!({"answers": check.get("delivered")}))?);
+    }
+    let status = normal_status(&answers)?;
+    let mut identities: Vec<String> = answers
+        .iter()
+        .filter_map(|a| a.get("identity").filter(|v| truthy(v)).map(py_str))
+        .collect();
+    identities.sort();
+    identities.dedup();
+    Some(InjectionRefutation {
+        reason: format!(
+            "engine observed the {label} check armed and silent: {detail}; every request of the check was answered {status} with no redirect, so the payload was handled as data"
+        ),
+        identities,
+    })
+}
+
 /// Classify one finding (`mutator.classify`, without the oracles not yet ported:
 /// excluded records and crash restarts).
 pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
@@ -2089,10 +2378,24 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
                 && record.get("verdict").and_then(Value::as_str) == Some("refuted");
         }
     }
+    // @comment -- "The injection refutation decides only where no other engine observation did (no anonymous-read verdict, no routed proof, no filtered-list verdict), and never over a proven confirmation."
+    let mut injected = false;
+    if missing_authn.is_none()
+        && routed.is_none()
+        && !filtered
+        && !(verdict.kind == "confirmed" && verdict.proof_status == ProofStatus::Proven)
+    {
+        if let Some(found) = injection_refutation(finding, &ctx.refusal_statuses) {
+            verdict = Verdict::new("refuted", found.reason, "payload").proven();
+            injected = true;
+        }
+    }
     // @comment -- "A kit's assertions decide only where no engine oracle already did (no anonymous-read verdict, no routed proof, no filtered-list verdict). Their verdict rests on engine-observed traffic, so it is proven; an assertion that did not hold leaves the finding ambiguous with the reason."
     let asserted = ctx.kit_assertions.as_ref().filter(|v| v.is_object());
     let mut decided_by_assertions = false;
-    if let (Some(record), None, None, None) = (asserted, missing_authn, &routed, excluded) {
+    if let (Some(record), None, None, None, false) =
+        (asserted, missing_authn, &routed, excluded, injected)
+    {
         let reason = record.get("reason").map(py_str).unwrap_or_default();
         verdict = match record.get("verdict").and_then(Value::as_str) {
             Some("confirmed") => Verdict::new("confirmed", reason, "payload").proven(),
@@ -2101,7 +2404,14 @@ pub fn classify(finding: &Map<String, Value>, ctx: &Context) -> Verdict {
         };
         decided_by_assertions = verdict.kind != "ambiguous";
     }
-    let mut verdict = finish(&relabelled, ctx, verdict, filtered, decided_by_assertions);
+    let mut verdict = finish(
+        &relabelled,
+        ctx,
+        verdict,
+        filtered,
+        decided_by_assertions,
+        injected,
+    );
     verdict.routed_to = routed;
     verdict
 }
@@ -2158,6 +2468,7 @@ fn finish(
     verdict: Verdict,
     filtered: bool,
     asserted: bool,
+    injected: bool,
 ) -> Verdict {
     let mut verdict = verdict;
     let missing_authn = ctx.missing_authn.as_ref().is_some_and(|v| !v.is_null());
@@ -2186,6 +2497,8 @@ fn finish(
                 "{}: session liveness was not proven in this run for profile(s): {}",
                 if filtered {
                     "filtered-list refutation is inconclusive"
+                } else if injected {
+                    "injection refutation is inconclusive"
                 } else if asserted {
                     "kit-declared paired-control refutation is inconclusive"
                 } else {
@@ -2212,7 +2525,7 @@ fn finish(
             "unknown",
         );
     }
-    if verdict.kind == "refuted" && !missing_authn && !filtered && !asserted {
+    if verdict.kind == "refuted" && !missing_authn && !filtered && !asserted && !injected {
         verdict = match ctx.refusal_control.as_ref().filter(|c| truthy(c)) {
             None => Verdict::new(
                 "inconclusive_refusal",
@@ -2631,5 +2944,35 @@ mod tests {
             );
             assert_eq!(classify(&f, &Context::default()).kind, "ambiguous");
         }
+    }
+
+    /// The parity vectors hold the rule to Python; this pins what only the Rust entry point
+    /// takes: the statuses a kit declared as refusals, and the identities the engine
+    /// re-checks after the test.
+    #[test]
+    fn an_injection_refutation_names_its_identities_and_honours_declared_refusals() {
+        let answer = |status: u64, identity: &str| {
+            json!({"arm": "inject", "status": status, "redirected": false,
+                "response_class": "app", "rate_limited": false, "identity": identity})
+        };
+        let finding = |status: u64| {
+            obj(
+                json!({"vuln_class": "sqli", "evidence": {"outcome": "refuted",
+                "_cxg_sqli_boolean": [{"oracle": "boolean_blind", "observed": false,
+                    "within_arm_stable": true, "arms_differ": false, "samples": 3,
+                    "answers": [answer(status, "bob"), answer(status, "alice")]}]}}),
+            )
+        };
+        let found = injection_refutation(&finding(200), &[]).expect("silent and answered");
+        assert_eq!(found.identities, vec!["alice", "bob"]);
+        assert!(found.reason.contains("answered 200 with no redirect"));
+        // A kit that says 200 is its refusal has not shown the payload was handled.
+        let mut declared = finding(200);
+        declared["evidence"]["status"] = json!(200);
+        assert!(injection_refutation(&declared, &[200]).is_none());
+        // No answer outside 2xx refutes, whatever the check saw.
+        assert!(injection_refutation(&finding(302), &[]).is_none());
+        let v = classify(&finding(200), &Context::default());
+        assert_eq!((v.kind, v.proof_status), ("refuted", ProofStatus::Proven));
     }
 }
