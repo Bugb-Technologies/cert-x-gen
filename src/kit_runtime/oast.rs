@@ -184,6 +184,27 @@ pub fn automatic(target: &str, kit_plants_canary: bool) -> Automatic {
     }
 }
 
+/// Whether `needle` occurs in `text` with no label character on either side, so `ssrf-1`
+/// does not match inside `ssrf-10` or `xssrf-1`.
+fn bounded_label(text: &str, needle: &str) -> bool {
+    let label_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut from = 0;
+    while let Some(at) = text[from..].find(needle) {
+        let start = from + at;
+        let end = start + needle.len();
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(label_char) && !after.is_some_and(label_char) {
+            return true;
+        }
+        from = start + needle.len().max(1);
+        while from < text.len() && !text.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
+}
+
 /// `normalize_label`: lowercase, `[a-z0-9-]` with runs collapsed, edges stripped, 40 chars,
 /// `probe` when nothing is left.
 pub fn normalize_label(label: &str) -> String {
@@ -316,6 +337,57 @@ pub struct Session {
 }
 
 impl Session {
+    /// What the canary is: cxg's own `listener`, an `interactsh` registration, or an
+    /// `external` host cxg cannot read.
+    pub fn kind(&self) -> &'static str {
+        if self.listener.is_some() {
+            "listener"
+        } else if self.interactsh.is_some() {
+            "interactsh"
+        } else {
+            "external"
+        }
+    }
+
+    /// The `http` URL a kit plants for `label`, spelled as `cxg.oast.url(label)` spells it.
+    pub fn planted_url(&self, label: &str) -> String {
+        let label = normalize_label(label);
+        match self.url_mode {
+            UrlMode::Path => format!("http://{}/{label}", self.host),
+            UrlMode::Subdomain => format!("http://{label}.{}", self.host),
+        }
+    }
+
+    /// Whether `sent` (a request's URL and body) carries the URL planted for `label`, in any
+    /// scheme, raw or percent-encoded once or twice.
+    pub fn carries(&self, sent: &str, label: &str) -> bool {
+        let label = normalize_label(label);
+        let host = self.host.to_lowercase();
+        let mut needles = Vec::new();
+        if !host.is_empty() {
+            needles.push(match self.url_mode {
+                UrlMode::Path => format!("{host}/{label}"),
+                UrlMode::Subdomain => format!("{label}.{host}"),
+            });
+        }
+        if let Some(tls) = self.tls_host.as_ref().filter(|t| !t.is_empty()) {
+            needles.push(format!("{}/{label}", tls.to_lowercase()));
+        }
+        let once = percent_encoding::percent_decode_str(sent)
+            .decode_utf8_lossy()
+            .into_owned();
+        let twice = percent_encoding::percent_decode_str(&once)
+            .decode_utf8_lossy()
+            .into_owned();
+        [
+            sent.to_lowercase(),
+            once.to_lowercase(),
+            twice.to_lowercase(),
+        ]
+        .iter()
+        .any(|text| needles.iter().any(|n| bounded_label(text, n)))
+    }
+
     fn inert(host: String, reason: String) -> Self {
         Self {
             host,
@@ -1638,12 +1710,32 @@ pub fn attach_evidence(f: &mut Map<String, Value>, observations: &[Value]) {
     labels_polled.sort();
     labels_polled.dedup();
     let mut record = Map::new();
+    // What the injection refutation reads of each poll (docs/verdict-record.md): the canary
+    // kind, how long the poll waited, what it read, the control cxg sent to the same canary,
+    // the requests that delivered the planted URL before it, and whether this run has seen
+    // this target call the listener back.
+    let poll_checks: Vec<Value> = polls
+        .iter()
+        .map(|o| {
+            json!({"label": o.get("label").cloned().unwrap_or(Value::Null),
+                "canary": o.get("canary").cloned().unwrap_or(Value::Null),
+                "waited_s": o.get("waited_s").cloned().unwrap_or(Value::Null),
+                "interactions": o.get("interactions").and_then(Value::as_array).map_or(0, Vec::len),
+                "error": o.get("error").cloned().unwrap_or(json!("")),
+                "control": o.get("control").cloned().unwrap_or(Value::Null),
+                "delivered": o.get("delivered").cloned().unwrap_or(json!([])),
+                "reached": o.get("reached").cloned().unwrap_or(Value::Bool(false))})
+        })
+        .collect();
     record.insert("source".into(), json!("cxg-oast-poll"));
     record.insert("pollable".into(), json!(pollable));
     record.insert("labels_polled".into(), json!(labels_polled));
     record.insert("polls".into(), json!(polls.len()));
     record.insert("interaction_count".into(), json!(interactions.len()));
     record.insert("interactions".into(), json!(interactions));
+    if !poll_checks.is_empty() {
+        record.insert("poll_checks".into(), json!(poll_checks));
+    }
     let redirects: Vec<Value> = scoped
         .iter()
         .filter(is_redirect)

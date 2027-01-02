@@ -57,7 +57,10 @@ pub async fn execute(
     } else {
         let mut mappings = Vec::new();
         for (index, (id, path)) in sources.iter().enumerate() {
-            let directory = inputs.join(index.to_string());
+            // Zero-padded so a walk that sorts names runs the tests in this order: `10`
+            // sorting before `2` reordered every pack of more than ten, and what ran earlier
+            // decides whether a silent callback check can refute (`oast.poll_checks.reached`).
+            let directory = inputs.join(format!("{index:06}"));
             if let Err(error) = fs::create_dir_all(&directory) {
                 refused.push(json!({"template": id, "path": path, "reason": error.to_string()}));
                 exit = 4;

@@ -87,6 +87,11 @@ pub const USERENUM_KEY: &str = "_cxg_userenum_oracle";
 pub const IPHDR_KEY: &str = "_cxg_iphdr_oracle";
 /// The business-logic record key.
 pub const BIZLOGIC_KEY: &str = "_cxg_bizlogic_oracle";
+/// The command-injection delay record key (`js_engine.DELAY_ORACLE_KEY`). It names no class
+/// in `CLASS_ORACLE_KEYS`: a delay that fires is never routed, it only stops a refutation.
+pub const DELAY_KEY: &str = "_cxg_delay_oracle";
+/// The delay record's `oracle` (`js_engine.DELAY_ORACLE_CHANNEL`).
+pub const DELAY_CHANNEL: &str = "command_delay";
 
 /// `mutator._MARKER_ORACLE_CLASS`: which class a marker-echo record's `oracle` names.
 pub fn marker_class(oracle: &str) -> Option<&'static str> {
@@ -105,7 +110,7 @@ pub fn key_for_class(class: &str) -> Option<&'static str> {
         .map(|(_, k)| *k)
 }
 
-/// The distinct reserved keys, in `_CLASS_ORACLE_KEYS` order.
+/// The distinct reserved keys, in `_CLASS_ORACLE_KEYS` order, then the delay key.
 pub fn keys() -> Vec<&'static str> {
     let mut out: Vec<&str> = Vec::new();
     for (_, k) in CLASS_ORACLE_KEYS {
@@ -113,6 +118,7 @@ pub fn keys() -> Vec<&'static str> {
             out.push(k);
         }
     }
+    out.push(DELAY_KEY);
     out
 }
 
