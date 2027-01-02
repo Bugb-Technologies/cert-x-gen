@@ -1,0 +1,16 @@
+id: d-yaml
+name: "d yaml"
+author:
+  name: demo
+severity: high
+description: debug page
+tags: [demo]
+language: yaml
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/debug"
+    matchers:
+      - type: word
+        words:
+          - "CXG-MARKER"

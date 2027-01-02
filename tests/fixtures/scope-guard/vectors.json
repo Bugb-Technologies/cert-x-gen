@@ -18923,74 +18923,34 @@
    "file": "max_socket_connections: 2\nbrute_force_min_attempts: 40\n"
   },
   {
-   "config": {
-    "authorization_attestation": "",
-    "brute_force_min_attempts": 20,
-    "destructive_ok": false,
-    "destructive_patterns": [
-     "/delete[-_]?all\\b",
-     "/wipe\\b",
-     "/purge\\b",
-     "/drop[-_]?(?:db|database|table|all)\\b",
-     "/reset[-_]?(?:all|db|database)\\b",
-     "/destroy[-_]?all\\b",
-     "/admin/(?:teardown|format|nuke)\\b",
-     "/__truncate__\\b",
-     "/factory[-_]?reset\\b"
-    ],
-    "five_xx_streak_threshold": 8,
-    "host_allowlist": [],
-    "max_requests_per_endpoint": 30,
-    "max_requests_total": 9,
-    "max_socket_connections": 20,
-    "method_allowlist": [
-     "GET",
-     "POST",
-     "HEAD",
-     "OPTIONS"
-    ],
-    "method_allowlist_explicit": false,
-    "request_interval_seconds": 0.1,
-    "url_allowlist": [],
-    "url_blocklist": []
-   },
    "destructive_ok": false,
-   "file": "unknown_key: 1\nmax_requests_total: 9\n"
+   "file": "unknown_key: 1\nmax_requests_total: 9\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"unknown_key\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
   },
   {
-   "config": {
-    "authorization_attestation": "",
-    "brute_force_min_attempts": 20,
-    "destructive_ok": true,
-    "destructive_patterns": [
-     "/delete[-_]?all\\b",
-     "/wipe\\b",
-     "/purge\\b",
-     "/drop[-_]?(?:db|database|table|all)\\b",
-     "/reset[-_]?(?:all|db|database)\\b",
-     "/destroy[-_]?all\\b",
-     "/admin/(?:teardown|format|nuke)\\b",
-     "/__truncate__\\b",
-     "/factory[-_]?reset\\b"
-    ],
-    "five_xx_streak_threshold": 8,
-    "host_allowlist": [],
-    "max_requests_per_endpoint": 30,
-    "max_requests_total": 9,
-    "max_socket_connections": 20,
-    "method_allowlist": [
-     "GET",
-     "POST",
-     "HEAD",
-     "OPTIONS"
-    ],
-    "method_allowlist_explicit": false,
-    "request_interval_seconds": 0.1,
-    "url_allowlist": [],
-    "url_blocklist": []
-   },
    "destructive_ok": true,
-   "file": "unknown_key: 1\nmax_requests_total: 9\n"
+   "file": "unknown_key: 1\nmax_requests_total: 9\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"unknown_key\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": false,
+   "file": "on: 1\nmax_requests_total: 9\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"on\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": true,
+   "file": "on: 1\nmax_requests_total: 9\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"on\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": false,
+   "file": "url_allow_list: [x]\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"url_allow_list\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": true,
+   "file": "url_allow_list: [x]\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"url_allow_list\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
   },
   {
    "config": {
@@ -19025,7 +18985,7 @@
     "url_blocklist": []
    },
    "destructive_ok": false,
-   "file": "on: 1\nmax_requests_total: 9\n"
+   "file": "max_requests_total: 9\ndisposable_host_grants: []\n"
   },
   {
    "config": {
@@ -19060,7 +19020,17 @@
     "url_blocklist": []
    },
    "destructive_ok": true,
-   "file": "on: 1\nmax_requests_total: 9\n"
+   "file": "max_requests_total: 9\ndisposable_host_grants: []\n"
+  },
+  {
+   "destructive_ok": false,
+   "file": "bounds: &b {max_requests_total: 5}\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"bounds\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": true,
+   "file": "bounds: &b {max_requests_total: 5}\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"bounds\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
   },
   {
    "config": {
@@ -19081,21 +19051,18 @@
     "five_xx_streak_threshold": 8,
     "host_allowlist": [],
     "max_requests_per_endpoint": 30,
-    "max_requests_total": 7,
+    "max_requests_total": 5,
     "max_socket_connections": 20,
     "method_allowlist": [
-     "GET",
-     "POST",
-     "HEAD",
-     "OPTIONS"
+     "GET"
     ],
-    "method_allowlist_explicit": false,
+    "method_allowlist_explicit": true,
     "request_interval_seconds": 0.1,
     "url_allowlist": [],
     "url_blocklist": []
    },
    "destructive_ok": false,
-   "file": "1: x\nmax_requests_total: 7\n"
+   "file": "<<: {max_requests_total: 5}\nmethod_allowlist: [GET]\n"
   },
   {
    "config": {
@@ -19116,21 +19083,28 @@
     "five_xx_streak_threshold": 8,
     "host_allowlist": [],
     "max_requests_per_endpoint": 30,
-    "max_requests_total": 7,
+    "max_requests_total": 5,
     "max_socket_connections": 20,
     "method_allowlist": [
-     "GET",
-     "POST",
-     "HEAD",
-     "OPTIONS"
+     "GET"
     ],
-    "method_allowlist_explicit": false,
+    "method_allowlist_explicit": true,
     "request_interval_seconds": 0.1,
     "url_allowlist": [],
     "url_blocklist": []
    },
    "destructive_ok": true,
-   "file": "1: x\nmax_requests_total: 7\n"
+   "file": "<<: {max_requests_total: 5}\nmethod_allowlist: [GET]\n"
+  },
+  {
+   "destructive_ok": false,
+   "file": "1: x\nmax_requests_total: 7\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"1\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
+  },
+  {
+   "destructive_ok": true,
+   "file": "1: x\nmax_requests_total: 7\n",
+   "refusal": "--scope-file <PATH> has a key cxg does not know: \"1\".\n    Refusing to run: a scope file bravos-cxg cannot read is not the same as no scope file, and a scan must not proceed on default bounds while the operator believes theirs are in force.\n    A scope file is a YAML mapping of scope settings, for example:\n        method_allowlist: [GET, POST]\n        host_allowlist: [api.example.com]\n        max_requests_total: 500\n    Write a fully-commented starting point with: bravos-cxg pentest scope-init -o scope.yaml\n    Or omit --scope-file to run on bravos-cxg's built-in defaults."
   },
   {
    "config": {
@@ -19355,12 +19329,12 @@
   {
    "destructive_ok": false,
    "file": "url_allowlist: ['(unclosed']\n",
-   "unbuildable": "PatternError: missing ), unterminated subpattern at position 0"
+   "unbuildable": "error: missing ), unterminated subpattern at position 0"
   },
   {
    "destructive_ok": true,
    "file": "url_allowlist: ['(unclosed']\n",
-   "unbuildable": "PatternError: missing ), unterminated subpattern at position 0"
+   "unbuildable": "error: missing ), unterminated subpattern at position 0"
   },
   {
    "destructive_ok": false,

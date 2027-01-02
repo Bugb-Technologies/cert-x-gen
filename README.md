@@ -433,7 +433,8 @@ The flag accepts `confirmed`, `refuted`, `errored`, `skipped`, and `timed-out`
 (comma-separated or repeated). A matching execution status causes exit **2**, after
 all requested reports are written. **Without `--fail-on`, the default exit behavior
 is unchanged:** findings and template execution errors do not change a completed
-scan's exit code. Command/configuration failures still exit **1**.
+scan's exit code. Command/configuration failures still exit **1**, and a `scan` command line that
+cannot be read (an unknown flag or value) exits **4**.
 If every candidate fails to load, the scan still exits **1** by default, now with
 a written report; a matching `--fail-on` instead selects exit **2**.
 

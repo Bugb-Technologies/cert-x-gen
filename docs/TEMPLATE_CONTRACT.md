@@ -225,8 +225,9 @@ It is a route, not a sandbox. It covers clients that honour proxy settings: Pyth
 Node 24 or later, Rust `reqwest`, Java `HttpURLConnection`/`HttpClient` with default
 settings, and YAML. A template that opens its own sockets, or a client told to ignore
 proxies, goes around it, and Go's `net/http` never proxies loopback addresses. Perl's
-LWP uses it after `$ua->env_proxy`. When `network.proxy` is set in the bravos-cxg config, the
-route is off and the report says so.
+LWP uses it after `$ua->env_proxy`. When `--proxy`, or `network.proxy` in the bravos-cxg
+config, is set, the route is off, every template is given that proxy through the same
+variables, and the report says so.
 
 
 ## JS kits on a program target
