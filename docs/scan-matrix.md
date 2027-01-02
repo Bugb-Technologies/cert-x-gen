@@ -68,6 +68,23 @@ run only when the scan also selects a kit.
 | JSON, CSV, SARIF, HTML, Markdown | written, naming both results | as expected | `scan_matrix` |
 | `--ci` or `CXG_CI=1`, auth store readable by others | refused, exit 4 | as expected | `scan_matrix` |
 
+## Injection fixes
+
+Each class runs against one local app with a flawed route and a fixed one. The Python
+engine runs the same kits and must give the same records. `refuted` means this test did not
+show the flaw, never that the code is fixed (see "Refuting an injection test" in
+[verdict-record.md](verdict-record.md)).
+
+| Class | Flawed | Fixed | Never refuted | Seen | Run by |
+|---|---|---|---|---|---|
+| SQL injection | confirmed | refuted | blocked (403, edge challenge), down (503, dropped connection), signs the tester out, check not armed | as expected | `kit_runtime_native`, `test_injection_refutation_live.py` |
+| Command injection (echo and `cxg.oracle.delay`) | confirmed | refuted | output hidden while the command still runs (the delay fires); echo check alone (`inconclusive`, unproven, with the reason); blocked | as expected | `kit_runtime_native`, `test_injection_refutation_live.py` |
+| SSRF (cxg's own listener) | confirmed | refuted, when an earlier test in the run saw this target call the listener | target never shown to reach the listener, flawed or fixed (`inconclusive`, unproven, with the reason); rejected with 400; no planted URL sent | as expected | `kit_runtime_native`, `test_injection_refutation_live.py` |
+| XSS (`cxg.page.probeXss`, Python engine) | confirmed | refuted | blocked, redirected to sign-in, marker stripped, kit's own marker | as expected | `test_injection_refutation_live.py` |
+
+A scan whose pack holds only the retest of a fixed SSRF route never sees the target call the
+listener, so it stays `inconclusive`: see "What this costs in practice" in verdict-record.md.
+
 ## Detection templates
 
 A detection template gets **no verdict record**, by design. Each language reports its finding on
