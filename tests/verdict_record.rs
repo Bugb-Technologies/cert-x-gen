@@ -150,7 +150,8 @@ fn validate_refuses_malformed_identities() {
         .next()
         .unwrap();
     let good: VerdictRecord = serde_json::from_str(block).unwrap();
-    let cases: Vec<(&str, Box<dyn Fn(&mut VerdictRecord)>)> = vec![
+    type Breaker = Box<dyn Fn(&mut VerdictRecord)>;
+    let cases: Vec<(&str, Breaker)> = vec![
         ("commit", Box::new(|r| r.commit = Some("4B342E6".into()))),
         (
             "kit_sha256",
