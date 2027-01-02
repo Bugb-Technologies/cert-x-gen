@@ -13,6 +13,7 @@ use std::{collections::HashSet, fs};
 pub async fn execute(
     args: &cli::ScanArgs,
     templates: Vec<Box<dyn Template>>,
+    left_out_kits: Vec<(Box<dyn Template>, &'static str)>,
     results: &mut ScanResults,
     scope_route: Option<String>,
 ) -> Result<i32> {
@@ -47,6 +48,7 @@ pub async fn execute(
         }
     }
     let duplicated = |id: &str| sources.iter().filter(|(other, _)| other == id).count() > 1;
+    let shared_store = shared_auth_store(args);
     if let Err(error) = fs::create_dir_all(&inputs) {
         for (id, path) in &sources {
             refused.push(json!({"template": id, "path": path, "reason": error.to_string()}));
@@ -177,6 +179,15 @@ pub async fn execute(
                 }
             };
             if mappings.is_empty() {
+                continue;
+            }
+            if let Some(reason) = &shared_store {
+                for (id, path) in &sources {
+                    refused.push(
+                        json!({"template": id, "path": path, "target": target, "reason": reason}),
+                    );
+                }
+                exit = 4;
                 continue;
             }
             let session = root.join(format!("engine-{}-{index}", results.scan_id));
@@ -529,6 +540,11 @@ pub async fn execute(
     if asked.is_empty() {
         asked = args.scope.clone();
     }
+    record_left_out(results, &binding, &asked, &left_out_kits);
+    // With nothing to run, a target the engine cannot take refuses no test.
+    if sources.is_empty() {
+        exit = 0;
+    }
     let recorded: HashSet<(String, String)> = results
         .verdicts
         .iter()
@@ -582,11 +598,108 @@ pub async fn execute(
         eprintln!("[REFUSED] {}", refusal);
         results.errors.push(format!("Probe refused: {refusal}"));
     }
-    results.probe_results = Some(
-        json!({"verdict_source": "engine-adjudicated", "authoring": {"mode": "no_author", "model_calls": 0, "ranking": false, "generation": false, "mutation_retries": 0},
-        "sessions": reports, "refused_probes": refused}),
-    );
+    let mut probe_results = json!({"verdict_source": "engine-adjudicated", "authoring": {"mode": "no_author", "model_calls": 0, "ranking": false, "generation": false, "mutation_retries": 0},
+        "sessions": reports, "refused_probes": refused});
+    if !sources.is_empty() {
+        if let Some(note) = ports_not_applied(args) {
+            eprintln!("[NOT APPLIED] {note}");
+            probe_results["not_applied"] = json!([note]);
+        }
+    }
+    results.probe_results = Some(probe_results);
     Ok(exit)
+}
+
+// @comment -- "The port flags widen what detection templates try. A kit keeps to the address in --scope as written, so its credentials reach no other port; the run says so rather than ignoring the flag."
+fn ports_not_applied(args: &cli::ScanArgs) -> Option<String> {
+    let given: Vec<&str> = [
+        ("--ports", !args.ports.is_empty()),
+        ("--top-ports", args.top_ports.is_some()),
+        ("--override-ports", args.override_ports.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(flag, set)| set.then_some(flag))
+    .collect();
+    (!given.is_empty()).then(|| {
+        format!(
+            "{} not applied to kits: each kit tests the address in --scope as written",
+            given.join(", ")
+        )
+    })
+}
+
+/// The skipped execution and the `not_run` record of every kit a mode left out, per target.
+fn record_left_out(
+    results: &mut ScanResults,
+    binding: &verdict_emit::Binding,
+    targets: &[String],
+    kits: &[(Box<dyn Template>, &'static str)],
+) {
+    let mut seen = HashSet::new();
+    for (kit, reason) in kits {
+        let path = &kit.metadata().file_path;
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        for target in targets {
+            let mut record = verdict_emit::record(
+                binding,
+                None,
+                &verdict_emit::Test {
+                    template_id: kit.id(),
+                    target,
+                    kit: path,
+                    execution_status: &ExecutionStatus::Skipped.to_string(),
+                    refusal: None,
+                    duplicated: false,
+                },
+                &results.scan_id.to_string(),
+            );
+            record.reason = (*reason).into();
+            record.evidence.summary = (*reason).into();
+            verdict_emit::push(&mut results.verdicts, record);
+            results.executions.push(probe_execution(
+                target,
+                kit.id(),
+                ExecutionStatus::Skipped,
+                0,
+                0,
+                reason,
+            ));
+        }
+    }
+}
+
+// @comment -- "--ci (or CXG_CI=1) refuses an auth store other users can reach before either engine reads a saved session: the Python engine has this check and the native runtime, the default, never passed through it. Same rule as pentest/auth.py; Windows keeps access in ACLs and is not checked."
+fn shared_auth_store(args: &cli::ScanArgs) -> Option<String> {
+    let run = args.probe_run.as_deref();
+    let ci = run.is_some_and(|r| r.ci)
+        || std::env::var("CXG_CI").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+    let reads_credentials = !args.probe_inputs.auth.trim().is_empty()
+        || run.is_some_and(|r| r.interactive_auth > 0 || r.creds_file.is_some());
+    if !(ci && reads_credentials) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let store = cert_x_gen::auth::AuthStore::new(args.probe_inputs.auth_dir.clone());
+        let mode = fs::metadata(store.dir()).ok()?.permissions().mode();
+        (mode & 0o007 != 0).then(|| {
+            let dir = store.dir().display();
+            format!(
+                "auth dir {dir} is world-accessible (mode {:o}); a saved session is a credential. Run `chmod 700 {dir}` and retry, or run without CI mode to override.",
+                mode & 0o777
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 fn audited_http_requests(path: &std::path::Path) -> usize {
@@ -790,11 +903,10 @@ fn engine_finding(target: &str, finding: &Value) -> Finding {
     };
     let mut converted = Finding::new(
         target.to_string(),
-        finding
-            .get("template_id")
-            .or_else(|| finding.get("hypothesis_id"))
-            .or_else(|| finding.get("id"))
-            .and_then(Value::as_str)
+        // A configuration or host check has no template, so its keys are null.
+        ["template_id", "hypothesis_id", "id"]
+            .iter()
+            .find_map(|key| finding.get(key).and_then(Value::as_str))
             .unwrap_or("probe")
             .to_string(),
         severity,
@@ -826,6 +938,18 @@ fn engine_finding(target: &str, finding: &Value) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_that_has_no_template_is_named_by_its_own_id() {
+        let check = json!({"template_id": null, "hypothesis_id": null,
+            "id": "electron-config-sandbox", "vuln_class": "misconfiguration"});
+        assert_eq!(
+            engine_finding("t", &check).template_id,
+            "electron-config-sandbox"
+        );
+        let kit = json!({"template_id": "orders-idor", "id": "finding-1"});
+        assert_eq!(engine_finding("t", &kit).template_id, "orders-idor");
+    }
     // @comment -- "Pins the stamp guardlink's --from-scan joins on: a confirmed engine finding's claim key appears at the top level of the serialized scan finding, and a finding the engine stamped nothing on serializes no key at all."
     #[test]
     fn a_confirmed_engine_finding_carries_its_claim_key_at_the_top_level() {

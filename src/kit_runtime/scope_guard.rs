@@ -33,6 +33,25 @@ const DEFAULT_DESTRUCTIVE_PATTERNS: &[&str] = &[
 
 const DEFAULT_MUTATING_METHODS: &[&str] = &["DELETE", "PUT", "PATCH"];
 
+/// Every key a scope file may hold: the fields of `ScopeConfig` in `pentest/scope.py`.
+const KNOWN_KEYS: &[&str] = &[
+    "target",
+    "url_allowlist",
+    "url_blocklist",
+    "method_allowlist",
+    "destructive_patterns",
+    "destructive_ok",
+    "max_requests_per_endpoint",
+    "max_requests_total",
+    "five_xx_streak_threshold",
+    "request_interval_seconds",
+    "authorization_attestation",
+    "host_allowlist",
+    "max_socket_connections",
+    "disposable_host_grants",
+    "brute_force_min_attempts",
+];
+
 /// The resolved bounds for one run.
 #[derive(Debug, Clone)]
 pub struct ScopeConfig {
@@ -124,6 +143,10 @@ impl ScopeConfig {
             Ok(v) => v,
             Err(e) => return Err(refusal(&shown, &format!("is not valid YAML: {e}"))),
         };
+        let mut data = data;
+        if let Err(e) = data.apply_merge() {
+            return Err(refusal(&shown, &format!("is not valid YAML: {e}")));
+        }
         let map = match data {
             Yaml::Mapping(m) => m,
             Yaml::Null => return Err(refusal(&shown, "is empty")),
@@ -142,6 +165,23 @@ impl ScopeConfig {
                 ));
             }
         };
+        // @comment -- "A key cxg does not know is a bound the operator believes is in force and is not (a misspelt url_allowlist ran unbounded), so it refuses the run; pentest/scope.py refuses the same words."
+        if let Some(unknown) = map
+            .keys()
+            .find(|k| !k.as_str().is_some_and(|k| KNOWN_KEYS.contains(&k)))
+        {
+            let named = match unknown.as_str() {
+                Some(name) => name.to_string(),
+                None => serde_yaml::to_string(unknown)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            };
+            return Err(refusal(
+                &shown,
+                &format!("has a key cxg does not know: \"{named}\""),
+            ));
+        }
         for (key, value) in &map {
             let Some(key) = key.as_str() else { continue };
             let bad = |what: &str| refusal(&shown, &format!("{key} must be {what}"));
@@ -197,6 +237,7 @@ impl ScopeConfig {
                 "brute_force_min_attempts" => {
                     cfg.brute_force_min_attempts = number(value).ok_or_else(|| bad("a number"))?
                 }
+                // `disposable_host_grants` is read by the Python engine alone.
                 _ => {}
             }
         }

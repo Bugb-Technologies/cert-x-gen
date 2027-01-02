@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [docs/scan-matrix.md](docs/scan-matrix.md): what every `scan` flag and target kind does on a
+  flawed and a fixed target, and the test that runs it.
+
+### Changed
+
+- **A `scan` command line cxg rejects now exits 4, not 2**, with the reason on stderr. 2 means
+  confirmed findings, so a mistyped flag read as one. `--help` and `--version` still exit 0.
+- An unknown `--output-format` is refused (exit 4, naming it); it used to be skipped with a
+  warning. So is an unknown `--mitigation-mode`.
+- An unknown key in a `--scope-file` is refused (exit 4, naming it); it used to be ignored, so a
+  misspelt bound did not apply.
+- `--passive` and `--safe` give every kit they leave out an `inconclusive` (`not_run`) verdict
+  record and a `skipped` execution.
+- `--ports`, `--top-ports` and `--override-ports` say that they do not apply to kits, on stderr
+  and in the report's `probe_results.not_applied`.
+
+### Fixed
+
+- `--ci` and `CXG_CI=1` now refuse an auth store other users can read when the native kit
+  runtime, the default, runs the kits.
+- `--proxy` reaches code detection templates too; they connected to the target directly.
+- `--exclude-templates` reads `*` and `?`, and an empty entry no longer excludes everything.
+- `--template-language javascript` is accepted.
+- Host and configuration findings carry their check's name instead of `probe`.
+- The Python engine refuses with a reason, not a traceback, on an unreadable `--creds-file` or
+  a missing Chromium, and a refused option's reason reaches the scan report.
+
 ## [bravos-cxg 2.3.1] - 2026-12-30
 
 The Windows binary is signed.

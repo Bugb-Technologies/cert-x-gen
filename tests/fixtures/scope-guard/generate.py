@@ -29,6 +29,8 @@ FILES = [
     "five_xx_streak_threshold: 3\nrequest_interval_seconds: 0\n",
     "max_socket_connections: 2\nbrute_force_min_attempts: 40\n",
     "unknown_key: 1\nmax_requests_total: 9\n", "on: 1\nmax_requests_total: 9\n",
+    "url_allow_list: [x]\n", "max_requests_total: 9\ndisposable_host_grants: []\n",
+    "bounds: &b {max_requests_total: 5}\n", "<<: {max_requests_total: 5}\nmethod_allowlist: [GET]\n",
     "1: x\nmax_requests_total: 7\n", "target: http://elsewhere.example\n",
     "url_blocklist: []\nhost_allowlist: []\n", "url_blocklist:\nhost_allowlist:\n",
     "host_allowlist:\n", "url_allowlist: ['(unclosed']\n", "destructive_patterns: [1]\n",

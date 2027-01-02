@@ -383,8 +383,16 @@ impl TemplateFilter {
             }
         }
 
-        // Check exclusion (supports wildcards)
-        for exclude_pattern in &self.exclude_ids {
+        // Check exclusion (supports wildcards). An empty pattern (a trailing comma)
+        // names nothing; it must not match every template.
+        for exclude_pattern in self.exclude_ids.iter().filter(|p| !p.is_empty()) {
+            if exclude_pattern.contains(['*', '?']) {
+                if wildcard_matches(exclude_pattern, metadata) {
+                    return false;
+                }
+                continue;
+            }
+
             if metadata.id.contains(exclude_pattern) || exclude_pattern.contains(&metadata.id) {
                 return false;
             }
@@ -432,6 +440,29 @@ impl TemplateFilter {
             .filter(|t| self.matches(t.as_ref()))
             .collect()
     }
+}
+
+/// Whether the `*`/`?` pattern matches the template's id, file name, file stem or path.
+fn wildcard_matches(pattern: &str, metadata: &TemplateMetadata) -> bool {
+    let expression = format!(
+        "(?i)^{}$",
+        regex::escape(pattern)
+            .replace(r"\*", ".*")
+            .replace(r"\?", ".")
+    );
+    let Ok(expression) = regex::Regex::new(&expression) else {
+        return false;
+    };
+    let path = &metadata.file_path;
+    [
+        Some(metadata.id.as_str()),
+        path.file_name().and_then(|n| n.to_str()),
+        path.file_stem().and_then(|n| n.to_str()),
+        path.to_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|name| expression.is_match(name))
 }
 
 #[cfg(test)]
