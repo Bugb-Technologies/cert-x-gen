@@ -1,0 +1,11 @@
+{"_event": "request", "ts": 1800000000, "template_id": "blind-refusal", "method": "TEMPLATE_START", "url": ""}
+{"_event": "request", "ts": 1800000000, "template_id": "blind-refusal", "method": "GET", "url": "/api/doc/1"}
+{"_event": "finding", "ts": 1800000000, "template_id": "blind-refusal"}
+{"_event": "request", "ts": 1800000000, "template_id": "doc-idor", "method": "TEMPLATE_START", "url": ""}
+{"_event": "request", "ts": 1800000000, "template_id": "doc-idor", "method": "GET", "url": "/api/doc/1"}
+{"_event": "request", "ts": 1800000000, "template_id": "doc-idor", "method": "GET", "url": "/api/doc/1"}
+{"_event": "finding", "ts": 1800000000, "template_id": "doc-idor"}
+{"_event": "request", "ts": 1800000000, "template_id": "order-idor", "method": "TEMPLATE_START", "url": ""}
+{"_event": "request", "ts": 1800000000, "template_id": "order-idor", "method": "GET", "url": "/api/order/7781"}
+{"_event": "request", "ts": 1800000000, "template_id": "order-idor", "method": "GET", "url": "/api/order/7781"}
+{"_event": "finding", "ts": 1800000000, "template_id": "order-idor"}

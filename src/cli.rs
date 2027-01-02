@@ -1394,6 +1394,11 @@ pub struct PentestRunArgs {
     pub output: Option<PathBuf>,
 }
 
+fn parse_commit(value: &str) -> Result<String, String> {
+    cert_x_gen::verdict_emit::commit_sha(value)
+        .ok_or_else(|| "expected a full commit SHA: 40 hex digits".to_string())
+}
+
 /// Inputs of the probe engine scan runs reviewed JS probes through.
 #[derive(clap::Args, Debug, Clone)]
 pub struct ProbeInputs {
@@ -1454,6 +1459,11 @@ pub struct ProbeInputs {
         help = "Path to scope.yaml (URL/method allowlist, budgets)"
     )]
     pub scope_file: Option<PathBuf>,
+
+    /// Commit the target was built from, named by every verdict record. Without it the
+    /// `revisionId` in `<codebase>/whitebox/findings.sarif` is used, if there is one.
+    #[arg(long, value_name = "SHA", value_parser = parse_commit, help_heading = "Probes")]
+    pub commit: Option<String>,
 
     /// Operator-owned configuration for IMAP and needs-you questions.
     #[arg(long, value_name = "JSON", help_heading = "Probe execution")]

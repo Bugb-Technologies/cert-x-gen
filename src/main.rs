@@ -590,6 +590,8 @@ async fn run_pentest_process(
                     auth_dir,
                     auth_inputs,
                     no_author,
+                    // scan writes the verdict records, so the engine is not told.
+                    commit: _,
                 },
             target,
             interactive_auth,

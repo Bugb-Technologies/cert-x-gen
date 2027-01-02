@@ -674,6 +674,10 @@ pub struct ScanResults {
     /// files written by older versions, defaulted to empty on deserialisation.
     #[serde(default)]
     pub executions: Vec<ExecutionRecord>,
+    /// One verdict record per security test case per target (`docs/verdict-record.md`).
+    /// Empty when the scan ran none.
+    #[serde(default)]
+    pub verdicts: Vec<crate::verdict_record::VerdictRecord>,
     /// What the scope route let through and refused, per host. Absent when
     /// no route ran (a run with only local `cli://` targets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,6 +725,7 @@ impl ScanResults {
             statistics: ScanStatistics::default(),
             errors: Vec::new(),
             executions: Vec::new(),
+            verdicts: Vec::new(),
             egress: None,
         }
     }

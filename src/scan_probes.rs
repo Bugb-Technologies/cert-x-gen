@@ -5,6 +5,7 @@ use cert_x_gen::{
     kit_runtime,
     template::{PathResolver, Template},
     types::{ExecutionRecord, ExecutionStatus, Finding, ScanResults, Severity},
+    verdict_emit,
 };
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs};
@@ -20,6 +21,12 @@ pub async fn execute(
     let mut refused = Vec::new();
     let mut exit = 0;
     let mut executed_targets = HashSet::new();
+    let binding = verdict_emit::Binding::load(
+        &args.probe_inputs.codebase,
+        args.probe_inputs.commit.as_deref(),
+    );
+    // Every target a test was asked to run against, whether or not it did.
+    let mut asked = Vec::new();
     let root = args.probe_inputs.session_dir.clone().unwrap_or_else(|| {
         PathResolver::user_config_dir()
             .join("sessions")
@@ -39,6 +46,7 @@ pub async fn execute(
             sources.push((template.id().to_string(), path));
         }
     }
+    let duplicated = |id: &str| sources.iter().filter(|(other, _)| other == id).count() > 1;
     if let Err(error) = fs::create_dir_all(&inputs) {
         for (id, path) in &sources {
             refused.push(json!({"template": id, "path": path, "reason": error.to_string()}));
@@ -152,6 +160,7 @@ pub async fn execute(
             } else {
                 Ok(crate::parse_target_string(&raw).url())
             };
+            asked.push(url.clone().unwrap_or_else(|_| raw.clone()));
             let target = match url {
                 Ok(target) => target,
                 Err(reason) => {
@@ -454,7 +463,31 @@ pub async fn execute(
             {
                 results.statistics.network_requests = None;
             }
+            let ran = results.executions.len();
             append_executions(results, &target, &mappings, report.as_ref(), code, &refused);
+            let session_ledgers = verdict_emit::Session::new(
+                report.clone().unwrap_or(Value::Null),
+                fs::read_to_string(session.join("audit.jsonl"))
+                    .ok()
+                    .as_deref(),
+            );
+            for (mapping, execution) in mappings.iter().zip(&results.executions[ran..]) {
+                let record = verdict_emit::record(
+                    &binding,
+                    Some(&session_ledgers),
+                    &verdict_emit::Test {
+                        template_id: &execution.template_id,
+                        target: &execution.target,
+                        kit: std::path::Path::new(mapping["staged"].as_str().unwrap_or_default()),
+                        execution_status: &execution.status.to_string(),
+                        refusal: refusal_of(&refused, &target, mapping)
+                            .and_then(|r| r["reason"].as_str()),
+                        duplicated: duplicated(&execution.template_id),
+                    },
+                    &results.scan_id.to_string(),
+                );
+                verdict_emit::push(&mut results.verdicts, record);
+            }
             reports.push(json!({"target": target, "session_dir": session, "audit_log": session.join("audit.jsonl"),
                 "report_path": report_path, "exit_code": code, "templates": mappings,
                 "request_counts": {"audited_http_attempts": audited_requests, "probe_budget_requests": report.as_ref().and_then(|r| r.pointer("/scope_stats/total_requests")).and_then(Value::as_u64).unwrap_or(0)},
@@ -487,6 +520,43 @@ pub async fn execute(
                     entry.get("reason").unwrap_or(&Value::Null)
                 ),
             ));
+        }
+    }
+    // A test no engine ran for a target still gets its record.
+    if asked.is_empty() {
+        asked = args.scope.clone();
+    }
+    let recorded: HashSet<(String, String)> = results
+        .verdicts
+        .iter()
+        .map(|v| (v.template_id.clone(), v.target.clone()))
+        .collect();
+    for target in &asked {
+        for (id, path) in &sources {
+            if recorded.contains(&(id.clone(), target.clone())) {
+                continue;
+            }
+            let reason = refused
+                .iter()
+                .find(|r| {
+                    r["template"] == json!(id)
+                        && r.get("target").is_none_or(|t| t == &json!(target))
+                })
+                .and_then(|r| r["reason"].as_str());
+            let record = verdict_emit::record(
+                &binding,
+                None,
+                &verdict_emit::Test {
+                    template_id: id,
+                    target,
+                    kit: path,
+                    execution_status: &ExecutionStatus::Skipped.to_string(),
+                    refusal: reason,
+                    duplicated: duplicated(id),
+                },
+                &results.scan_id.to_string(),
+            );
+            verdict_emit::push(&mut results.verdicts, record);
         }
     }
     let mut seen_refusals = HashSet::new();
@@ -580,14 +650,7 @@ fn append_executions(
                 })
         };
         let findings = count("confirmed_findings");
-        let refusal = refusals.iter().find(|r| {
-            r.get("target").and_then(Value::as_str) == Some(target)
-                && if r.get("path").is_some_and(|p| !p.is_null()) {
-                    r.get("path") == mapping.get("source")
-                } else {
-                    r.get("template").and_then(Value::as_str) == Some(id)
-                }
-        });
+        let refusal = refusal_of(refusals, target, mapping);
         let native = report
             .and_then(|r| r.get("probe_executions"))
             .and_then(Value::as_array)
@@ -647,6 +710,18 @@ fn append_executions(
             .executions
             .push(probe_execution(target, id, status, findings, code, &detail));
     }
+}
+
+/// The refusal, if any, of the test `mapping` staged, on `target`.
+fn refusal_of<'a>(refusals: &'a [Value], target: &str, mapping: &Value) -> Option<&'a Value> {
+    refusals.iter().find(|r| {
+        r.get("target").and_then(Value::as_str) == Some(target)
+            && if r.get("path").is_some_and(|p| !p.is_null()) {
+                r.get("path") == mapping.get("source")
+            } else {
+                r.get("template") == mapping.get("template")
+            }
+    })
 }
 
 /// The probe engine's options as the parser builds them with none given.
