@@ -45,7 +45,7 @@ Python engine; `scan` says which on stderr.
 | Attached desktop app (`cxg.app`, WebKitGTK) | proven | not proven | **not in CI:** needs the WebKitGTK development packages | `kit_runtime_tauri` |
 | Android app | proven | not proven | **not in CI:** needs `adb` and a device or emulator; not run for this table | `kit_runtime_android` |
 | Electron app (`--target-type electron`) | configuration flaws confirmed | nothing confirmed or refuted | **not in CI:** needs `npm install` in the fixtures and a display; by hand on macOS, as expected | `pentest/tests/test_e2e_electron.py` |
-| Electron app, IPC file read by one identity | confirmed | refuted | **inconclusive on both** (see "Open") | `pentest/tests/test_e2e_electron.py` |
+| Electron app, IPC file read by one identity | `inconclusive`, unproven | `inconclusive`, refusal; never refuted | **cannot confirm** (see "Open"); as expected | `test_ipc_file_read_is_held.py`; `test_e2e_electron.py` (not in CI, as above) |
 | Host checks (`--host-scan-path`, Electron) | planted token found | no token found | **not in CI**, as above; by hand on macOS, as expected | `pentest/tests/test_e2e_electron.py`, `test_host_probes.py` |
 | Configuration checks (Electron source) | found | not found | as expected | `pentest/tests/test_config_probes.py` |
 
@@ -225,5 +225,9 @@ A web target ignores these; `probe_contract` covers them on a `cli://` target.
 
 ## Open
 
-- The Electron file-read template is labelled `idor` and drives one identity, so cxg holds its
-  result as inconclusive on both apps; its end-to-end test expects confirmed and fails.
+- **An IPC file read cannot be confirmed with one identity.** The Electron file-read template is
+  classed `idor`, which only two identities can prove. The class it tests, `path_traversal`, is
+  proven by cxg reading the file's content back itself, and that check sends HTTP requests only.
+  So on the flawed app the leak is held `inconclusive` (unproven), on the fixed app the rejection
+  is `inconclusive` (refusal), and neither is ever `refuted`. To confirm, cxg needs a content
+  read-back check for IPC channels, with the template classed `path_traversal`.
